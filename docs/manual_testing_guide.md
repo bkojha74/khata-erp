@@ -33,8 +33,23 @@ go vet ./pkg/... ./services/gateway-bff/... ./services/tenant-service/... ./serv
 
 ---
 
-## 3. Starting Services Locally (Windows Command Prompt)
+## 3. Starting Services Locally
 
+### PowerShell (Windows `PS>` prompt)
+> [!NOTE]
+> In PowerShell, `start` is an alias for `Start-Process` (which does not accept `cmd.exe` syntax like `start "title" cmd /k ...`). Run the helper script or `Start-Process` loop below:
+
+```powershell
+# From repo root:
+.\scripts\start_local.ps1
+
+# Or directly from backend\:
+foreach ($s in 'tenant-service','iam-service','inventory-service','sales-service','khatabook-service','reporting-service','audit-service','gateway-bff') {
+  Start-Process powershell -ArgumentList "-NoExit", "-Command", "go run ./services/$s/cmd/server"
+}
+```
+
+### Command Prompt (`cmd.exe`)
 ```bat
 cd backend
 start "tenant-service"    cmd /k go run ./services/tenant-service/cmd/server

@@ -31,6 +31,7 @@ type User struct {
 	Phone        string    `json:"phone" bson:"phone"`
 	PasswordHash string    `json:"-" bson:"password_hash"`
 	MFAEnabled   bool      `json:"mfa_enabled" bson:"mfa_enabled"`
+	MFASecretEnc string    `json:"-" bson:"mfa_secret_enc,omitempty"`
 	PlatformRole string    `json:"platform_role" bson:"platform_role"` // NONE | SOFTWARE_MANAGER | PLATFORM_AUDITOR
 	TokenVersion int64     `json:"token_version" bson:"token_version"`
 	Active       bool      `json:"active" bson:"active"`

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/khata-erp/backend/pkg/audit"
 	"github.com/khata-erp/backend/pkg/auth"
@@ -77,5 +78,65 @@ func TestIAM_MultiWorkspaceLoginRefreshAndRevocation(t *testing.T) {
 	revoked, _ := rev.IsRevoked(ctx, claims.TenantID, claims.Subject, claims.TokenVersion)
 	if !revoked {
 		t.Fatalf("expected immediate revocation to mark token_version %d revoked", claims.TokenVersion)
+	}
+}
+
+func TestIAM_TOTPMFA(t *testing.T) {
+	ctx := context.Background()
+	rev := auth.NewMemoryRevocationChecker()
+	tm := auth.NewTokenManager([]byte("test-secret-key"))
+	svc := application.NewService(memory.NewRepo(), auth.NewPBKDF2Hasher(10000), tm, rev, audit.NewMemoryPublisher())
+
+	u, err := svc.RegisterUser(ctx, application.RegisterUserInput{
+		Email:    "mfa@sharma.in",
+		Phone:    "9876543211",
+		Password: "StrongPassword#1",
+	})
+	if err != nil {
+		t.Fatalf("register: %v", err)
+	}
+	if _, err := svc.AddMembership(ctx, application.AddMemberInput{
+		TenantID:    "ten_mfa",
+		TenantCode:  "mfa-traders-111",
+		CompanyName: "MFA Traders",
+		UserID:      u.UserID,
+		RoleName:    "TENANT_ADMIN",
+	}); err != nil {
+		t.Fatalf("membership: %v", err)
+	}
+
+	secret, uri, err := svc.EnrollMFA(ctx, u.UserID)
+	if err != nil || secret == "" || uri == "" {
+		t.Fatalf("enroll mfa failed: secret=%q uri=%q err=%v", secret, uri, err)
+	}
+	code, err := auth.TOTPCode(secret, time.Now().UTC())
+	if err != nil {
+		t.Fatalf("totp code: %v", err)
+	}
+	if err := svc.VerifyAndEnableMFA(ctx, u.UserID, code); err != nil {
+		t.Fatalf("verify and enable mfa: %v", err)
+	}
+
+	// Login without MFA code must be rejected with ErrMFARequired
+	_, err = svc.Login(ctx, application.LoginInput{
+		Identifier: "mfa@sharma.in",
+		Password:   "StrongPassword#1",
+		TenantCode: "mfa-traders-111",
+		DeviceID:   "dev_mfa",
+	})
+	if !errors.Is(err, application.ErrMFARequired) {
+		t.Fatalf("expected ErrMFARequired, got %v", err)
+	}
+
+	// Login with valid TOTP code succeeds
+	res, err := svc.Login(ctx, application.LoginInput{
+		Identifier: "mfa@sharma.in",
+		Password:   "StrongPassword#1",
+		TenantCode: "mfa-traders-111",
+		DeviceID:   "dev_mfa",
+		MFACode:    code,
+	})
+	if err != nil || res.AccessToken == "" {
+		t.Fatalf("expected MFA login to succeed, got err=%v", err)
 	}
 }

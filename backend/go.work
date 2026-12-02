@@ -2,13 +2,13 @@ go 1.24
 
 use (
 	./pkg
+	./services/audit-service
 	./services/gateway-bff
-	./services/tenant-service
 	./services/iam-service
 	./services/inventory-service
-	./services/sales-service
 	./services/khatabook-service
 	./services/reporting-service
-	./services/audit-service
+	./services/sales-service
+	./services/tenant-service
 	./tests
 )
