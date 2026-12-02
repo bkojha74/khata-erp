@@ -109,16 +109,34 @@ func TestFullStack_MultiServiceIntegration(t *testing.T) {
 	}
 	binDir := t.TempDir()
 
-	tenURL := startServiceProcess(t, backendDir, binDir, "tenant-service", freePort(t), nil)
-	iamURL := startServiceProcess(t, backendDir, binDir, "iam-service", freePort(t), nil)
-	invURL := startServiceProcess(t, backendDir, binDir, "inventory-service", freePort(t), nil)
-	khaURL := startServiceProcess(t, backendDir, binDir, "khatabook-service", freePort(t), nil)
+	invGRPCPort := freePort(t)
+	khaGRPCPort := freePort(t)
+
+	audURL := startServiceProcess(t, backendDir, binDir, "audit-service", freePort(t), nil)
+	tenURL := startServiceProcess(t, backendDir, binDir, "tenant-service", freePort(t), []string{
+		"AUDIT_SERVICE_URL=" + audURL,
+	})
+	iamURL := startServiceProcess(t, backendDir, binDir, "iam-service", freePort(t), []string{
+		"AUDIT_SERVICE_URL=" + audURL,
+	})
+	invURL := startServiceProcess(t, backendDir, binDir, "inventory-service", freePort(t), []string{
+		fmt.Sprintf("GRPC_PORT=%d", invGRPCPort),
+		"AUDIT_SERVICE_URL=" + audURL,
+	})
+	khaURL := startServiceProcess(t, backendDir, binDir, "khatabook-service", freePort(t), []string{
+		fmt.Sprintf("GRPC_PORT=%d", khaGRPCPort),
+		"AUDIT_SERVICE_URL=" + audURL,
+	})
 	salURL := startServiceProcess(t, backendDir, binDir, "sales-service", freePort(t), []string{
 		"INVENTORY_SERVICE_URL=" + invURL,
 		"KHATABOOK_SERVICE_URL=" + khaURL,
+		fmt.Sprintf("INVENTORY_GRPC_ADDR=127.0.0.1:%d", invGRPCPort),
+		fmt.Sprintf("KHATABOOK_GRPC_ADDR=127.0.0.1:%d", khaGRPCPort),
+		"AUDIT_SERVICE_URL=" + audURL,
 	})
-	rptURL := startServiceProcess(t, backendDir, binDir, "reporting-service", freePort(t), nil)
-	audURL := startServiceProcess(t, backendDir, binDir, "audit-service", freePort(t), nil)
+	rptURL := startServiceProcess(t, backendDir, binDir, "reporting-service", freePort(t), []string{
+		"AUDIT_SERVICE_URL=" + audURL,
+	})
 	gwURL := startServiceProcess(t, backendDir, binDir, "gateway-bff", freePort(t), []string{
 		"TENANT_SERVICE_URL=" + tenURL,
 		"IAM_SERVICE_URL=" + iamURL,
@@ -309,5 +327,11 @@ func TestFullStack_MultiServiceIntegration(t *testing.T) {
 	code, _, csvBody := doReq(t, http.MethodGet, gwURL+"/api/v1/reports/eod/export.csv?business_date=2026-12-02", authA, nil)
 	if code != http.StatusOK || !strings.Contains(string(csvBody), "RICE-5KG") {
 		t.Fatalf("eod csv failed: %d %s", code, csvBody)
+	}
+
+	// 8. Live cross-service HTTP Audit hash-chain verification
+	code, _, auditVerifyBody := doReq(t, http.MethodGet, gwURL+"/api/v1/audit/verify", authA, nil)
+	if code != http.StatusOK || !strings.Contains(string(auditVerifyBody), `"valid":true`) {
+		t.Fatalf("audit chain verify failed: %d %s", code, auditVerifyBody)
 	}
 }

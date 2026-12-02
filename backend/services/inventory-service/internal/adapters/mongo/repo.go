@@ -1,0 +1,120 @@
+package mongoadapter
+
+import (
+	"context"
+	"errors"
+
+	"github.com/khata-erp/backend/services/inventory-service/internal/application"
+	"github.com/khata-erp/backend/services/inventory-service/internal/domain"
+	"go.mongodb.org/mongo-driver/bson"
+	"go.mongodb.org/mongo-driver/mongo"
+	"go.mongodb.org/mongo-driver/mongo/options"
+)
+
+type Repo struct {
+	items        *mongo.Collection
+	movements    *mongo.Collection
+	reservations *mongo.Collection
+	suppliers    *mongo.Collection
+	bills        *mongo.Collection
+}
+
+func NewRepo(database *mongo.Database) *Repo {
+	return &Repo{
+		items:        database.Collection("items"),
+		movements:    database.Collection("stock_movements"),
+		reservations: database.Collection("stock_reservations"),
+		suppliers:    database.Collection("suppliers"),
+		bills:        database.Collection("purchase_bills"),
+	}
+}
+
+func (r *Repo) SaveItem(ctx context.Context, item domain.Item) error {
+	_, err := r.items.ReplaceOne(ctx, bson.M{"_id": item.ItemID, "tenant_id": item.TenantID}, item, options.Replace().SetUpsert(true))
+	return err
+}
+
+func (r *Repo) GetItem(ctx context.Context, tenantID, itemID string) (domain.Item, error) {
+	var it domain.Item
+	err := r.items.FindOne(ctx, bson.M{"_id": itemID, "tenant_id": tenantID}).Decode(&it)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return domain.Item{}, application.ErrItemNotFound
+	}
+	return it, err
+}
+
+func (r *Repo) ListItems(ctx context.Context, tenantID, branchID string) ([]domain.Item, error) {
+	q := bson.M{"tenant_id": tenantID}
+	if branchID != "" && branchID != "default" {
+		q["branch_id"] = branchID
+	}
+	cur, err := r.items.Find(ctx, q)
+	if err != nil {
+		return nil, err
+	}
+	defer cur.Close(ctx)
+	var out []domain.Item
+	return out, cur.All(ctx, &out)
+}
+
+func (r *Repo) AppendMovement(ctx context.Context, mov domain.StockMovement) error {
+	_, err := r.movements.InsertOne(ctx, mov)
+	return err
+}
+
+func (r *Repo) ListMovements(ctx context.Context, tenantID, itemID string) ([]domain.StockMovement, error) {
+	q := bson.M{"tenant_id": tenantID}
+	if itemID != "" {
+		q["item_id"] = itemID
+	}
+	cur, err := r.movements.Find(ctx, q, options.Find().SetSort(bson.D{{Key: "created_at", Value: -1}}))
+	if err != nil {
+		return nil, err
+	}
+	defer cur.Close(ctx)
+	var out []domain.StockMovement
+	return out, cur.All(ctx, &out)
+}
+
+func (r *Repo) SaveReservation(ctx context.Context, res domain.StockReservation) error {
+	_, err := r.reservations.ReplaceOne(ctx, bson.M{"tenant_id": res.TenantID, "txn_id": res.TxnID}, res, options.Replace().SetUpsert(true))
+	return err
+}
+
+func (r *Repo) GetReservationByTxn(ctx context.Context, tenantID, txnID string) (domain.StockReservation, error) {
+	var res domain.StockReservation
+	err := r.reservations.FindOne(ctx, bson.M{"tenant_id": tenantID, "txn_id": txnID}).Decode(&res)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return domain.StockReservation{}, application.ErrReservationNotFound
+	}
+	return res, err
+}
+
+func (r *Repo) SaveSupplier(ctx context.Context, s domain.Supplier) error {
+	_, err := r.suppliers.ReplaceOne(ctx, bson.M{"_id": s.SupplierID, "tenant_id": s.TenantID}, s, options.Replace().SetUpsert(true))
+	return err
+}
+
+func (r *Repo) GetSupplier(ctx context.Context, tenantID, supplierID string) (domain.Supplier, error) {
+	var s domain.Supplier
+	err := r.suppliers.FindOne(ctx, bson.M{"_id": supplierID, "tenant_id": tenantID}).Decode(&s)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return domain.Supplier{}, application.ErrSupplierNotFound
+	}
+	return s, err
+}
+
+func (r *Repo) ListSuppliers(ctx context.Context, tenantID string) ([]domain.Supplier, error) {
+	cur, err := r.suppliers.Find(ctx, bson.M{"tenant_id": tenantID})
+	if err != nil {
+		return nil, err
+	}
+	defer cur.Close(ctx)
+	var out []domain.Supplier
+	return out, cur.All(ctx, &out)
+}
+
+func (r *Repo) SavePurchaseBill(ctx context.Context, bill domain.PurchaseBill) error {
+	_, err := r.bills.InsertOne(ctx, bill)
+	return err
+}

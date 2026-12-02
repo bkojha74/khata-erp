@@ -97,6 +97,33 @@ func RegisterRoutesWithSecret(mux *http.ServeMux, svc *application.Service, tm *
 		_ = json.NewEncoder(w).Encode(res)
 	})))
 
+	mux.Handle("POST /api/v1/auth/mfa/enroll", withCtx(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sc, _ := tenant.FromContext(r.Context())
+		sec, uri, err := svc.EnrollMFA(r.Context(), sc.ActorID)
+		if err != nil {
+			http.Error(w, `{"code":"NOT_FOUND"}`, http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]string{"secret": sec, "otpauth_uri": uri})
+	})))
+
+	mux.Handle("POST /api/v1/auth/mfa/verify", withCtx(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sc, _ := tenant.FromContext(r.Context())
+		var body struct {
+			Code string `json:"code"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			http.Error(w, `{"code":"BAD_REQUEST"}`, http.StatusBadRequest)
+			return
+		}
+		if err := svc.VerifyAndEnableMFA(r.Context(), sc.ActorID, body.Code); err != nil {
+			http.Error(w, `{"code":"UNAUTHORIZED","message":"`+err.Error()+`"}`, http.StatusUnauthorized)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})))
+
 	mux.Handle("POST /api/v1/iam/members", withCtx(auth.RequirePermission("tenant:admin:manage", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		sc, _ := tenant.FromContext(r.Context())
 		var in application.AddMemberInput

@@ -1,0 +1,158 @@
+package mongoadapter
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"time"
+
+	"github.com/khata-erp/backend/services/iam-service/internal/application"
+	"github.com/khata-erp/backend/services/iam-service/internal/domain"
+	"go.mongodb.org/mongo-driver/bson"
+	"go.mongodb.org/mongo-driver/mongo"
+	"go.mongodb.org/mongo-driver/mongo/options"
+)
+
+type Repo struct {
+	users       *mongo.Collection
+	memberships *mongo.Collection
+	roles       *mongo.Collection
+	refresh     *mongo.Collection
+	consents    *mongo.Collection
+}
+
+func NewRepo(database *mongo.Database) *Repo {
+	return &Repo{
+		users:       database.Collection("users"),
+		memberships: database.Collection("tenant_memberships"),
+		roles:       database.Collection("roles"),
+		refresh:     database.Collection("refresh_tokens"),
+		consents:    database.Collection("support_consents"),
+	}
+}
+
+func (r *Repo) CreateUser(ctx context.Context, u domain.User) error {
+	_, err := r.users.InsertOne(ctx, u)
+	return err
+}
+
+func (r *Repo) GetUserByIdentifier(ctx context.Context, emailOrPhone string) (domain.User, error) {
+	norm := strings.TrimSpace(emailOrPhone)
+	var u domain.User
+	err := r.users.FindOne(ctx, bson.M{"$or": []bson.M{
+		{"email": strings.ToLower(norm)},
+		{"phone": norm},
+	}}).Decode(&u)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return domain.User{}, application.ErrUserNotFound
+	}
+	return u, err
+}
+
+func (r *Repo) GetUserByID(ctx context.Context, userID string) (domain.User, error) {
+	var u domain.User
+	err := r.users.FindOne(ctx, bson.M{"_id": userID}).Decode(&u)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return domain.User{}, application.ErrUserNotFound
+	}
+	return u, err
+}
+
+func (r *Repo) UpdateUser(ctx context.Context, u domain.User) error {
+	_, err := r.users.ReplaceOne(ctx, bson.M{"_id": u.UserID}, u)
+	return err
+}
+
+func (r *Repo) UpsertMembership(ctx context.Context, m domain.TenantMembership) error {
+	_, err := r.memberships.ReplaceOne(
+		ctx,
+		bson.M{"user_id": m.UserID, "tenant_id": m.TenantID},
+		m,
+		options.Replace().SetUpsert(true),
+	)
+	return err
+}
+
+func (r *Repo) ListMembershipsByUser(ctx context.Context, userID string) ([]domain.TenantMembership, error) {
+	cur, err := r.memberships.Find(ctx, bson.M{"user_id": userID})
+	if err != nil {
+		return nil, err
+	}
+	defer cur.Close(ctx)
+	var out []domain.TenantMembership
+	return out, cur.All(ctx, &out)
+}
+
+func (r *Repo) ListMembershipsByTenant(ctx context.Context, tenantID string) ([]domain.TenantMembership, error) {
+	cur, err := r.memberships.Find(ctx, bson.M{"tenant_id": tenantID})
+	if err != nil {
+		return nil, err
+	}
+	defer cur.Close(ctx)
+	var out []domain.TenantMembership
+	return out, cur.All(ctx, &out)
+}
+
+func (r *Repo) SaveRole(ctx context.Context, role domain.Role) error {
+	_, err := r.roles.ReplaceOne(ctx, bson.M{"_id": role.RoleID, "tenant_id": role.TenantID}, role, options.Replace().SetUpsert(true))
+	return err
+}
+
+func (r *Repo) GetRole(ctx context.Context, tenantID, roleID string) (domain.Role, error) {
+	var role domain.Role
+	err := r.roles.FindOne(ctx, bson.M{"_id": roleID, "tenant_id": tenantID}).Decode(&role)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return domain.Role{}, application.ErrRoleNotFound
+	}
+	return role, err
+}
+
+func (r *Repo) ListRolesByTenant(ctx context.Context, tenantID string) ([]domain.Role, error) {
+	cur, err := r.roles.Find(ctx, bson.M{"tenant_id": tenantID})
+	if err != nil {
+		return nil, err
+	}
+	defer cur.Close(ctx)
+	var out []domain.Role
+	return out, cur.All(ctx, &out)
+}
+
+func (r *Repo) SaveRefreshToken(ctx context.Context, rec domain.RefreshTokenRecord) error {
+	_, err := r.refresh.InsertOne(ctx, rec)
+	return err
+}
+
+func (r *Repo) GetRefreshTokenByHash(ctx context.Context, hash string) (domain.RefreshTokenRecord, error) {
+	var rec domain.RefreshTokenRecord
+	err := r.refresh.FindOne(ctx, bson.M{"token_hash": hash}).Decode(&rec)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return domain.RefreshTokenRecord{}, application.ErrRefreshTokenInvalid
+	}
+	return rec, err
+}
+
+func (r *Repo) MarkRefreshUsed(ctx context.Context, tokenID string) error {
+	now := time.Now().UTC()
+	_, err := r.refresh.UpdateByID(ctx, tokenID, bson.M{"$set": bson.M{"revoked_at": now}})
+	return err
+}
+
+func (r *Repo) RevokeRefreshFamily(ctx context.Context, familyID string) error {
+	now := time.Now().UTC()
+	_, err := r.refresh.UpdateMany(ctx, bson.M{"family_id": familyID}, bson.M{"$set": bson.M{"revoked_at": now}})
+	return err
+}
+
+func (r *Repo) SaveSupportConsent(ctx context.Context, c domain.SupportConsent) error {
+	_, err := r.consents.ReplaceOne(ctx, bson.M{"_id": c.ConsentID, "tenant_id": c.TenantID}, c, options.Replace().SetUpsert(true))
+	return err
+}
+
+func (r *Repo) GetSupportConsent(ctx context.Context, consentID string) (domain.SupportConsent, error) {
+	var c domain.SupportConsent
+	err := r.consents.FindOne(ctx, bson.M{"_id": consentID}).Decode(&c)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return domain.SupportConsent{}, application.ErrSupportConsentInvalid
+	}
+	return c, err
+}

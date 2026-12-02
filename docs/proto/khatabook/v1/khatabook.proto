@@ -2,7 +2,7 @@ syntax = "proto3";
 
 package khata.khatabook.v1;
 
-option go_package = "github.com/khata-erp/backend/gen/khatabook/v1;khatabookv1";
+option go_package = "github.com/khata-erp/backend/pkg/gen/khatabook/v1;khatabookv1";
 
 service KhatabookInternalService {
   rpc PostEntry(PostEntryRequest) returns (KhataEntryResponse);

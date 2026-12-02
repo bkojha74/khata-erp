@@ -119,6 +119,7 @@ func NewGatewayHandler(cfg Config, tm *auth.TokenManager, rev auth.RevocationChe
 
 	// Protected IAM & Tenant endpoints
 	mux.Handle("/api/v1/auth/switch-workspace", protect(iamProxy))
+	mux.Handle("/api/v1/auth/mfa/", protect(iamProxy))
 	mux.Handle("/api/v1/iam/", protect(iamProxy))
 	mux.Handle("/api/v1/tenant/", protect(tenProxy))
 	mux.Handle("/api/v1/platform/tenants", protect(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

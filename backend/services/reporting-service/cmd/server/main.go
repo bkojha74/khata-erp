@@ -1,16 +1,20 @@
 package main
 
 import (
+	"context"
 	"net/http"
 	"os"
+	"time"
 
 	"github.com/khata-erp/backend/pkg/audit"
 	"github.com/khata-erp/backend/pkg/auth"
+	"github.com/khata-erp/backend/pkg/db"
 	"github.com/khata-erp/backend/pkg/httpx"
 	"github.com/khata-erp/backend/pkg/outbox"
 	"github.com/khata-erp/backend/pkg/telemetry"
 	httpadapter "github.com/khata-erp/backend/services/reporting-service/internal/adapters/http"
 	"github.com/khata-erp/backend/services/reporting-service/internal/adapters/memory"
+	mongoadapter "github.com/khata-erp/backend/services/reporting-service/internal/adapters/mongo"
 	"github.com/khata-erp/backend/services/reporting-service/internal/application"
 )
 
@@ -22,7 +26,39 @@ func main() {
 		os.Exit(1)
 	}
 	tm := auth.NewTokenManager(secrets.JWTSecret)
-	svc := application.NewService(memory.NewRepo(), outbox.NewMemoryStore(), audit.NewMemoryPublisher())
+
+	var repo application.Repository = memory.NewRepo()
+	var obStore outbox.Store = outbox.NewMemoryStore()
+	if mongoURI := os.Getenv("MONGODB_URI"); mongoURI != "" {
+		client, database, err := db.ConnectMongo(context.Background(), db.AtlasPSCConfig{
+			URI:          mongoURI,
+			DatabaseName: os.Getenv("MONGODB_DATABASE"),
+		})
+		if err != nil {
+			logger.Error("failed to connect to mongodb", "error", err)
+			os.Exit(1)
+		}
+		defer func() { _ = client.Disconnect(context.Background()) }()
+		_ = db.EnsureCoreIndexes(context.Background(), database)
+		repo = mongoadapter.NewRepo(database)
+		obStore = db.NewMongoOutboxStore(database)
+		logger.Info("using mongodb repository")
+	}
+
+	var audPub audit.Publisher = audit.NewMemoryPublisher()
+	if audURL := os.Getenv("AUDIT_SERVICE_URL"); audURL != "" {
+		audPub = &audit.HTTPPublisher{BaseURL: audURL}
+	}
+
+	var broker outbox.BrokerPublisher = outbox.LogBrokerPublisher{Logger: logger}
+	if os.Getenv("PUBSUB_EMULATOR_HOST") != "" || os.Getenv("GCP_PROJECT_ID") != "" {
+		broker = outbox.NewDefaultPubSubPublisher()
+	}
+	relayCtx, cancelRelay := context.WithCancel(context.Background())
+	defer cancelRelay()
+	outbox.StartRelayLoop(relayCtx, 2*time.Second, 50, outbox.NewRelay(obStore, broker), logger)
+
+	svc := application.NewService(repo, obStore, audPub)
 
 	mux := http.NewServeMux()
 	httpadapter.RegisterRoutesWithSecret(mux, svc, tm, secrets.InternalAuthSecret)
