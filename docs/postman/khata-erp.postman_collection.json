@@ -41,8 +41,25 @@
           }
         },
         {
-          "name": "0.3 Onboard Tenant (Direct tenant-service :8081)",
+          "name": "0.3 Onboard Tenant (via Gateway :8080)",
           "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "exec": [
+                  "if (typeof CryptoJS !== 'undefined') {",
+                  "  const b64u = (s) => CryptoJS.enc.Base64.stringify(CryptoJS.enc.Utf8.parse(s)).replace(/=+$/,'').replace(/\\+/g,'-').replace(/\\//g,'_');",
+                  "  const sec = pm.environment.get('jwt_secret') || 'dev-only-replace-with-gcp-secret-manager';",
+                  "  const now = Math.floor(Date.now()/1000);",
+                  "  const hdr = b64u(JSON.stringify({alg:'HS256',typ:'JWT'}));",
+                  "  const pay = b64u(JSON.stringify({sub:'sm_local',tid:'platform',prole:'SOFTWARE_MANAGER',role:'SOFTWARE_MANAGER',perms:['*'],iat:now,exp:now+3600}));",
+                  "  const sig = CryptoJS.enc.Base64.stringify(CryptoJS.HmacSHA256(hdr+'.'+pay, sec)).replace(/=+$/,'').replace(/\\+/g,'-').replace(/\\//g,'_');",
+                  "  pm.variables.set('sm_token', hdr+'.'+pay+'.'+sig);",
+                  "}"
+                ],
+                "type": "text/javascript"
+              }
+            },
             {
               "listen": "test",
               "script": {
@@ -59,31 +76,47 @@
             "method": "POST",
             "header": [
               { "key": "Content-Type", "value": "application/json" },
-              { "key": "X-Khata-Tenant-Id", "value": "platform" },
-              { "key": "X-Khata-Platform-Role", "value": "SOFTWARE_MANAGER" }
+              { "key": "Authorization", "value": "Bearer {{sm_token}}" }
             ],
             "body": {
               "mode": "raw",
               "raw": "{\n  \"company_name\": \"Sharma Traders\",\n  \"state_code\": \"27\",\n  \"gstin\": \"27ABCDE1234F1Z5\",\n  \"gst_regime\": \"REGULAR\"\n}"
             },
-            "url": "{{tenant_service_url}}/internal/v1/tenants"
+            "url": "{{gateway_url}}/api/v1/platform/tenants"
           }
         },
         {
-          "name": "0.4 Assign TENANT_ADMIN Membership (Direct iam-service :8082)",
+          "name": "0.4 Assign TENANT_ADMIN Membership (via Gateway :8080)",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "exec": [
+                  "if (typeof CryptoJS !== 'undefined') {",
+                  "  const b64u = (s) => CryptoJS.enc.Base64.stringify(CryptoJS.enc.Utf8.parse(s)).replace(/=+$/,'').replace(/\\+/g,'-').replace(/\\//g,'_');",
+                  "  const sec = pm.environment.get('jwt_secret') || 'dev-only-replace-with-gcp-secret-manager';",
+                  "  const now = Math.floor(Date.now()/1000);",
+                  "  const hdr = b64u(JSON.stringify({alg:'HS256',typ:'JWT'}));",
+                  "  const pay = b64u(JSON.stringify({sub:'bootstrap',tid:pm.environment.get('tenant_id'),tcode:pm.environment.get('tenant_code'),bid:'default',role:'TENANT_ADMIN',perms:['*'],iat:now,exp:now+3600}));",
+                  "  const sig = CryptoJS.enc.Base64.stringify(CryptoJS.HmacSHA256(hdr+'.'+pay, sec)).replace(/=+$/,'').replace(/\\+/g,'-').replace(/\\//g,'_');",
+                  "  pm.variables.set('admin_bootstrap_token', hdr+'.'+pay+'.'+sig);",
+                  "}"
+                ],
+                "type": "text/javascript"
+              }
+            }
+          ],
           "request": {
             "method": "POST",
             "header": [
               { "key": "Content-Type", "value": "application/json" },
-              { "key": "X-Khata-Tenant-Id", "value": "{{tenant_id}}" },
-              { "key": "X-Khata-Tenant-Code", "value": "{{tenant_code}}" },
-              { "key": "X-Khata-Permissions", "value": "*" }
+              { "key": "Authorization", "value": "Bearer {{admin_bootstrap_token}}" }
             ],
             "body": {
               "mode": "raw",
               "raw": "{\n  \"user_id\": \"{{user_id}}\",\n  \"company_name\": \"Sharma Traders\",\n  \"role_name\": \"TENANT_ADMIN\",\n  \"branch_ids\": [\"*\"]\n}"
             },
-            "url": "{{iam_service_url}}/api/v1/iam/members"
+            "url": "{{gateway_url}}/api/v1/iam/members"
           }
         },
         {
