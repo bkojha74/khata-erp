@@ -126,7 +126,7 @@ func doJSON(ctx context.Context, client *http.Client, method, url string, payloa
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode >= 300 {
 		return fmt.Errorf("downstream %s returned %d", url, resp.StatusCode)
 	}

@@ -78,7 +78,7 @@ func (r *Repo) ListMembershipsByUser(ctx context.Context, userID string) ([]doma
 	if err != nil {
 		return nil, err
 	}
-	defer cur.Close(ctx)
+	defer func() { _ = cur.Close(ctx) }()
 	var out []domain.TenantMembership
 	return out, cur.All(ctx, &out)
 }
@@ -88,7 +88,7 @@ func (r *Repo) ListMembershipsByTenant(ctx context.Context, tenantID string) ([]
 	if err != nil {
 		return nil, err
 	}
-	defer cur.Close(ctx)
+	defer func() { _ = cur.Close(ctx) }()
 	var out []domain.TenantMembership
 	return out, cur.All(ctx, &out)
 }
@@ -112,7 +112,7 @@ func (r *Repo) ListRolesByTenant(ctx context.Context, tenantID string) ([]domain
 	if err != nil {
 		return nil, err
 	}
-	defer cur.Close(ctx)
+	defer func() { _ = cur.Close(ctx) }()
 	var out []domain.Role
 	return out, cur.All(ctx, &out)
 }

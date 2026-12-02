@@ -52,7 +52,7 @@ func (r *Repo) ListCustomers(ctx context.Context, tenantID, query string) ([]dom
 	if err != nil {
 		return nil, err
 	}
-	defer cur.Close(ctx)
+	defer func() { _ = cur.Close(ctx) }()
 	var out []domain.Customer
 	return out, cur.All(ctx, &out)
 }
@@ -92,7 +92,7 @@ func (r *Repo) ListEntriesByCustomer(ctx context.Context, tenantID, customerID s
 	if err != nil {
 		return nil, err
 	}
-	defer cur.Close(ctx)
+	defer func() { _ = cur.Close(ctx) }()
 	var out []domain.KhataEntry
 	return out, cur.All(ctx, &out)
 }

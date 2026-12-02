@@ -168,7 +168,7 @@ func (s *MongoOutboxStore) ListPending(ctx context.Context, limit int) ([]outbox
 	if err != nil {
 		return nil, err
 	}
-	defer cur.Close(ctx)
+	defer func() { _ = cur.Close(ctx) }()
 	var out []outbox.Event
 	if err := cur.All(ctx, &out); err != nil {
 		return nil, err

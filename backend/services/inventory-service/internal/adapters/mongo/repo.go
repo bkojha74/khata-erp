@@ -52,7 +52,7 @@ func (r *Repo) ListItems(ctx context.Context, tenantID, branchID string) ([]doma
 	if err != nil {
 		return nil, err
 	}
-	defer cur.Close(ctx)
+	defer func() { _ = cur.Close(ctx) }()
 	var out []domain.Item
 	return out, cur.All(ctx, &out)
 }
@@ -71,7 +71,7 @@ func (r *Repo) ListMovements(ctx context.Context, tenantID, itemID string) ([]do
 	if err != nil {
 		return nil, err
 	}
-	defer cur.Close(ctx)
+	defer func() { _ = cur.Close(ctx) }()
 	var out []domain.StockMovement
 	return out, cur.All(ctx, &out)
 }
@@ -109,7 +109,7 @@ func (r *Repo) ListSuppliers(ctx context.Context, tenantID string) ([]domain.Sup
 	if err != nil {
 		return nil, err
 	}
-	defer cur.Close(ctx)
+	defer func() { _ = cur.Close(ctx) }()
 	var out []domain.Supplier
 	return out, cur.All(ctx, &out)
 }
