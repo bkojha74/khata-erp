@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1.7
-ARG GO_VERSION=1.24
+ARG GO_VERSION=1.27
 ARG SERVICE=gateway-bff
 
 FROM golang:${GO_VERSION}-alpine AS builder

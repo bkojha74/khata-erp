@@ -13,7 +13,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  GO_VERSION: '1.24'
+  GO_VERSION: '1.27'
 
 jobs:
   release-quality-gate:
@@ -52,9 +52,9 @@ jobs:
             ./tests/...
 
       - name: Run golangci-lint
-        uses: golangci/golangci-lint-action@v6
+        uses: golangci/golangci-lint-action@v9
         with:
-          version: v1.64
+          version: v2.15
           working-directory: backend
           args: >-
             --config .golangci.yml
@@ -73,16 +73,10 @@ jobs:
         working-directory: backend
         run: |
           go install golang.org/x/vuln/cmd/govulncheck@latest
-          govulncheck ./pkg/... \
-            ./services/gateway-bff/... \
-            ./services/tenant-service/... \
-            ./services/iam-service/... \
-            ./services/inventory-service/... \
-            ./services/sales-service/... \
-            ./services/khatabook-service/... \
-            ./services/reporting-service/... \
-            ./services/audit-service/... \
-            ./tests/...
+          for mod in pkg services/gateway-bff services/tenant-service services/iam-service services/inventory-service services/sales-service services/khatabook-service services/reporting-service services/audit-service tests; do
+            echo "=== govulncheck $mod ==="
+            (cd "$mod" && govulncheck ./...)
+          done
 
       - name: Run unit, HTTP, gRPC, and E2E integration tests with race detector
         working-directory: backend
