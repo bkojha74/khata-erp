@@ -1,0 +1,59 @@
+{
+  "note": "Import docs/proto/inventory/v1/inventory.proto and docs/proto/khatabook/v1/khatabook.proto into BloomRPC. Use the metadata and request payloads below. NOTE: Services currently run HTTP/JSON (:8083 and :8085); gRPC listeners (e.g. :9083 and :9085) must be enabled in Go before calling live from BloomRPC.",
+  "targets": {
+    "inventory_grpc_addr": "localhost:9083",
+    "khatabook_grpc_addr": "localhost:9085"
+  },
+  "metadata": {
+    "x-khata-tenant-id": "ten_01JTESTTENANT",
+    "x-khata-branch-id": "default",
+    "x-khata-actor-id": "usr_01JTESTACTOR",
+    "x-khata-role-name": "CASHIER",
+    "x-khata-permissions": "*",
+    "traceparent": "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+  },
+  "rpcs": {
+    "khata.inventory.v1.InventoryInternalService.ReserveStock": {
+      "txn_id": "01JGRPCSAGATX0000000000001",
+      "negative_stock_policy": "BLOCK",
+      "lines": [
+        {
+          "item_id": "<ITEM_ID>",
+          "qty_milli": 2000
+        }
+      ]
+    },
+    "khata.inventory.v1.InventoryInternalService.ConfirmReservation": {
+      "txn_id": "01JGRPCSAGATX0000000000001"
+    },
+    "khata.inventory.v1.InventoryInternalService.ReleaseReservation": {
+      "txn_id": "01JGRPCSAGATX0000000000001"
+    },
+    "khata.inventory.v1.InventoryInternalService.RestoreReturnStock": {
+      "txn_id": "01JGRPCRADRETURNTX00000001",
+      "lines": [
+        {
+          "item_id": "<ITEM_ID>",
+          "qty_milli": 1000,
+          "unit_wac_paise": 38000
+        }
+      ]
+    },
+    "khata.khatabook.v1.KhatabookInternalService.PostEntry": {
+      "customer_id": "<CUSTOMER_ID>",
+      "txn_id": "01JGRPCSAGATX0000000000001",
+      "direction": "DEBIT",
+      "amount_paise": 55000,
+      "source_type": "CREDIT_SALE",
+      "payment_mode": "",
+      "linked_invoice_id": "inv_01JTEST",
+      "notes": "Split credit bill",
+      "enforce_credit_limit": true
+    },
+    "khata.khatabook.v1.KhatabookInternalService.ReverseByTxn": {
+      "original_txn_id": "01JGRPCSAGATX0000000000001",
+      "reversal_txn_id": "01JGRPCRADREVERSAL00000001",
+      "reason": "SAGA_COMPENSATION"
+    }
+  }
+}

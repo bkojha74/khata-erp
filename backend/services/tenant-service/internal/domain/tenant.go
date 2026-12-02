@@ -1,0 +1,70 @@
+package domain
+
+import "time"
+
+type TenantStatus string
+
+const (
+	StatusProvisioning TenantStatus = "PROVISIONING"
+	StatusActive       TenantStatus = "ACTIVE"
+	StatusSuspended    TenantStatus = "SUSPENDED"
+	StatusArchived     TenantStatus = "ARCHIVED"
+)
+
+type Branding struct {
+	LogoLightURL  string `json:"logo_light_url" bson:"logo_light_url"`
+	LogoDarkURL   string `json:"logo_dark_url" bson:"logo_dark_url"`
+	FaviconURL    string `json:"favicon_url" bson:"favicon_url"`
+	StampURL      string `json:"stamp_url,omitempty" bson:"stamp_url,omitempty"`
+	PrimaryHex    string `json:"primary_hex" bson:"primary_hex"`
+	SecondaryHex  string `json:"secondary_hex" bson:"secondary_hex"`
+	AccentHex     string `json:"accent_hex" bson:"accent_hex"`
+	InvoiceHeader string `json:"invoice_header" bson:"invoice_header"`
+	InvoiceFooter string `json:"invoice_footer" bson:"invoice_footer"`
+}
+
+type TaxProfile struct {
+	GSTRegime          string `json:"gst_regime" bson:"gst_regime"` // REGULAR | COMPOSITION | UNREGISTERED
+	GSTIN              string `json:"gstin" bson:"gstin"`
+	LegalName          string `json:"legal_name" bson:"legal_name"`
+	StateCode          string `json:"state_code" bson:"state_code"`
+	GSTEnabled         bool   `json:"gst_enabled" bson:"gst_enabled"`
+	TaxInclusiveRetail bool   `json:"tax_inclusive_retail" bson:"tax_inclusive_retail"`
+	EnableRoundOff     bool   `json:"enable_round_off" bson:"enable_round_off"`
+}
+
+type Settings struct {
+	NegativeStockPolicy   string `json:"negative_stock_policy" bson:"negative_stock_policy"`     // BLOCK | WARN | ALLOW_AND_FLAG_RECONCILIATION
+	SplitRefundPrecedence string `json:"split_refund_precedence" bson:"split_refund_precedence"` // KHATA_FIRST | CASH_FIRST
+	EODCutoffHour         int    `json:"eod_cutoff_hour" bson:"eod_cutoff_hour"`
+}
+
+type PlanQuota struct {
+	Tier        string   `json:"tier" bson:"tier"`
+	MaxUsers    int      `json:"max_users" bson:"max_users"`
+	MaxSKUs     int      `json:"max_skus" bson:"max_skus"`
+	MaxBranches int      `json:"max_branches" bson:"max_branches"`
+	StorageMB   int      `json:"storage_mb" bson:"storage_mb"`
+	Features    []string `json:"features" bson:"features"`
+}
+
+// Tenant represents an isolated SaaS client organization.
+// CompanyName is intentionally non-unique; TenantID (ULID) and TenantCode are globally unique.
+type Tenant struct {
+	TenantID        string       `json:"tenant_id" bson:"_id"`
+	TenantCode      string       `json:"tenant_code" bson:"tenant_code"`
+	CustomDomain    string       `json:"custom_domain,omitempty" bson:"custom_domain,omitempty"`
+	CompanyName     string       `json:"company_name" bson:"company_name"`
+	DefaultBranchID string       `json:"default_branch_id" bson:"default_branch_id"`
+	Status          TenantStatus `json:"status" bson:"status"`
+	TaxProfile      TaxProfile   `json:"tax_profile" bson:"tax_profile"`
+	Branding        Branding     `json:"branding" bson:"branding"`
+	Settings        Settings     `json:"settings" bson:"settings"`
+	Plan            PlanQuota    `json:"plan" bson:"plan"`
+	CurrencyCode    string       `json:"currency_code" bson:"currency_code"`
+	Timezone        string       `json:"timezone" bson:"timezone"`
+	CostingMethod   string       `json:"costing_method" bson:"costing_method"` // WAC
+	SchemaVersion   int          `json:"schema_version" bson:"schema_version"`
+	CreatedAt       time.Time    `json:"created_at" bson:"created_at"`
+	UpdatedAt       time.Time    `json:"updated_at" bson:"updated_at"`
+}

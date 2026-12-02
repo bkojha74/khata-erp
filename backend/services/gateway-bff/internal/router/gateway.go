@@ -1,0 +1,161 @@
+package router
+
+import (
+	"fmt"
+	"net/http"
+	"net/http/httputil"
+	"net/url"
+
+	"github.com/khata-erp/backend/pkg/auth"
+	"github.com/khata-erp/backend/pkg/cache"
+	"github.com/khata-erp/backend/pkg/httpx"
+	"github.com/khata-erp/backend/pkg/idempotency"
+	"github.com/khata-erp/backend/pkg/ratelimit"
+	"github.com/khata-erp/backend/pkg/telemetry"
+	"github.com/khata-erp/backend/pkg/tenant"
+)
+
+type Config struct {
+	TenantURL      string
+	IAMURL         string
+	InventoryURL   string
+	SalesURL       string
+	KhatabookURL   string
+	ReportingURL   string
+	AuditURL       string
+	AllowedOrigins string
+	MaxBodyBytes   int64
+	InternalSecret []byte
+	Limiter        *ratelimit.Limiter
+}
+
+func NewGatewayHandler(cfg Config, tm *auth.TokenManager, rev auth.RevocationChecker, idemStore idempotency.Store) (http.Handler, error) {
+	if cfg.Limiter == nil {
+		cfg.Limiter = ratelimit.NewLimiter(ratelimit.DefaultConfig(cache.NewMemoryStore()))
+	}
+	if cfg.MaxBodyBytes <= 0 {
+		cfg.MaxBodyBytes = httpx.DefaultMaxBodyBytes
+	}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"status":"ok","service":"gateway-bff"}`))
+	})
+
+	proxyTo := func(rawURL string) (http.Handler, error) {
+		u, err := url.Parse(rawURL)
+		if err != nil {
+			return nil, err
+		}
+		rp := httputil.NewSingleHostReverseProxy(u)
+		origDirector := rp.Director
+		rp.Director = func(req *http.Request) {
+			origDirector(req)
+			if sc, err := tenant.FromContext(req.Context()); err == nil {
+				auth.InjectSignedSecurityHeaders(req.Header, sc, cfg.InternalSecret)
+			}
+			if tc, ok := telemetry.TraceFromContext(req.Context()); ok && tc.TraceID != "" {
+				req.Header.Set(telemetry.TraceparentHeader, fmt.Sprintf("00-%s-%s-01", tc.TraceID, tc.SpanID))
+			}
+		}
+		return rp, nil
+	}
+
+	tenProxy, err := proxyTo(cfg.TenantURL)
+	if err != nil {
+		return nil, err
+	}
+	iamProxy, err := proxyTo(cfg.IAMURL)
+	if err != nil {
+		return nil, err
+	}
+	invProxy, err := proxyTo(cfg.InventoryURL)
+	if err != nil {
+		return nil, err
+	}
+	salProxy, err := proxyTo(cfg.SalesURL)
+	if err != nil {
+		return nil, err
+	}
+	khaProxy, err := proxyTo(cfg.KhatabookURL)
+	if err != nil {
+		return nil, err
+	}
+	rptProxy, err := proxyTo(cfg.ReportingURL)
+	if err != nil {
+		return nil, err
+	}
+	audProxy, err := proxyTo(cfg.AuditURL)
+	if err != nil {
+		return nil, err
+	}
+
+	authLimit := func(h http.Handler) http.Handler {
+		return cfg.Limiter.MiddlewareByIP(ratelimit.DefaultConfig(nil).AuthIPPolicy, h)
+	}
+	if cfg.Limiter != nil {
+		// Use configured AuthIPPolicy via dedicated helper
+		authLimit = func(h http.Handler) http.Handler {
+			return cfg.Limiter.MiddlewareAuthIP(h)
+		}
+	}
+
+	protect := func(h http.Handler) http.Handler {
+		return tm.MiddlewareWithRevocation(rev, cfg.Limiter.MiddlewareByTenant(h))
+	}
+	protectIdem := func(h http.Handler) http.Handler {
+		return tm.MiddlewareWithRevocation(rev, cfg.Limiter.MiddlewareByTenant(idempotency.Middleware(idemStore, h)))
+	}
+
+	// Public auth & tenant resolution endpoints (strict IP rate-limited against brute-force / credential stuffing)
+	mux.Handle("POST /api/v1/auth/register", authLimit(iamProxy))
+	mux.Handle("POST /api/v1/auth/login", authLimit(iamProxy))
+	mux.Handle("POST /api/v1/auth/refresh", authLimit(iamProxy))
+	mux.Handle("GET /api/v1/tenants/resolve", authLimit(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.URL.Path = "/internal/v1/tenants/resolve"
+		tenProxy.ServeHTTP(w, r)
+	})))
+
+	// Protected IAM & Tenant endpoints
+	mux.Handle("/api/v1/auth/switch-workspace", protect(iamProxy))
+	mux.Handle("/api/v1/iam/", protect(iamProxy))
+	mux.Handle("/api/v1/tenant/", protect(tenProxy))
+	mux.Handle("/api/v1/platform/tenants", protect(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.URL.Path = "/internal/v1/tenants"
+		tenProxy.ServeHTTP(w, r)
+	})))
+	mux.Handle("/api/v1/platform/tenants/", protect(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.URL.Path = "/internal/v1/tenants/" + r.URL.Path[len("/api/v1/platform/tenants/"):]
+		tenProxy.ServeHTTP(w, r)
+	})))
+
+	// Inventory, Suppliers & Purchases
+	mux.Handle("/api/v1/inventory/", protect(invProxy))
+	mux.Handle("/api/v1/suppliers", protect(invProxy))
+	mux.Handle("/api/v1/purchases", protectIdem(invProxy))
+
+	// Sales, Returns, Shifts & Offline Conflicts
+	mux.Handle("/api/v1/sales", protectIdem(salProxy))
+	mux.Handle("/api/v1/sales/", protect(salProxy))
+
+	// Khatabook Ledgers
+	mux.Handle("/api/v1/khatabook/entries", protectIdem(khaProxy))
+	mux.Handle("/api/v1/khatabook/", protect(khaProxy))
+
+	// Reporting & Expenses
+	mux.Handle("/api/v1/expenses", protectIdem(rptProxy))
+	mux.Handle("/api/v1/reports/", protect(rptProxy))
+
+	// Audit & Notifications
+	mux.Handle("/api/v1/audit/", protect(audProxy))
+	mux.Handle("/api/v1/notifications/", protect(audProxy))
+
+	// Edge defense stack: Security Headers -> CORS -> Body Limit -> Trace -> Global IP Flood Limiter
+	handler := cfg.Limiter.MiddlewarePublicIP(mux)
+	handler = telemetry.TraceMiddleware(handler)
+	handler = httpx.BodyLimitMiddleware(cfg.MaxBodyBytes, handler)
+	handler = httpx.TrustedCORSMiddleware(cfg.AllowedOrigins, handler)
+	handler = httpx.SecurityHeadersMiddleware(handler)
+	return handler, nil
+}

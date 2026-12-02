@@ -1,0 +1,23 @@
+{
+  "name": "@khata/mobile",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "start": "expo start",
+    "android": "expo run:android",
+    "ios": "expo run:ios",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@khata/api-client": "0.1.0",
+    "@khata/shared-types": "0.1.0",
+    "@khata/theme-tokens": "0.1.0",
+    "expo": "~52.0.0",
+    "expo-sqlite": "~15.0.0",
+    "react": "18.3.1",
+    "react-native": "0.76.5"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.0"
+  }
+}

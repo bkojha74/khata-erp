@@ -1,0 +1,117 @@
+package httpadapter
+
+import (
+	"encoding/json"
+	"net/http"
+
+	"github.com/khata-erp/backend/pkg/auth"
+	"github.com/khata-erp/backend/pkg/tenant"
+	"github.com/khata-erp/backend/services/tenant-service/internal/application"
+	"github.com/khata-erp/backend/services/tenant-service/internal/domain"
+)
+
+func RegisterRoutes(mux *http.ServeMux, svc *application.Service, tm *auth.TokenManager) {
+	RegisterRoutesWithSecret(mux, svc, tm, nil)
+}
+
+func RegisterRoutesWithSecret(mux *http.ServeMux, svc *application.Service, tm *auth.TokenManager, internalSecret []byte) {
+	withCtx := func(next http.Handler) http.Handler {
+		return auth.InternalContextMiddlewareWithSigning(tm, internalSecret, next)
+	}
+
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"status":"ok","service":"tenant-service"}`))
+	})
+
+	// Public login-time workspace resolver by tenant_code or custom domain
+	mux.HandleFunc("GET /internal/v1/tenants/resolve", func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		t, err := svc.Resolve(r.Context(), q.Get("code"), q.Get("domain"))
+		if err != nil {
+			http.Error(w, `{"code":"NOT_FOUND","message":"tenant not found"}`, http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(t)
+	})
+
+	mux.Handle("POST /internal/v1/tenants", withCtx(auth.RequirePlatformRole("SOFTWARE_MANAGER", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req application.OnboardInput
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, `{"code":"BAD_REQUEST"}`, http.StatusBadRequest)
+			return
+		}
+		t, err := svc.OnboardClient(r.Context(), req)
+		if err != nil {
+			http.Error(w, `{"code":"FORBIDDEN","message":"`+err.Error()+`"}`, http.StatusForbidden)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(t)
+	}))))
+
+	mux.Handle("GET /internal/v1/tenants", withCtx(auth.RequirePlatformRole("SOFTWARE_MANAGER", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tenants, err := svc.ListAll(r.Context())
+		if err != nil {
+			http.Error(w, `{"code":"FORBIDDEN","message":"`+err.Error()+`"}`, http.StatusForbidden)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"tenants": tenants})
+	}))))
+
+	mux.Handle("PATCH /internal/v1/tenants/{tenantID}/status", withCtx(auth.RequirePlatformRole("SOFTWARE_MANAGER", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tid := r.PathValue("tenantID")
+		var body struct {
+			Status domain.TenantStatus `json:"status"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			http.Error(w, `{"code":"BAD_REQUEST"}`, http.StatusBadRequest)
+			return
+		}
+		t, err := svc.UpdateStatus(r.Context(), tid, body.Status)
+		if err != nil {
+			http.Error(w, `{"code":"BAD_REQUEST","message":"`+err.Error()+`"}`, http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(t)
+	}))))
+
+	mux.Handle("GET /api/v1/tenant/branding", withCtx(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tid, err := tenant.MustTenantID(r.Context())
+		if err != nil {
+			http.Error(w, `{"code":"UNAUTHORIZED"}`, http.StatusUnauthorized)
+			return
+		}
+		t, err := svc.GetByID(r.Context(), tid)
+		if err != nil {
+			http.Error(w, `{"code":"NOT_FOUND"}`, http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(t)
+	})))
+
+	mux.Handle("PUT /api/v1/tenant/branding", withCtx(auth.RequirePermission("tenant:admin:manage", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tid, err := tenant.MustTenantID(r.Context())
+		if err != nil {
+			http.Error(w, `{"code":"UNAUTHORIZED"}`, http.StatusUnauthorized)
+			return
+		}
+		var b domain.Branding
+		if err := json.NewDecoder(r.Body).Decode(&b); err != nil {
+			http.Error(w, `{"code":"BAD_REQUEST"}`, http.StatusBadRequest)
+			return
+		}
+		t, err := svc.Rebrand(r.Context(), tid, b)
+		if err != nil {
+			http.Error(w, `{"code":"NOT_FOUND","message":"`+err.Error()+`"}`, http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(t)
+	}))))
+}

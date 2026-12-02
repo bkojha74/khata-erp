@@ -1,0 +1,125 @@
+services:
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  tenant-service:
+    image: ${DOCKERHUB_USERNAME}/khata-erp-tenant-service:${IMAGE_TAG:-latest}
+    environment:
+      ENV: ${ENV:-production}
+      PORT: "8081"
+      JWT_SECRET: ${JWT_SECRET}
+      INTERNAL_AUTH_SECRET: ${INTERNAL_AUTH_SECRET}
+    ports:
+      - "8081:8081"
+    restart: unless-stopped
+
+  iam-service:
+    image: ${DOCKERHUB_USERNAME}/khata-erp-iam-service:${IMAGE_TAG:-latest}
+    environment:
+      ENV: ${ENV:-production}
+      PORT: "8082"
+      JWT_SECRET: ${JWT_SECRET}
+      INTERNAL_AUTH_SECRET: ${INTERNAL_AUTH_SECRET}
+      REDIS_ADDR: "redis:6379"
+    ports:
+      - "8082:8082"
+    depends_on:
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  inventory-service:
+    image: ${DOCKERHUB_USERNAME}/khata-erp-inventory-service:${IMAGE_TAG:-latest}
+    environment:
+      ENV: ${ENV:-production}
+      PORT: "8083"
+      JWT_SECRET: ${JWT_SECRET}
+      INTERNAL_AUTH_SECRET: ${INTERNAL_AUTH_SECRET}
+    restart: unless-stopped
+
+  khatabook-service:
+    image: ${DOCKERHUB_USERNAME}/khata-erp-khatabook-service:${IMAGE_TAG:-latest}
+    environment:
+      ENV: ${ENV:-production}
+      PORT: "8085"
+      JWT_SECRET: ${JWT_SECRET}
+      INTERNAL_AUTH_SECRET: ${INTERNAL_AUTH_SECRET}
+    restart: unless-stopped
+
+  sales-service:
+    image: ${DOCKERHUB_USERNAME}/khata-erp-sales-service:${IMAGE_TAG:-latest}
+    environment:
+      ENV: ${ENV:-production}
+      PORT: "8084"
+      JWT_SECRET: ${JWT_SECRET}
+      INTERNAL_AUTH_SECRET: ${INTERNAL_AUTH_SECRET}
+      REDIS_ADDR: "redis:6379"
+      INVENTORY_SERVICE_URL: "http://inventory-service:8083"
+      KHATABOOK_SERVICE_URL: "http://khatabook-service:8085"
+    depends_on:
+      redis:
+        condition: service_healthy
+      inventory-service:
+        condition: service_started
+      khatabook-service:
+        condition: service_started
+    restart: unless-stopped
+
+  reporting-service:
+    image: ${DOCKERHUB_USERNAME}/khata-erp-reporting-service:${IMAGE_TAG:-latest}
+    environment:
+      ENV: ${ENV:-production}
+      PORT: "8086"
+      JWT_SECRET: ${JWT_SECRET}
+      INTERNAL_AUTH_SECRET: ${INTERNAL_AUTH_SECRET}
+    restart: unless-stopped
+
+  audit-service:
+    image: ${DOCKERHUB_USERNAME}/khata-erp-audit-service:${IMAGE_TAG:-latest}
+    environment:
+      ENV: ${ENV:-production}
+      PORT: "8087"
+      JWT_SECRET: ${JWT_SECRET}
+      INTERNAL_AUTH_SECRET: ${INTERNAL_AUTH_SECRET}
+    restart: unless-stopped
+
+  gateway-bff:
+    image: ${DOCKERHUB_USERNAME}/khata-erp-gateway-bff:${IMAGE_TAG:-latest}
+    environment:
+      ENV: ${ENV:-production}
+      PORT: "8080"
+      JWT_SECRET: ${JWT_SECRET}
+      INTERNAL_AUTH_SECRET: ${INTERNAL_AUTH_SECRET}
+      REDIS_ADDR: "redis:6379"
+      TRUST_PROXY_HOPS: "1"
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-*}
+      TENANT_SERVICE_URL: "http://tenant-service:8081"
+      IAM_SERVICE_URL: "http://iam-service:8082"
+      INVENTORY_SERVICE_URL: "http://inventory-service:8083"
+      SALES_SERVICE_URL: "http://sales-service:8084"
+      KHATABOOK_SERVICE_URL: "http://khatabook-service:8085"
+      REPORTING_SERVICE_URL: "http://reporting-service:8086"
+      AUDIT_SERVICE_URL: "http://audit-service:8087"
+    ports:
+      - "8080:8080"
+    depends_on:
+      redis:
+        condition: service_healthy
+      tenant-service:
+        condition: service_started
+      iam-service:
+        condition: service_started
+      sales-service:
+        condition: service_started
+      reporting-service:
+        condition: service_started
+      audit-service:
+        condition: service_started
+    restart: unless-stopped

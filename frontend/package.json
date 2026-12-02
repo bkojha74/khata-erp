@@ -1,0 +1,13 @@
+{
+  "name": "khata-erp-frontend",
+  "private": true,
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "dev:web": "npm --workspace=@khata/web run dev",
+    "dev:mobile": "npm --workspace=@khata/mobile run start",
+    "typecheck": "npm --workspaces --if-present run typecheck"
+  }
+}

@@ -1,0 +1,36 @@
+# Environment & secret files
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Terraform state & local plugins
+infra/terraform/.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+!terraform.tfvars.example
+
+# Go build outputs & test artifacts
+backend/bin/
+*.exe
+*.test
+*.out
+coverage.txt
+
+# Node / Next.js / Expo
+node_modules/
+frontend/.next/
+frontend/apps/web/.next/
+frontend/apps/mobile/.expo/
+dist/
+build/
+
+# IDE & OS
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
