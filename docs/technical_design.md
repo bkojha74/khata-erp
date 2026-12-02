@@ -24,10 +24,13 @@ khata-erp/
 │   ├── pkg/                        # Shared foundational Go libraries
 │   │   ├── auth/                   # JWT/OIDC verification, RBAC permission checks, break-glass impersonation
 │   │   ├── audit/                  # Hash-chained immutable audit event builder & publisher
+│   │   ├── cache/                  # Unified Cache Store + zero-dep Memorystore Redis RESP2 client
 │   │   ├── db/                     # MongoDB client, mandatory tenant_id + branch_id query guards, ACID txn helper
 │   │   ├── gst/                    # India GST engine (CGST/SGST vs IGST, regimes, HSN, cess, paise rounding)
-│   │   ├── idempotency/            # HTTP Idempotency-Key middleware & Mongo TTL store
+│   │   ├── httpx/                  # Hardened http.Server timeouts, MaxBytesReader, Security Headers, CORS & drain
+│   │   ├── idempotency/            # HTTP Idempotency-Key middleware & Redis/Memory/Mongo store
 │   │   ├── outbox/                 # Transactional Outbox pattern & relay worker for GCP Pub/Sub
+│   │   ├── ratelimit/              # Distributed Redis-backed multi-tier IP, Tenant & Offline-Sync rate limiter
 │   │   ├── telemetry/              # OpenTelemetry tracing, metrics, structured JSON logging
 │   │   ├── tenant/                 # Tenant & branch SecurityContext propagation & validation
 │   │   └── ulid/                   # Concurrent monotonic ULID generator & Crockford Base32 validator
@@ -177,7 +180,9 @@ $$\text{Net Daily Profit} = \text{Gross Profit} - \text{Stock Damage / Shrinkage
 
 * **Network & Database Security:** Cloud Run workloads sit inside a private VPC (Serverless VPC Access) and connect to MongoDB Atlas exclusively over **GCP Private Service Connect (PSC)**—no public Atlas IP allowlists.
 * **Revocation & Tenant Status Cache:** Memorystore Redis holds revoked `user_id`/`token_version` and suspended `tenant_id` entries, updated immediately via Pub/Sub events from `iam-service` and `tenant-service` and checked on every request at `gateway-bff`.
-* **Cloud Armor & WAF:** Rate-limits auth endpoints, blocks OWASP Top 10 vectors, enforces TLS 1.3.
+* **Cloud Armor & WAF:** Global External HTTPS Load Balancer + **Google Cloud Armor** (`adaptive_protection_config` L7 DDoS defense, OWASP CRS `sqli`/`xss`/`rce`/`scannerdetection`, and IP `rate_based_ban` on `/api/v1/auth/*`), enforcing TLS 1.3.
+* **Gateway Hardening & Multi-Tier Rate Limiting:** All Go HTTP servers run `httpx.NewHardenedServer` (5s `ReadHeaderTimeout`, 15s `ReadTimeout`, 30s `WriteTimeout`, 64 KB header cap, `1 MB` `MaxBytesReader`, defensive `X-Frame-Options`/`CSP`/`HSTS` headers, graceful `SIGTERM` drain). `gateway-bff` enforces Redis-backed `pkg/ratelimit` across pre-auth IP (`AuthIPPolicy`, `PublicIPPolicy` via trusted `X-Forwarded-For` hops) and post-auth per-`tenant_id` quotas (with dedicated `OfflineSyncBurst` for `X-Offline-Origin: true` reconnect flushes).
+* **International Multi-Region Readiness:** Terraform parameterizes `deployment_regions` (starting with `["asia-south1"]`, expandable to `["asia-south1", "europe-west1", "us-central1"]`) with regional VPC subnets, VPC Access Connectors, and HA Memorystore Redis clusters behind a single Anycast Global HTTPS LB (`google_compute_global_address`) + Cloud Armor, while `tenants.currency_code`, `tenants.timezone`, and `int64` minor currency units remain region-agnostic.
 * **KMS, Secrets & Searchable CSFLE:** MongoDB connection strings, JWT/HMAC keys, and third-party SMS/WhatsApp secrets reside in **GCP Secret Manager**; GCS audit buckets and sensitive PII use **Cloud KMS CMEK** and **Deterministic CSFLE + HMAC blind-index tokens** (so unique phone/email enforcement and POS search continue to work).
 * **Durable Saga & EOD Watermark:** `sales-service` persists `sale_sagas` state transitions and runs a background recovery reconciler to resolve crashed/timed-out `INV` reservations or `KHA` postings via `txn_id` idempotency. `reporting-service` seals `daily_eod_snapshots` only after verifying zero `PENDING` outbox events remain before the cutoff timestamp and cross-checking authoritative finalized documents.
 * **End-to-End Observability:** Every HTTP request starts with W3C `traceparent` at the Gateway BFF (or Web/Mobile client), propagates through Go `context.Context`, internal HTTP/gRPC headers, MongoDB command monitors, and Pub/Sub attributes, delivering unified **Cloud Trace**, **Cloud Logging**, and **Cloud Monitoring** dashboards.

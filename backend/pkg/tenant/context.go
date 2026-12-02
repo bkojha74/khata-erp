@@ -8,6 +8,7 @@ import (
 var (
 	ErrMissingTenantContext = errors.New("tenant context is required for this operation")
 	ErrCrossTenantAccess    = errors.New("cross-tenant resource access denied")
+	ErrCrossBranchAccess    = errors.New("cross-branch resource access denied")
 )
 
 // SecurityContext carries verified tenant, branch, actor, and trace metadata
@@ -16,10 +17,12 @@ type SecurityContext struct {
 	TenantID       string
 	TenantCode     string
 	BranchID       string
+	BranchIDs      []string // ["*"] for all branches, or explicit allowed branch IDs
 	ActorID        string
 	ImpersonatorID string // Non-empty only during audited Software Manager support sessions
 	PlatformRole   string // NONE | SOFTWARE_MANAGER | PLATFORM_AUDITOR
 	RoleName       string
+	TokenVersion   int64
 	Permissions    map[string]struct{}
 	TraceID        string
 }
@@ -49,6 +52,21 @@ func MustTenantID(ctx context.Context) (string, error) {
 	return sc.TenantID, nil
 }
 
+// MustBranchID extracts active branch_id or returns an error if missing or unauthorized.
+func MustBranchID(ctx context.Context) (string, error) {
+	sc, err := FromContext(ctx)
+	if err != nil {
+		return "", err
+	}
+	if sc.BranchID == "" {
+		return "", ErrCrossBranchAccess
+	}
+	if !sc.HasBranchAccess(sc.BranchID) {
+		return "", ErrCrossBranchAccess
+	}
+	return sc.BranchID, nil
+}
+
 // HasPermission checks whether the verified actor holds the specified permission
 // in format "module:resource:action" or wildcard "*".
 func (sc SecurityContext) HasPermission(perm string) bool {
@@ -60,4 +78,20 @@ func (sc SecurityContext) HasPermission(perm string) bool {
 	}
 	_, ok := sc.Permissions[perm]
 	return ok
+}
+
+// HasBranchAccess verifies whether the actor is permitted to operate on branchID.
+func (sc SecurityContext) HasBranchAccess(branchID string) bool {
+	if branchID == "" {
+		return false
+	}
+	if len(sc.BranchIDs) == 0 {
+		return sc.BranchID == branchID
+	}
+	for _, b := range sc.BranchIDs {
+		if b == "*" || b == branchID {
+			return true
+		}
+	}
+	return false
 }

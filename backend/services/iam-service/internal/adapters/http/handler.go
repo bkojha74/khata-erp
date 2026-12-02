@@ -1,0 +1,176 @@
+package httpadapter
+
+import (
+	"encoding/json"
+	"net/http"
+
+	"github.com/khata-erp/backend/pkg/auth"
+	"github.com/khata-erp/backend/pkg/tenant"
+	"github.com/khata-erp/backend/services/iam-service/internal/application"
+	"github.com/khata-erp/backend/services/iam-service/internal/domain"
+)
+
+func RegisterRoutes(mux *http.ServeMux, svc *application.Service, tm *auth.TokenManager) {
+	RegisterRoutesWithSecret(mux, svc, tm, nil)
+}
+
+func RegisterRoutesWithSecret(mux *http.ServeMux, svc *application.Service, tm *auth.TokenManager, internalSecret []byte) {
+	withCtx := func(next http.Handler) http.Handler {
+		return auth.InternalContextMiddlewareWithSigning(tm, internalSecret, next)
+	}
+
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"status":"ok","service":"iam-service"}`))
+	})
+	mux.HandleFunc("GET /internal/v1/roles/templates", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(domain.BuiltInRoles)
+	})
+
+	mux.HandleFunc("POST /api/v1/auth/register", func(w http.ResponseWriter, r *http.Request) {
+		var in application.RegisterUserInput
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			http.Error(w, `{"code":"BAD_REQUEST"}`, http.StatusBadRequest)
+			return
+		}
+		in.PlatformRole = "NONE"
+		u, err := svc.RegisterUser(r.Context(), in)
+		if err != nil {
+			http.Error(w, `{"code":"CONFLICT","message":"`+err.Error()+`"}`, http.StatusConflict)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(u)
+	})
+
+	mux.HandleFunc("POST /api/v1/auth/login", func(w http.ResponseWriter, r *http.Request) {
+		var in application.LoginInput
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			http.Error(w, `{"code":"BAD_REQUEST"}`, http.StatusBadRequest)
+			return
+		}
+		res, err := svc.Login(r.Context(), in)
+		if err != nil {
+			http.Error(w, `{"code":"UNAUTHORIZED","message":"`+err.Error()+`"}`, http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(res)
+	})
+
+	mux.HandleFunc("POST /api/v1/auth/refresh", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			RefreshToken string `json:"refresh_token"`
+			DeviceID     string `json:"device_id"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			http.Error(w, `{"code":"BAD_REQUEST"}`, http.StatusBadRequest)
+			return
+		}
+		res, err := svc.Refresh(r.Context(), body.RefreshToken, body.DeviceID)
+		if err != nil {
+			http.Error(w, `{"code":"UNAUTHORIZED","message":"`+err.Error()+`"}`, http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(res)
+	})
+
+	mux.Handle("POST /api/v1/auth/switch-workspace", withCtx(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sc, _ := tenant.FromContext(r.Context())
+		var body struct {
+			TargetTenantID string `json:"target_tenant_id"`
+			DeviceID       string `json:"device_id"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			http.Error(w, `{"code":"BAD_REQUEST"}`, http.StatusBadRequest)
+			return
+		}
+		res, err := svc.SwitchWorkspace(r.Context(), sc.ActorID, body.TargetTenantID, body.DeviceID)
+		if err != nil {
+			http.Error(w, `{"code":"FORBIDDEN","message":"`+err.Error()+`"}`, http.StatusForbidden)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(res)
+	})))
+
+	mux.Handle("POST /api/v1/iam/members", withCtx(auth.RequirePermission("tenant:admin:manage", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sc, _ := tenant.FromContext(r.Context())
+		var in application.AddMemberInput
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			http.Error(w, `{"code":"BAD_REQUEST"}`, http.StatusBadRequest)
+			return
+		}
+		in.TenantID = sc.TenantID
+		if in.TenantCode == "" {
+			in.TenantCode = sc.TenantCode
+		}
+		m, err := svc.AddMembership(r.Context(), in)
+		if err != nil {
+			http.Error(w, `{"code":"BAD_REQUEST","message":"`+err.Error()+`"}`, http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(m)
+	}))))
+
+	mux.Handle("POST /api/v1/iam/users/{userID}/revoke", withCtx(auth.RequirePermission("tenant:admin:manage", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := svc.RevokeUserSessions(r.Context(), r.PathValue("userID")); err != nil {
+			http.Error(w, `{"code":"NOT_FOUND"}`, http.StatusNotFound)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))))
+
+	mux.Handle("GET /api/v1/iam/roles", withCtx(auth.RequirePermission("tenant:admin:manage", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		roles, err := svc.ListRoles(r.Context())
+		if err != nil {
+			http.Error(w, `{"code":"INTERNAL_ERROR"}`, http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"roles": roles})
+	}))))
+
+	mux.Handle("POST /api/v1/iam/roles", withCtx(auth.RequirePermission("tenant:admin:manage", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Name        string   `json:"name"`
+			Permissions []string `json:"permissions"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			http.Error(w, `{"code":"BAD_REQUEST"}`, http.StatusBadRequest)
+			return
+		}
+		role, err := svc.CreateCustomRole(r.Context(), body.Name, body.Permissions)
+		if err != nil {
+			http.Error(w, `{"code":"BAD_REQUEST"}`, http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(role)
+	}))))
+
+	mux.Handle("POST /api/v1/iam/support-consent", withCtx(auth.RequirePermission("tenant:admin:manage", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Reason     string `json:"reason"`
+			TTLMinutes int    `json:"ttl_minutes"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			http.Error(w, `{"code":"BAD_REQUEST"}`, http.StatusBadRequest)
+			return
+		}
+		c, err := svc.GrantSupportConsent(r.Context(), body.Reason, body.TTLMinutes)
+		if err != nil {
+			http.Error(w, `{"code":"BAD_REQUEST"}`, http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(c)
+	}))))
+}

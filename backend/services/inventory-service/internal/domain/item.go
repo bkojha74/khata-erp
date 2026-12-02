@@ -5,11 +5,15 @@ import (
 	"time"
 )
 
-var ErrInsufficientStock = errors.New("insufficient stock for requested sale/adjustment")
+var (
+	ErrInsufficientStock = errors.New("insufficient stock for requested sale/adjustment")
+	ErrNegativeQuantity  = errors.New("quantity must be strictly positive")
+)
 
 type MovementType string
 
 const (
+	MoveOpening       MovementType = "OPENING"
 	MovePurchaseIn    MovementType = "PURCHASE_IN"
 	MoveSaleOut       MovementType = "SALE_OUT"
 	MoveReturnIn      MovementType = "RETURN_IN"
@@ -23,14 +27,19 @@ type Item struct {
 	TenantID          string    `json:"tenant_id" bson:"tenant_id"`
 	BranchID          string    `json:"branch_id" bson:"branch_id"`
 	SKU               string    `json:"sku" bson:"sku"`
+	Barcode           string    `json:"barcode,omitempty" bson:"barcode,omitempty"`
 	Name              string    `json:"name" bson:"name"`
+	Category          string    `json:"category,omitempty" bson:"category,omitempty"`
 	HSNCode           string    `json:"hsn_code" bson:"hsn_code"`
+	TaxCategory       string    `json:"tax_category" bson:"tax_category"` // TAXABLE | EXEMPT | NIL_RATED | NON_GST
 	GSTRateBps        int64     `json:"gst_rate_bps" bson:"gst_rate_bps"`
+	CessBps           int64     `json:"cess_bps,omitempty" bson:"cess_bps,omitempty"`
 	UOM               string    `json:"uom" bson:"uom"`
 	CurrentStockMilli int64     `json:"current_stock_milli" bson:"current_stock_milli"`
 	ReorderLevelMilli int64     `json:"reorder_level_milli" bson:"reorder_level_milli"`
 	WACCostPaise      int64     `json:"wac_cost_paise" bson:"wac_cost_paise"`
 	SellingPricePaise int64     `json:"selling_price_paise" bson:"selling_price_paise"`
+	TaxInclusive      bool      `json:"tax_inclusive" bson:"tax_inclusive"`
 	Active            bool      `json:"active" bson:"active"`
 	SchemaVersion     int       `json:"schema_version" bson:"schema_version"`
 	UpdatedAt         time.Time `json:"updated_at" bson:"updated_at"`
@@ -52,23 +61,112 @@ type StockMovement struct {
 	CreatedAt         time.Time    `json:"created_at" bson:"created_at"`
 }
 
+type ReservationStatus string
+
+const (
+	ResReserved  ReservationStatus = "RESERVED"
+	ResConfirmed ReservationStatus = "CONFIRMED"
+	ResReleased  ReservationStatus = "RELEASED"
+)
+
+type ReservationLine struct {
+	ItemID       string `json:"item_id"`
+	SKU          string `json:"sku"`
+	Name         string `json:"name"`
+	HSNCode      string `json:"hsn_code"`
+	TaxCategory  string `json:"tax_category"`
+	GSTRateBps   int64  `json:"gst_rate_bps"`
+	CessBps      int64  `json:"cess_bps"`
+	TaxInclusive bool   `json:"tax_inclusive"`
+	QtyMilli     int64  `json:"qty_milli"`
+	UnitWACPaise int64  `json:"unit_wac_paise"`
+}
+
+type StockReservation struct {
+	ReservationID string            `json:"reservation_id" bson:"_id"`
+	TenantID      string            `json:"tenant_id" bson:"tenant_id"`
+	BranchID      string            `json:"branch_id" bson:"branch_id"`
+	TxnID         string            `json:"txn_id" bson:"txn_id"`
+	Lines         []ReservationLine `json:"lines" bson:"lines"`
+	Status        ReservationStatus `json:"status" bson:"status"`
+	ExpiresAt     time.Time         `json:"expires_at" bson:"expires_at"`
+	CreatedAt     time.Time         `json:"created_at" bson:"created_at"`
+	UpdatedAt     time.Time         `json:"updated_at" bson:"updated_at"`
+}
+
+type Supplier struct {
+	SupplierID          string    `json:"supplier_id" bson:"_id"`
+	TenantID            string    `json:"tenant_id" bson:"tenant_id"`
+	BranchID            string    `json:"branch_id" bson:"branch_id"`
+	Name                string    `json:"name" bson:"name"`
+	Phone               string    `json:"phone" bson:"phone"`
+	GSTIN               string    `json:"gstin,omitempty" bson:"gstin,omitempty"`
+	StateCode           string    `json:"state_code" bson:"state_code"`
+	PayableBalancePaise int64     `json:"payable_balance_paise" bson:"payable_balance_paise"`
+	Active              bool      `json:"active" bson:"active"`
+	CreatedAt           time.Time `json:"created_at" bson:"created_at"`
+}
+
+type PurchaseLine struct {
+	ItemID         string `json:"item_id"`
+	QtyMilli       int64  `json:"qty_milli"`
+	UnitCostPaise  int64  `json:"unit_cost_paise"`
+	TaxablePaise   int64  `json:"taxable_paise"`
+	CGSTPaise      int64  `json:"cgst_paise"`
+	SGSTPaise      int64  `json:"sgst_paise"`
+	IGSTPaise      int64  `json:"igst_paise"`
+	CessPaise      int64  `json:"cess_paise"`
+	LineTotalPaise int64  `json:"line_total_paise"`
+}
+
+type PurchaseBill struct {
+	PurchaseID        string         `json:"purchase_id" bson:"_id"`
+	TenantID          string         `json:"tenant_id" bson:"tenant_id"`
+	BranchID          string         `json:"branch_id" bson:"branch_id"`
+	TxnID             string         `json:"txn_id" bson:"txn_id"`
+	DocNumber         string         `json:"doc_number" bson:"doc_number"`
+	SupplierID        string         `json:"supplier_id" bson:"supplier_id"`
+	SupplierInvoiceNo string         `json:"supplier_invoice_no" bson:"supplier_invoice_no"`
+	BusinessDate      string         `json:"business_date" bson:"business_date"`
+	Lines             []PurchaseLine `json:"lines" bson:"lines"`
+	TaxableTotalPaise int64          `json:"taxable_total_paise" bson:"taxable_total_paise"`
+	ITCTaxTotalPaise  int64          `json:"itc_tax_total_paise" bson:"itc_tax_total_paise"`
+	GrandTotalPaise   int64          `json:"grand_total_paise" bson:"grand_total_paise"`
+	PaymentMode       string         `json:"payment_mode" bson:"payment_mode"` // CASH | BANK_UPI | CREDIT_PAYABLE
+	ActorID           string         `json:"actor_id" bson:"actor_id"`
+	CreatedAt         time.Time      `json:"created_at" bson:"created_at"`
+}
+
 // ApplyPurchaseIn recalculates Weighted Average Cost (WAC) deterministically in integer paise.
 func (i *Item) ApplyPurchaseIn(qtyMilli int64, purchaseUnitCostPaise int64) {
 	if qtyMilli <= 0 {
 		return
 	}
-	existingVal := (i.CurrentStockMilli * i.WACCostPaise) / 1000
+	existingStock := i.CurrentStockMilli
+	if existingStock < 0 {
+		existingStock = 0
+	}
+	existingVal := (existingStock * i.WACCostPaise) / 1000
 	incomingVal := (qtyMilli * purchaseUnitCostPaise) / 1000
 	newStock := i.CurrentStockMilli + qtyMilli
 	if newStock > 0 {
-		i.WACCostPaise = ((existingVal + incomingVal) * 1000) / newStock
+		denom := existingStock + qtyMilli
+		i.WACCostPaise = ((existingVal + incomingVal) * 1000) / denom
 	}
 	i.CurrentStockMilli = newStock
 	i.UpdatedAt = time.Now().UTC()
 }
 
+// ApplyReturnIn restores returned stock at the original invoice line's WAC cost snapshot.
+func (i *Item) ApplyReturnIn(qtyMilli int64, originalUnitWACPaise int64) {
+	i.ApplyPurchaseIn(qtyMilli, originalUnitWACPaise)
+}
+
 // DeductForSale subtracts stock and returns the WAC unit cost snapshot for accurate COGS/Profit.
 func (i *Item) DeductForSale(qtyMilli int64, allowNegative bool) (unitWACPaise int64, err error) {
+	if qtyMilli <= 0 {
+		return 0, ErrNegativeQuantity
+	}
 	if !allowNegative && i.CurrentStockMilli < qtyMilli {
 		return 0, ErrInsufficientStock
 	}

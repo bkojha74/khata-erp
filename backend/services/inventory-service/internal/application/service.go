@@ -1,0 +1,564 @@
+package application
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/khata-erp/backend/pkg/audit"
+	"github.com/khata-erp/backend/pkg/db"
+	"github.com/khata-erp/backend/pkg/gst"
+	"github.com/khata-erp/backend/pkg/outbox"
+	"github.com/khata-erp/backend/pkg/tenant"
+	"github.com/khata-erp/backend/pkg/ulid"
+	"github.com/khata-erp/backend/services/inventory-service/internal/domain"
+)
+
+var (
+	ErrItemNotFound        = errors.New("inventory item not found")
+	ErrSupplierNotFound    = errors.New("supplier not found")
+	ErrReservationNotFound = errors.New("stock reservation not found")
+	ErrReservationReleased = errors.New("stock reservation already released")
+)
+
+type Repository interface {
+	SaveItem(ctx context.Context, item domain.Item) error
+	GetItem(ctx context.Context, tenantID, itemID string) (domain.Item, error)
+	ListItems(ctx context.Context, tenantID, branchID string) ([]domain.Item, error)
+
+	AppendMovement(ctx context.Context, mov domain.StockMovement) error
+	ListMovements(ctx context.Context, tenantID, itemID string) ([]domain.StockMovement, error)
+
+	SaveReservation(ctx context.Context, res domain.StockReservation) error
+	GetReservationByTxn(ctx context.Context, tenantID, txnID string) (domain.StockReservation, error)
+
+	SaveSupplier(ctx context.Context, s domain.Supplier) error
+	GetSupplier(ctx context.Context, tenantID, supplierID string) (domain.Supplier, error)
+	ListSuppliers(ctx context.Context, tenantID string) ([]domain.Supplier, error)
+
+	SavePurchaseBill(ctx context.Context, bill domain.PurchaseBill) error
+}
+
+type CreateItemInput struct {
+	SKU               string `json:"sku"`
+	Barcode           string `json:"barcode,omitempty"`
+	Name              string `json:"name"`
+	Category          string `json:"category,omitempty"`
+	HSNCode           string `json:"hsn_code"`
+	TaxCategory       string `json:"tax_category,omitempty"`
+	GSTRateBps        int64  `json:"gst_rate_bps"`
+	CessBps           int64  `json:"cess_bps,omitempty"`
+	UOM               string `json:"uom"`
+	OpeningStockMilli int64  `json:"opening_stock_milli"`
+	ReorderLevelMilli int64  `json:"reorder_level_milli"`
+	OpeningCostPaise  int64  `json:"opening_cost_paise"`
+	SellingPricePaise int64  `json:"selling_price_paise"`
+	TaxInclusive      bool   `json:"tax_inclusive"`
+}
+
+type CreateSupplierInput struct {
+	Name      string `json:"name"`
+	Phone     string `json:"phone"`
+	GSTIN     string `json:"gstin,omitempty"`
+	StateCode string `json:"state_code"`
+}
+
+type PurchaseLineInput struct {
+	ItemID        string `json:"item_id"`
+	QtyMilli      int64  `json:"qty_milli"`
+	UnitCostPaise int64  `json:"unit_cost_paise"`
+}
+
+type RecordPurchaseInput struct {
+	TxnID             string              `json:"txn_id,omitempty"`
+	SupplierID        string              `json:"supplier_id"`
+	SupplierInvoiceNo string              `json:"supplier_invoice_no"`
+	BusinessDate      string              `json:"business_date"`
+	BuyerStateCode    string              `json:"buyer_state_code"`
+	PaymentMode       string              `json:"payment_mode"`
+	Lines             []PurchaseLineInput `json:"lines"`
+}
+
+type ReserveLineInput struct {
+	ItemID   string `json:"item_id"`
+	QtyMilli int64  `json:"qty_milli"`
+}
+
+type ReserveStockInput struct {
+	TxnID               string             `json:"txn_id"`
+	NegativeStockPolicy string             `json:"negative_stock_policy"` // BLOCK | WARN | ALLOW_AND_FLAG_RECONCILIATION
+	Lines               []ReserveLineInput `json:"lines"`
+}
+
+type AdjustStockInput struct {
+	ItemID        string              `json:"item_id"`
+	TxnID         string              `json:"txn_id,omitempty"`
+	Type          domain.MovementType `json:"type"` // ADJUSTMENT_POS | ADJUSTMENT_NEG | DAMAGE
+	QtyDeltaMilli int64               `json:"qty_delta_milli"`
+	ReasonCode    string              `json:"reason_code"`
+	AllowNegative bool                `json:"allow_negative"`
+}
+
+type ReturnRestoreLine struct {
+	ItemID       string `json:"item_id"`
+	QtyMilli     int64  `json:"qty_milli"`
+	UnitWACPaise int64  `json:"unit_wac_paise"`
+}
+
+type Service struct {
+	repo   Repository
+	seq    db.SequenceGenerator
+	audit  audit.Publisher
+	outbox outbox.Store
+}
+
+func NewService(repo Repository, seq db.SequenceGenerator, aud audit.Publisher, ob outbox.Store) *Service {
+	return &Service{repo: repo, seq: seq, audit: aud, outbox: ob}
+}
+
+func (s *Service) CreateItem(ctx context.Context, in CreateItemInput) (domain.Item, error) {
+	sc, err := tenant.FromContext(ctx)
+	if err != nil {
+		return domain.Item{}, err
+	}
+	if in.TaxCategory == "" {
+		in.TaxCategory = string(gst.CatTaxable)
+	}
+	if in.UOM == "" {
+		in.UOM = "pcs"
+	}
+	branchID := sc.BranchID
+	if branchID == "" {
+		branchID = "default"
+	}
+	now := time.Now().UTC()
+	item := domain.Item{
+		ItemID:            ulid.New(),
+		TenantID:          sc.TenantID,
+		BranchID:          branchID,
+		SKU:               in.SKU,
+		Barcode:           in.Barcode,
+		Name:              in.Name,
+		Category:          in.Category,
+		HSNCode:           in.HSNCode,
+		TaxCategory:       in.TaxCategory,
+		GSTRateBps:        in.GSTRateBps,
+		CessBps:           in.CessBps,
+		UOM:               in.UOM,
+		CurrentStockMilli: in.OpeningStockMilli,
+		ReorderLevelMilli: in.ReorderLevelMilli,
+		WACCostPaise:      in.OpeningCostPaise,
+		SellingPricePaise: in.SellingPricePaise,
+		TaxInclusive:      in.TaxInclusive,
+		Active:            true,
+		SchemaVersion:     2,
+		UpdatedAt:         now,
+	}
+	if err := s.repo.SaveItem(ctx, item); err != nil {
+		return domain.Item{}, err
+	}
+	if in.OpeningStockMilli != 0 {
+		_ = s.repo.AppendMovement(ctx, domain.StockMovement{
+			MovementID:        ulid.New(),
+			TenantID:          sc.TenantID,
+			BranchID:          branchID,
+			ItemID:            item.ItemID,
+			TxnID:             ulid.New(),
+			Type:              domain.MoveOpening,
+			QtyDeltaMilli:     in.OpeningStockMilli,
+			BalanceAfterMilli: item.CurrentStockMilli,
+			UnitCostPaise:     item.WACCostPaise,
+			ReasonCode:        "OPENING_STOCK",
+			ActorID:           sc.ActorID,
+			CreatedAt:         now,
+		})
+	}
+	s.emitAudit(ctx, "ITEM_CREATED", "item", item.ItemID, item.ItemID, nil, item)
+	return item, nil
+}
+
+func (s *Service) ListItems(ctx context.Context) ([]domain.Item, error) {
+	sc, err := tenant.FromContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return s.repo.ListItems(ctx, sc.TenantID, sc.BranchID)
+}
+
+func (s *Service) LowStockItems(ctx context.Context) ([]domain.Item, error) {
+	items, err := s.ListItems(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var low []domain.Item
+	for _, it := range items {
+		if it.Active && it.CurrentStockMilli <= it.ReorderLevelMilli {
+			low = append(low, it)
+		}
+	}
+	return low, nil
+}
+
+func (s *Service) CreateSupplier(ctx context.Context, in CreateSupplierInput) (domain.Supplier, error) {
+	sc, err := tenant.FromContext(ctx)
+	if err != nil {
+		return domain.Supplier{}, err
+	}
+	sup := domain.Supplier{
+		SupplierID: ulid.New(),
+		TenantID:   sc.TenantID,
+		BranchID:   sc.BranchID,
+		Name:       in.Name,
+		Phone:      in.Phone,
+		GSTIN:      in.GSTIN,
+		StateCode:  in.StateCode,
+		Active:     true,
+		CreatedAt:  time.Now().UTC(),
+	}
+	if err := s.repo.SaveSupplier(ctx, sup); err != nil {
+		return domain.Supplier{}, err
+	}
+	return sup, nil
+}
+
+func (s *Service) ListSuppliers(ctx context.Context) ([]domain.Supplier, error) {
+	sc, err := tenant.FromContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return s.repo.ListSuppliers(ctx, sc.TenantID)
+}
+
+func (s *Service) RecordPurchaseBill(ctx context.Context, in RecordPurchaseInput) (domain.PurchaseBill, error) {
+	sc, err := tenant.FromContext(ctx)
+	if err != nil {
+		return domain.PurchaseBill{}, err
+	}
+	sup, err := s.repo.GetSupplier(ctx, sc.TenantID, in.SupplierID)
+	if err != nil {
+		return domain.PurchaseBill{}, err
+	}
+	if in.TxnID == "" {
+		in.TxnID = ulid.New()
+	}
+	if in.BusinessDate == "" {
+		in.BusinessDate = time.Now().UTC().Format("2006-01-02")
+	}
+	docNo := in.TxnID
+	if s.seq != nil {
+		docNo, _ = s.seq.NextDocNumber(ctx, sc.TenantID, "PUR", db.FiscalYearIndia(time.Now().UTC()))
+	}
+
+	bill := domain.PurchaseBill{
+		PurchaseID:        ulid.New(),
+		TenantID:          sc.TenantID,
+		BranchID:          sc.BranchID,
+		TxnID:             in.TxnID,
+		DocNumber:         docNo,
+		SupplierID:        sup.SupplierID,
+		SupplierInvoiceNo: in.SupplierInvoiceNo,
+		BusinessDate:      in.BusinessDate,
+		PaymentMode:       in.PaymentMode,
+		ActorID:           sc.ActorID,
+		CreatedAt:         time.Now().UTC(),
+	}
+
+	for _, lineIn := range in.Lines {
+		item, err := s.repo.GetItem(ctx, sc.TenantID, lineIn.ItemID)
+		if err != nil {
+			return domain.PurchaseBill{}, err
+		}
+		taxRes, err := gst.CalculateLineWithRegime(gst.LineInput{
+			ItemID:         item.ItemID,
+			HSNCode:        item.HSNCode,
+			TaxCategory:    gst.TaxCategory(item.TaxCategory),
+			QtyMilli:       lineIn.QtyMilli,
+			UnitPricePaise: lineIn.UnitCostPaise,
+			GSTRateBps:     item.GSTRateBps,
+			CessBps:        item.CessBps,
+		}, sup.StateCode, in.BuyerStateCode, gst.RegimeRegular)
+		if err != nil {
+			return domain.PurchaseBill{}, err
+		}
+		item.ApplyPurchaseIn(lineIn.QtyMilli, lineIn.UnitCostPaise)
+		if err := s.repo.SaveItem(ctx, item); err != nil {
+			return domain.PurchaseBill{}, err
+		}
+		_ = s.repo.AppendMovement(ctx, domain.StockMovement{
+			MovementID:        ulid.New(),
+			TenantID:          sc.TenantID,
+			BranchID:          sc.BranchID,
+			ItemID:            item.ItemID,
+			TxnID:             in.TxnID,
+			Type:              domain.MovePurchaseIn,
+			QtyDeltaMilli:     lineIn.QtyMilli,
+			BalanceAfterMilli: item.CurrentStockMilli,
+			UnitCostPaise:     lineIn.UnitCostPaise,
+			ReasonCode:        "PURCHASE_BILL:" + docNo,
+			ActorID:           sc.ActorID,
+			CreatedAt:         bill.CreatedAt,
+		})
+		bill.Lines = append(bill.Lines, domain.PurchaseLine{
+			ItemID:         item.ItemID,
+			QtyMilli:       lineIn.QtyMilli,
+			UnitCostPaise:  lineIn.UnitCostPaise,
+			TaxablePaise:   taxRes.TaxablePaise,
+			CGSTPaise:      taxRes.CGSTPaise,
+			SGSTPaise:      taxRes.SGSTPaise,
+			IGSTPaise:      taxRes.IGSTPaise,
+			CessPaise:      taxRes.CessPaise,
+			LineTotalPaise: taxRes.LineTotalPaise,
+		})
+		bill.TaxableTotalPaise += taxRes.TaxablePaise
+		bill.ITCTaxTotalPaise += taxRes.TotalTaxPaise + taxRes.CessPaise
+		bill.GrandTotalPaise += taxRes.LineTotalPaise
+	}
+
+	if in.PaymentMode == "CREDIT_PAYABLE" {
+		sup.PayableBalancePaise += bill.GrandTotalPaise
+		_ = s.repo.SaveSupplier(ctx, sup)
+	}
+	if err := s.repo.SavePurchaseBill(ctx, bill); err != nil {
+		return domain.PurchaseBill{}, err
+	}
+	s.emitAudit(ctx, "PURCHASE_RECORDED", "purchase_bill", bill.PurchaseID, bill.TxnID, nil, bill)
+	s.emitOutbox(ctx, "inventory.stock.moved", "PurchaseRecorded", bill.PurchaseID, bill.TxnID, bill)
+	return bill, nil
+}
+
+func (s *Service) AdjustStock(ctx context.Context, in AdjustStockInput) (domain.StockMovement, error) {
+	sc, err := tenant.FromContext(ctx)
+	if err != nil {
+		return domain.StockMovement{}, err
+	}
+	item, err := s.repo.GetItem(ctx, sc.TenantID, in.ItemID)
+	if err != nil {
+		return domain.StockMovement{}, err
+	}
+	if in.TxnID == "" {
+		in.TxnID = ulid.New()
+	}
+	if in.QtyDeltaMilli < 0 && !in.AllowNegative && item.CurrentStockMilli+in.QtyDeltaMilli < 0 {
+		return domain.StockMovement{}, domain.ErrInsufficientStock
+	}
+	beforeStock := item.CurrentStockMilli
+	item.CurrentStockMilli += in.QtyDeltaMilli
+	item.UpdatedAt = time.Now().UTC()
+	if err := s.repo.SaveItem(ctx, item); err != nil {
+		return domain.StockMovement{}, err
+	}
+	mov := domain.StockMovement{
+		MovementID:        ulid.New(),
+		TenantID:          sc.TenantID,
+		BranchID:          sc.BranchID,
+		ItemID:            item.ItemID,
+		TxnID:             in.TxnID,
+		Type:              in.Type,
+		QtyDeltaMilli:     in.QtyDeltaMilli,
+		BalanceAfterMilli: item.CurrentStockMilli,
+		UnitCostPaise:     item.WACCostPaise,
+		ReasonCode:        in.ReasonCode,
+		ActorID:           sc.ActorID,
+		CreatedAt:         time.Now().UTC(),
+	}
+	_ = s.repo.AppendMovement(ctx, mov)
+	s.emitAudit(ctx, "STOCK_ADJUSTED", "item", item.ItemID, in.TxnID, beforeStock, item.CurrentStockMilli)
+	return mov, nil
+}
+
+// ReserveStock executes Phase 1 of the Sale Saga idempotently by txn_id.
+func (s *Service) ReserveStock(ctx context.Context, in ReserveStockInput) (domain.StockReservation, error) {
+	sc, err := tenant.FromContext(ctx)
+	if err != nil {
+		return domain.StockReservation{}, err
+	}
+	if existing, err := s.repo.GetReservationByTxn(ctx, sc.TenantID, in.TxnID); err == nil {
+		if existing.Status == domain.ResReleased {
+			return domain.StockReservation{}, ErrReservationReleased
+		}
+		return existing, nil
+	}
+
+	allowNegative := in.NegativeStockPolicy != "" && in.NegativeStockPolicy != "BLOCK"
+	resLines := make([]domain.ReservationLine, 0, len(in.Lines))
+	updatedItems := make([]domain.Item, 0, len(in.Lines))
+
+	for _, l := range in.Lines {
+		item, err := s.repo.GetItem(ctx, sc.TenantID, l.ItemID)
+		if err != nil {
+			return domain.StockReservation{}, err
+		}
+		wac, err := item.DeductForSale(l.QtyMilli, allowNegative)
+		if err != nil {
+			return domain.StockReservation{}, err
+		}
+		updatedItems = append(updatedItems, item)
+		resLines = append(resLines, domain.ReservationLine{
+			ItemID:       item.ItemID,
+			SKU:          item.SKU,
+			Name:         item.Name,
+			HSNCode:      item.HSNCode,
+			TaxCategory:  item.TaxCategory,
+			GSTRateBps:   item.GSTRateBps,
+			CessBps:      item.CessBps,
+			TaxInclusive: item.TaxInclusive,
+			QtyMilli:     l.QtyMilli,
+			UnitWACPaise: wac,
+		})
+	}
+
+	for _, it := range updatedItems {
+		if err := s.repo.SaveItem(ctx, it); err != nil {
+			return domain.StockReservation{}, err
+		}
+	}
+
+	now := time.Now().UTC()
+	res := domain.StockReservation{
+		ReservationID: ulid.New(),
+		TenantID:      sc.TenantID,
+		BranchID:      sc.BranchID,
+		TxnID:         in.TxnID,
+		Lines:         resLines,
+		Status:        domain.ResReserved,
+		ExpiresAt:     now.Add(2 * time.Minute),
+		CreatedAt:     now,
+		UpdatedAt:     now,
+	}
+	if err := s.repo.SaveReservation(ctx, res); err != nil {
+		return domain.StockReservation{}, err
+	}
+	return res, nil
+}
+
+// ConfirmReservation seals SALE_OUT stock movements idempotently on txn_id.
+func (s *Service) ConfirmReservation(ctx context.Context, txnID string) (domain.StockReservation, error) {
+	sc, err := tenant.FromContext(ctx)
+	if err != nil {
+		return domain.StockReservation{}, err
+	}
+	res, err := s.repo.GetReservationByTxn(ctx, sc.TenantID, txnID)
+	if err != nil {
+		return domain.StockReservation{}, err
+	}
+	if res.Status == domain.ResConfirmed {
+		return res, nil
+	}
+	if res.Status == domain.ResReleased {
+		return domain.StockReservation{}, ErrReservationReleased
+	}
+	now := time.Now().UTC()
+	for _, l := range res.Lines {
+		item, err := s.repo.GetItem(ctx, sc.TenantID, l.ItemID)
+		if err != nil {
+			return domain.StockReservation{}, err
+		}
+		_ = s.repo.AppendMovement(ctx, domain.StockMovement{
+			MovementID:        ulid.New(),
+			TenantID:          sc.TenantID,
+			BranchID:          res.BranchID,
+			ItemID:            l.ItemID,
+			TxnID:             txnID,
+			Type:              domain.MoveSaleOut,
+			QtyDeltaMilli:     -l.QtyMilli,
+			BalanceAfterMilli: item.CurrentStockMilli,
+			UnitCostPaise:     l.UnitWACPaise,
+			ReasonCode:        "SALE_CONFIRMED",
+			ActorID:           sc.ActorID,
+			CreatedAt:         now,
+		})
+	}
+	res.Status = domain.ResConfirmed
+	res.UpdatedAt = now
+	_ = s.repo.SaveReservation(ctx, res)
+	s.emitOutbox(ctx, "inventory.stock.moved", "StockConfirmed", res.ReservationID, txnID, res)
+	return res, nil
+}
+
+// ReleaseReservation executes compensating stock restoration idempotently on txn_id.
+func (s *Service) ReleaseReservation(ctx context.Context, txnID string) (domain.StockReservation, error) {
+	sc, err := tenant.FromContext(ctx)
+	if err != nil {
+		return domain.StockReservation{}, err
+	}
+	res, err := s.repo.GetReservationByTxn(ctx, sc.TenantID, txnID)
+	if err != nil {
+		return domain.StockReservation{}, err
+	}
+	if res.Status == domain.ResReleased {
+		return res, nil
+	}
+	for _, l := range res.Lines {
+		item, err := s.repo.GetItem(ctx, sc.TenantID, l.ItemID)
+		if err != nil {
+			return domain.StockReservation{}, err
+		}
+		item.CurrentStockMilli += l.QtyMilli
+		item.UpdatedAt = time.Now().UTC()
+		_ = s.repo.SaveItem(ctx, item)
+	}
+	res.Status = domain.ResReleased
+	res.UpdatedAt = time.Now().UTC()
+	_ = s.repo.SaveReservation(ctx, res)
+	return res, nil
+}
+
+// RestoreReturnStock restores returned goods at original invoice line WAC cost.
+func (s *Service) RestoreReturnStock(ctx context.Context, txnID string, lines []ReturnRestoreLine) error {
+	sc, err := tenant.FromContext(ctx)
+	if err != nil {
+		return err
+	}
+	now := time.Now().UTC()
+	for _, l := range lines {
+		item, err := s.repo.GetItem(ctx, sc.TenantID, l.ItemID)
+		if err != nil {
+			return err
+		}
+		item.ApplyReturnIn(l.QtyMilli, l.UnitWACPaise)
+		if err := s.repo.SaveItem(ctx, item); err != nil {
+			return err
+		}
+		_ = s.repo.AppendMovement(ctx, domain.StockMovement{
+			MovementID:        ulid.New(),
+			TenantID:          sc.TenantID,
+			BranchID:          sc.BranchID,
+			ItemID:            item.ItemID,
+			TxnID:             txnID,
+			Type:              domain.MoveReturnIn,
+			QtyDeltaMilli:     l.QtyMilli,
+			BalanceAfterMilli: item.CurrentStockMilli,
+			UnitCostPaise:     l.UnitWACPaise,
+			ReasonCode:        "SALES_RETURN",
+			ActorID:           sc.ActorID,
+			CreatedAt:         now,
+		})
+	}
+	return nil
+}
+
+func (s *Service) ListMovements(ctx context.Context, itemID string) ([]domain.StockMovement, error) {
+	tid, err := tenant.MustTenantID(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return s.repo.ListMovements(ctx, tid, itemID)
+}
+
+func (s *Service) emitAudit(ctx context.Context, action, entityType, entityID, txnID string, before, after any) {
+	if s.audit == nil {
+		return
+	}
+	if evt, err := audit.BuildEvent(ctx, action, entityType, entityID, txnID, before, after); err == nil {
+		_ = s.audit.Publish(ctx, evt)
+	}
+}
+
+func (s *Service) emitOutbox(ctx context.Context, topic, eventType, aggID, txnID string, payload any) {
+	if s.outbox == nil {
+		return
+	}
+	if evt, err := outbox.NewEvent(ctx, topic, eventType, aggID, txnID, payload); err == nil {
+		_ = s.outbox.Append(ctx, evt)
+	}
+}

@@ -15,10 +15,10 @@ func TestBuildFinalizedInvoice_SplitPaymentAndProfit(t *testing.T) {
 				SKU:            "RICE-5KG",
 				Name:           "Basmati Rice 5kg",
 				HSNCode:        "1006",
-				QtyMilli:       2000,   // 2 bags
-				UnitPricePaise: 50000,  // ₹500 taxable price
-				GSTRateBps:     500,    // 5% GST -> ₹25/bag = ₹50 total tax
-				UnitWACPaise:   38000,  // ₹380 cost -> COGS = ₹760
+				QtyMilli:       2000,  // 2 bags
+				UnitPricePaise: 50000, // ₹500 taxable price
+				GSTRateBps:     500,   // 5% GST -> ₹25/bag = ₹50 total tax
+				UnitWACPaise:   38000, // ₹380 cost -> COGS = ₹760
 			},
 		},
 		domain.PaymentBreakdown{

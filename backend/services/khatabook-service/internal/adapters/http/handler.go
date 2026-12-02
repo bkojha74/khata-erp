@@ -1,0 +1,134 @@
+package httpadapter
+
+import (
+	"encoding/json"
+	"net/http"
+
+	"github.com/khata-erp/backend/pkg/auth"
+	"github.com/khata-erp/backend/services/khatabook-service/internal/application"
+)
+
+func RegisterRoutes(mux *http.ServeMux, svc *application.Service, tm *auth.TokenManager) {
+	RegisterRoutesWithSecret(mux, svc, tm, nil)
+}
+
+func RegisterRoutesWithSecret(mux *http.ServeMux, svc *application.Service, tm *auth.TokenManager, internalSecret []byte) {
+	withCtx := func(next http.Handler) http.Handler {
+		return auth.InternalContextMiddlewareWithSigning(tm, internalSecret, next)
+	}
+
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"status":"ok","service":"khatabook-service"}`))
+	})
+
+	mux.Handle("GET /api/v1/khatabook/customers", withCtx(auth.RequirePermission("khatabook:customer:read", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		list, err := svc.ListCustomers(r.Context(), r.URL.Query().Get("q"))
+		if err != nil {
+			http.Error(w, `{"code":"INTERNAL_ERROR"}`, http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"customers": list})
+	}))))
+
+	mux.Handle("POST /api/v1/khatabook/customers", withCtx(auth.RequirePermission("khatabook:entry:create", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var in application.CreateCustomerInput
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			http.Error(w, `{"code":"BAD_REQUEST"}`, http.StatusBadRequest)
+			return
+		}
+		c, err := svc.CreateCustomer(r.Context(), in)
+		if err != nil {
+			http.Error(w, `{"code":"CONFLICT","message":"`+err.Error()+`"}`, http.StatusConflict)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(c)
+	}))))
+
+	mux.Handle("POST /api/v1/khatabook/entries", withCtx(auth.RequirePermission("khatabook:entry:create", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var in application.PostEntryInput
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			http.Error(w, `{"code":"BAD_REQUEST"}`, http.StatusBadRequest)
+			return
+		}
+		entry, err := svc.PostEntry(r.Context(), in)
+		if err != nil {
+			http.Error(w, `{"code":"CONFLICT","message":"`+err.Error()+`"}`, http.StatusConflict)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(entry)
+	}))))
+
+	mux.Handle("GET /api/v1/khatabook/customers/{customerID}/ledger", withCtx(auth.RequirePermission("khatabook:customer:read", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cid := r.PathValue("customerID")
+		cust, err := svc.GetCustomer(r.Context(), cid)
+		if err != nil {
+			http.Error(w, `{"code":"NOT_FOUND"}`, http.StatusNotFound)
+			return
+		}
+		entries, _ := svc.GetCustomerLedger(r.Context(), cid)
+		aging, _ := svc.GetCustomerAging(r.Context(), cid)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"customer": cust,
+			"entries":  entries,
+			"aging":    aging,
+		})
+	}))))
+
+	mux.Handle("POST /api/v1/khatabook/entries/{entryID}/reverse", withCtx(auth.RequirePermission("khatabook:entry:create", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Reason string `json:"reason"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		rev, err := svc.ReverseEntry(r.Context(), r.PathValue("entryID"), "", body.Reason)
+		if err != nil {
+			http.Error(w, `{"code":"NOT_FOUND","message":"`+err.Error()+`"}`, http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(rev)
+	}))))
+
+	// Internal endpoints for sales-service Saga & returns
+	mux.Handle("POST /internal/v1/khatabook/entries", withCtx(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var in application.PostEntryInput
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			http.Error(w, `{"code":"BAD_REQUEST"}`, http.StatusBadRequest)
+			return
+		}
+		entry, err := svc.PostEntry(r.Context(), in)
+		if err != nil {
+			http.Error(w, `{"code":"CONFLICT","message":"`+err.Error()+`"}`, http.StatusConflict)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(entry)
+	})))
+
+	mux.Handle("POST /internal/v1/khatabook/reversals/by-txn", withCtx(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			OriginalTxnID string `json:"original_txn_id"`
+			ReversalTxnID string `json:"reversal_txn_id"`
+			Reason        string `json:"reason"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			http.Error(w, `{"code":"BAD_REQUEST"}`, http.StatusBadRequest)
+			return
+		}
+		rev, err := svc.ReverseByTxn(r.Context(), body.OriginalTxnID, body.ReversalTxnID, body.Reason)
+		if err != nil {
+			http.Error(w, `{"code":"NOT_FOUND","message":"`+err.Error()+`"}`, http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(rev)
+	})))
+}

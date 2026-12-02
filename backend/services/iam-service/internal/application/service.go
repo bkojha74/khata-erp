@@ -1,0 +1,452 @@
+package application
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"time"
+
+	"github.com/khata-erp/backend/pkg/audit"
+	"github.com/khata-erp/backend/pkg/auth"
+	"github.com/khata-erp/backend/pkg/tenant"
+	"github.com/khata-erp/backend/pkg/ulid"
+	"github.com/khata-erp/backend/services/iam-service/internal/domain"
+)
+
+var (
+	ErrInvalidCredentials       = errors.New("invalid email/phone or password")
+	ErrUserNotFound             = errors.New("user not found")
+	ErrMembershipNotFound       = errors.New("user does not belong to requested tenant workspace")
+	ErrRoleNotFound             = errors.New("role not found")
+	ErrRefreshTokenInvalid      = errors.New("refresh token invalid, expired, or reused")
+	ErrSupportConsentInvalid    = errors.New("valid tenant support consent is required")
+	ErrWorkspaceSelectionNeeded = errors.New("multiple workspaces match; select a tenant_code")
+)
+
+type Repository interface {
+	CreateUser(ctx context.Context, u domain.User) error
+	GetUserByIdentifier(ctx context.Context, emailOrPhone string) (domain.User, error)
+	GetUserByID(ctx context.Context, userID string) (domain.User, error)
+	UpdateUser(ctx context.Context, u domain.User) error
+
+	UpsertMembership(ctx context.Context, m domain.TenantMembership) error
+	ListMembershipsByUser(ctx context.Context, userID string) ([]domain.TenantMembership, error)
+	ListMembershipsByTenant(ctx context.Context, tenantID string) ([]domain.TenantMembership, error)
+
+	SaveRole(ctx context.Context, r domain.Role) error
+	GetRole(ctx context.Context, tenantID, roleID string) (domain.Role, error)
+	ListRolesByTenant(ctx context.Context, tenantID string) ([]domain.Role, error)
+
+	SaveRefreshToken(ctx context.Context, rec domain.RefreshTokenRecord) error
+	GetRefreshTokenByHash(ctx context.Context, hash string) (domain.RefreshTokenRecord, error)
+	RevokeRefreshFamily(ctx context.Context, familyID string) error
+	MarkRefreshUsed(ctx context.Context, tokenID string) error
+
+	SaveSupportConsent(ctx context.Context, c domain.SupportConsent) error
+	GetSupportConsent(ctx context.Context, consentID string) (domain.SupportConsent, error)
+}
+
+type RegisterUserInput struct {
+	Email        string `json:"email"`
+	Phone        string `json:"phone"`
+	Password     string `json:"password"`
+	PlatformRole string `json:"platform_role,omitempty"`
+}
+
+type AddMemberInput struct {
+	TenantID    string   `json:"tenant_id"`
+	TenantCode  string   `json:"tenant_code"`
+	CompanyName string   `json:"company_name"`
+	UserID      string   `json:"user_id"`
+	BranchIDs   []string `json:"branch_ids"`
+	RoleName    string   `json:"role_name"`
+}
+
+type LoginInput struct {
+	Identifier string `json:"identifier"` // email or phone
+	Password   string `json:"password"`
+	TenantCode string `json:"tenant_code,omitempty"`
+	TenantID   string `json:"tenant_id,omitempty"`
+	DeviceID   string `json:"device_id"`
+}
+
+type LoginResult struct {
+	AccessToken        string                    `json:"access_token,omitempty"`
+	RefreshToken       string                    `json:"refresh_token,omitempty"`
+	ExpiresInSeconds   int64                     `json:"expires_in_seconds,omitempty"`
+	NeedsWorkspacePick bool                      `json:"needs_workspace_selection,omitempty"`
+	Workspaces         []domain.TenantMembership `json:"workspaces,omitempty"`
+	ActiveWorkspace    *domain.TenantMembership  `json:"active_workspace,omitempty"`
+}
+
+type SessionRevoker interface {
+	RevokeUserTokens(userID string, minVersion int64)
+}
+
+type Service struct {
+	repo    Repository
+	hasher  auth.PasswordHasher
+	tokens  *auth.TokenManager
+	revoker SessionRevoker
+	audit   audit.Publisher
+}
+
+func NewService(repo Repository, hasher auth.PasswordHasher, tokens *auth.TokenManager, revoker SessionRevoker, aud audit.Publisher) *Service {
+	return &Service{repo: repo, hasher: hasher, tokens: tokens, revoker: revoker, audit: aud}
+}
+
+func (s *Service) RegisterUser(ctx context.Context, in RegisterUserInput) (domain.User, error) {
+	hash, err := s.hasher.Hash(in.Password)
+	if err != nil {
+		return domain.User{}, err
+	}
+	prole := in.PlatformRole
+	if prole == "" {
+		prole = "NONE"
+	}
+	u := domain.User{
+		UserID:       ulid.New(),
+		Email:        strings.ToLower(strings.TrimSpace(in.Email)),
+		Phone:        strings.TrimSpace(in.Phone),
+		PasswordHash: hash,
+		PlatformRole: prole,
+		TokenVersion: 1,
+		Active:       true,
+		CreatedAt:    time.Now().UTC(),
+	}
+	if err := s.repo.CreateUser(ctx, u); err != nil {
+		return domain.User{}, err
+	}
+	return u, nil
+}
+
+// SeedTenantBuiltInRoles provisions system roles for a newly onboarded tenant.
+func (s *Service) SeedTenantBuiltInRoles(ctx context.Context, tenantID string) error {
+	for name, perms := range domain.BuiltInRoles {
+		r := domain.Role{
+			RoleID:      ulid.New(),
+			TenantID:    tenantID,
+			Name:        name,
+			IsSystem:    true,
+			Permissions: perms,
+		}
+		if err := s.repo.SaveRole(ctx, r); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Service) AddMembership(ctx context.Context, in AddMemberInput) (domain.TenantMembership, error) {
+	roles, err := s.repo.ListRolesByTenant(ctx, in.TenantID)
+	if err != nil {
+		return domain.TenantMembership{}, err
+	}
+	var matchedRole *domain.Role
+	for i := range roles {
+		if roles[i].Name == in.RoleName {
+			matchedRole = &roles[i]
+			break
+		}
+	}
+	if matchedRole == nil {
+		if err := s.SeedTenantBuiltInRoles(ctx, in.TenantID); err != nil {
+			return domain.TenantMembership{}, err
+		}
+		roles, _ = s.repo.ListRolesByTenant(ctx, in.TenantID)
+		for i := range roles {
+			if roles[i].Name == in.RoleName {
+				matchedRole = &roles[i]
+				break
+			}
+		}
+	}
+	if matchedRole == nil {
+		return domain.TenantMembership{}, ErrRoleNotFound
+	}
+	if len(in.BranchIDs) == 0 {
+		in.BranchIDs = []string{"*"}
+	}
+	m := domain.TenantMembership{
+		TenantID:    in.TenantID,
+		TenantCode:  in.TenantCode,
+		CompanyName: in.CompanyName,
+		UserID:      in.UserID,
+		BranchIDs:   in.BranchIDs,
+		RoleID:      matchedRole.RoleID,
+		RoleName:    matchedRole.Name,
+		Status:      "ACTIVE",
+		CreatedAt:   time.Now().UTC(),
+	}
+	if err := s.repo.UpsertMembership(ctx, m); err != nil {
+		return domain.TenantMembership{}, err
+	}
+	return m, nil
+}
+
+func (s *Service) Login(ctx context.Context, in LoginInput) (LoginResult, error) {
+	u, err := s.repo.GetUserByIdentifier(ctx, strings.TrimSpace(in.Identifier))
+	if err != nil || !u.Active {
+		return LoginResult{}, ErrInvalidCredentials
+	}
+	ok, err := s.hasher.Verify(in.Password, u.PasswordHash)
+	if err != nil || !ok {
+		return LoginResult{}, ErrInvalidCredentials
+	}
+	memberships, err := s.repo.ListMembershipsByUser(ctx, u.UserID)
+	if err != nil {
+		return LoginResult{}, err
+	}
+
+	var active []domain.TenantMembership
+	for _, m := range memberships {
+		if m.Status == "ACTIVE" {
+			active = append(active, m)
+		}
+	}
+
+	// Platform Software Manager without tenant workspace
+	if len(active) == 0 && u.PlatformRole == "SOFTWARE_MANAGER" {
+		tok, err := s.tokens.Sign(auth.Claims{
+			Subject:      u.UserID,
+			TenantID:     "platform",
+			PlatformRole: u.PlatformRole,
+			RoleName:     "SOFTWARE_MANAGER",
+			TokenVersion: u.TokenVersion,
+			Permissions:  []string{"*"},
+			IssuedAt:     time.Now().Unix(),
+			ExpiresAt:    time.Now().Add(15 * time.Minute).Unix(),
+		})
+		if err != nil {
+			return LoginResult{}, err
+		}
+		return LoginResult{AccessToken: tok, ExpiresInSeconds: 900}, nil
+	}
+
+	if len(active) == 0 {
+		return LoginResult{}, ErrMembershipNotFound
+	}
+
+	var chosen *domain.TenantMembership
+	if in.TenantID != "" || in.TenantCode != "" {
+		for i := range active {
+			if (in.TenantID != "" && active[i].TenantID == in.TenantID) ||
+				(in.TenantCode != "" && strings.EqualFold(active[i].TenantCode, in.TenantCode)) {
+				chosen = &active[i]
+				break
+			}
+		}
+		if chosen == nil {
+			return LoginResult{}, ErrMembershipNotFound
+		}
+	} else if len(active) == 1 {
+		chosen = &active[0]
+	} else {
+		return LoginResult{
+			NeedsWorkspacePick: true,
+			Workspaces:         active,
+		}, nil
+	}
+
+	return s.issueSession(ctx, u, *chosen, in.DeviceID, "")
+}
+
+func (s *Service) SwitchWorkspace(ctx context.Context, userID, targetTenantID, deviceID string) (LoginResult, error) {
+	u, err := s.repo.GetUserByID(ctx, userID)
+	if err != nil || !u.Active {
+		return LoginResult{}, ErrUserNotFound
+	}
+	memberships, err := s.repo.ListMembershipsByUser(ctx, userID)
+	if err != nil {
+		return LoginResult{}, err
+	}
+	for _, m := range memberships {
+		if m.TenantID == targetTenantID && m.Status == "ACTIVE" {
+			return s.issueSession(ctx, u, m, deviceID, "")
+		}
+	}
+	return LoginResult{}, ErrMembershipNotFound
+}
+
+func (s *Service) Refresh(ctx context.Context, rawRefresh, deviceID string) (LoginResult, error) {
+	digest := auth.HashOpaqueToken(rawRefresh)
+	rec, err := s.repo.GetRefreshTokenByHash(ctx, digest)
+	if err != nil || time.Now().UTC().After(rec.ExpiresAt) || rec.DeviceID != deviceID {
+		return LoginResult{}, ErrRefreshTokenInvalid
+	}
+	if rec.RevokedAt != nil {
+		// Reuse of rotated token detected: revoke entire family immediately
+		_ = s.repo.RevokeRefreshFamily(ctx, rec.FamilyID)
+		return LoginResult{}, ErrRefreshTokenInvalid
+	}
+	_ = s.repo.MarkRefreshUsed(ctx, rec.TokenID)
+
+	u, err := s.repo.GetUserByID(ctx, rec.UserID)
+	if err != nil || !u.Active {
+		return LoginResult{}, ErrUserNotFound
+	}
+	memberships, _ := s.repo.ListMembershipsByUser(ctx, u.UserID)
+	for _, m := range memberships {
+		if m.TenantID == rec.TenantID && m.Status == "ACTIVE" {
+			return s.issueSessionWithFamily(ctx, u, m, deviceID, rec.FamilyID, "")
+		}
+	}
+	return LoginResult{}, ErrMembershipNotFound
+}
+
+func (s *Service) RevokeUserSessions(ctx context.Context, userID string) error {
+	u, err := s.repo.GetUserByID(ctx, userID)
+	if err != nil {
+		return err
+	}
+	u.TokenVersion++
+	if err := s.repo.UpdateUser(ctx, u); err != nil {
+		return err
+	}
+	if s.revoker != nil {
+		s.revoker.RevokeUserTokens(userID, u.TokenVersion)
+	}
+	return nil
+}
+
+func (s *Service) CreateCustomRole(ctx context.Context, name string, perms []string) (domain.Role, error) {
+	tid, err := tenant.MustTenantID(ctx)
+	if err != nil {
+		return domain.Role{}, err
+	}
+	r := domain.Role{
+		RoleID:      ulid.New(),
+		TenantID:    tid,
+		Name:        name,
+		IsSystem:    false,
+		Permissions: perms,
+	}
+	if err := s.repo.SaveRole(ctx, r); err != nil {
+		return domain.Role{}, err
+	}
+	return r, nil
+}
+
+func (s *Service) ListRoles(ctx context.Context) ([]domain.Role, error) {
+	tid, err := tenant.MustTenantID(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return s.repo.ListRolesByTenant(ctx, tid)
+}
+
+func (s *Service) GrantSupportConsent(ctx context.Context, reason string, ttlMinutes int) (domain.SupportConsent, error) {
+	sc, err := tenant.FromContext(ctx)
+	if err != nil {
+		return domain.SupportConsent{}, err
+	}
+	if ttlMinutes <= 0 {
+		ttlMinutes = 30
+	}
+	c := domain.SupportConsent{
+		ConsentID:       ulid.New(),
+		TenantID:        sc.TenantID,
+		GrantedByUserID: sc.ActorID,
+		Reason:          reason,
+		ExpiresAt:       time.Now().UTC().Add(time.Duration(ttlMinutes) * time.Minute),
+	}
+	if err := s.repo.SaveSupportConsent(ctx, c); err != nil {
+		return domain.SupportConsent{}, err
+	}
+	return c, nil
+}
+
+func (s *Service) AssumeSupportSession(ctx context.Context, consentID string) (string, error) {
+	sc, err := tenant.FromContext(ctx)
+	if err != nil || sc.PlatformRole != "SOFTWARE_MANAGER" {
+		return "", auth.ErrPermissionDenied
+	}
+	c, err := s.repo.GetSupportConsent(ctx, consentID)
+	if err != nil || time.Now().UTC().After(c.ExpiresAt) {
+		return "", ErrSupportConsentInvalid
+	}
+	now := time.Now().UTC()
+	tok, err := s.tokens.Sign(auth.Claims{
+		Subject:        c.GrantedByUserID,
+		TenantID:       c.TenantID,
+		BranchID:       "default",
+		BranchIDs:      []string{"*"},
+		PlatformRole:   sc.PlatformRole,
+		RoleName:       "SUPPORT_IMPERSONATOR",
+		Permissions:    []string{"*"},
+		ImpersonatorID: sc.ActorID,
+		IssuedAt:       now.Unix(),
+		ExpiresAt:      c.ExpiresAt.Unix(),
+	})
+	if err != nil {
+		return "", err
+	}
+	if s.audit != nil {
+		audCtx := tenant.WithContext(ctx, tenant.SecurityContext{
+			TenantID:       c.TenantID,
+			ActorID:        c.GrantedByUserID,
+			ImpersonatorID: sc.ActorID,
+			RoleName:       "SUPPORT_IMPERSONATOR",
+			TraceID:        sc.TraceID,
+		})
+		if evt, err := audit.BuildEvent(audCtx, "SUPPORT_SESSION_ASSUMED", "support_consent", consentID, consentID, nil, c); err == nil {
+			_ = s.audit.Publish(audCtx, evt)
+		}
+	}
+	return tok, nil
+}
+
+func (s *Service) issueSession(ctx context.Context, u domain.User, m domain.TenantMembership, deviceID, impersonatorID string) (LoginResult, error) {
+	return s.issueSessionWithFamily(ctx, u, m, deviceID, ulid.New(), impersonatorID)
+}
+
+func (s *Service) issueSessionWithFamily(ctx context.Context, u domain.User, m domain.TenantMembership, deviceID, familyID, impersonatorID string) (LoginResult, error) {
+	role, err := s.repo.GetRole(ctx, m.TenantID, m.RoleID)
+	if err != nil {
+		return LoginResult{}, err
+	}
+	defaultBranch := "default"
+	if len(m.BranchIDs) > 0 && m.BranchIDs[0] != "*" {
+		defaultBranch = m.BranchIDs[0]
+	}
+	now := time.Now().UTC()
+	accessTok, err := s.tokens.Sign(auth.Claims{
+		Subject:        u.UserID,
+		TenantID:       m.TenantID,
+		TenantCode:     m.TenantCode,
+		BranchID:       defaultBranch,
+		BranchIDs:      m.BranchIDs,
+		PlatformRole:   u.PlatformRole,
+		RoleName:       role.Name,
+		TokenVersion:   u.TokenVersion,
+		Permissions:    role.Permissions,
+		ImpersonatorID: impersonatorID,
+		IssuedAt:       now.Unix(),
+		ExpiresAt:      now.Add(15 * time.Minute).Unix(),
+	})
+	if err != nil {
+		return LoginResult{}, err
+	}
+	rawRef, hashRef, err := auth.GenerateOpaqueToken()
+	if err != nil {
+		return LoginResult{}, err
+	}
+	if err := s.repo.SaveRefreshToken(ctx, domain.RefreshTokenRecord{
+		TokenID:   ulid.New(),
+		UserID:    u.UserID,
+		TenantID:  m.TenantID,
+		TokenHash: hashRef,
+		DeviceID:  deviceID,
+		FamilyID:  familyID,
+		ExpiresAt: now.Add(30 * 24 * time.Hour),
+	}); err != nil {
+		return LoginResult{}, err
+	}
+
+	return LoginResult{
+		AccessToken:      accessTok,
+		RefreshToken:     rawRef,
+		ExpiresInSeconds: 900,
+		ActiveWorkspace:  &m,
+	}, nil
+}

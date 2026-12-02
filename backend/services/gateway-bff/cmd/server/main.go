@@ -1,52 +1,88 @@
 package main
 
 import (
-	"encoding/json"
-	"net/http"
+	"context"
 	"os"
+	"strconv"
 
 	"github.com/khata-erp/backend/pkg/auth"
+	"github.com/khata-erp/backend/pkg/cache"
+	"github.com/khata-erp/backend/pkg/httpx"
 	"github.com/khata-erp/backend/pkg/idempotency"
+	"github.com/khata-erp/backend/pkg/ratelimit"
 	"github.com/khata-erp/backend/pkg/telemetry"
-	"github.com/khata-erp/backend/pkg/tenant"
+	"github.com/khata-erp/backend/services/gateway-bff/internal/router"
 )
+
+func envOr(k, fallback string) string {
+	if v := os.Getenv(k); v != "" {
+		return v
+	}
+	return fallback
+}
 
 func main() {
 	logger := telemetry.NewLogger("gateway-bff")
-	secret := os.Getenv("JWT_SECRET")
-	if secret == "" {
-		secret = "dev-only-replace-with-gcp-secret-manager"
+	secrets, err := auth.LoadRuntimeSecrets()
+	if err != nil {
+		logger.Error("security configuration error", "error", err)
+		os.Exit(1)
 	}
-	tm := auth.NewTokenManager([]byte(secret))
-	idemStore := idempotency.NewMemoryStore()
+	tm := auth.NewTokenManager(secrets.JWTSecret)
 
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(`{"status":"ok","service":"gateway-bff"}`))
-	})
+	// Use GCP Memorystore Redis when REDIS_ADDR is configured; otherwise fall back to local MemoryStore.
+	var cacheStore cache.Store
+	var rev auth.RevocationChecker
+	var idemStore idempotency.Store
 
-	// Example protected, tenant-scoped, RBAC-enforced, idempotent route
-	protected := tm.Middleware(idempotency.Middleware(idemStore,
-		auth.RequirePermission("sales:invoice:create", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			sc, _ := tenant.FromContext(r.Context())
-			telemetry.LoggerWithContext(r.Context(), logger).Info("gateway routed sale request")
-			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"status":    "routed_to_sales_service",
-				"tenant_id": sc.TenantID,
-				"trace_id":  sc.TraceID,
-			})
-		})),
-	))
-	mux.Handle("POST /api/v1/sales", protected)
-
-	addr := ":8080"
-	if p := os.Getenv("PORT"); p != "" {
-		addr = ":" + p
+	if redisAddr := os.Getenv("REDIS_ADDR"); redisAddr != "" {
+		rs := cache.NewRedisStore(cache.RedisConfig{
+			Addr:     redisAddr,
+			Password: os.Getenv("REDIS_PASSWORD"),
+			UseTLS:   os.Getenv("REDIS_TLS") == "true",
+		})
+		if err := rs.Ping(context.Background()); err != nil {
+			logger.Warn("redis ping failed, falling back to in-memory cache", "error", err)
+			cacheStore = cache.NewMemoryStore()
+			rev = auth.NewMemoryRevocationChecker()
+			idemStore = idempotency.NewMemoryStore()
+		} else {
+			logger.Info("connected to distributed Redis cache", "addr", redisAddr)
+			cacheStore = rs
+			rev = auth.NewCacheRevocationChecker(rs, true)
+			idemStore = idempotency.NewCacheStore(rs, 0)
+		}
+	} else {
+		cacheStore = cache.NewMemoryStore()
+		rev = auth.NewMemoryRevocationChecker()
+		idemStore = idempotency.NewMemoryStore()
 	}
-	logger.Info("starting gateway-bff", "addr", addr)
-	if err := http.ListenAndServe(addr, telemetry.TraceMiddleware(mux)); err != nil {
+
+	rlCfg := ratelimit.DefaultConfig(cacheStore)
+	if hops, err := strconv.Atoi(os.Getenv("TRUST_PROXY_HOPS")); err == nil && hops >= 0 {
+		rlCfg.TrustProxyHops = hops
+	}
+
+	handler, err := router.NewGatewayHandler(router.Config{
+		TenantURL:      envOr("TENANT_SERVICE_URL", "http://localhost:8081"),
+		IAMURL:         envOr("IAM_SERVICE_URL", "http://localhost:8082"),
+		InventoryURL:   envOr("INVENTORY_SERVICE_URL", "http://localhost:8083"),
+		SalesURL:       envOr("SALES_SERVICE_URL", "http://localhost:8084"),
+		KhatabookURL:   envOr("KHATABOOK_SERVICE_URL", "http://localhost:8085"),
+		ReportingURL:   envOr("REPORTING_SERVICE_URL", "http://localhost:8086"),
+		AuditURL:       envOr("AUDIT_SERVICE_URL", "http://localhost:8087"),
+		AllowedOrigins: os.Getenv("ALLOWED_ORIGINS"),
+		InternalSecret: secrets.InternalAuthSecret,
+		Limiter:        ratelimit.NewLimiter(rlCfg),
+	}, tm, rev, idemStore)
+	if err != nil {
+		logger.Error("failed to initialize gateway router", "error", err)
+		os.Exit(1)
+	}
+
+	addr := ":" + envOr("PORT", "8080")
+	srv := httpx.NewHardenedServer(addr, handler)
+	if err := httpx.RunWithGracefulShutdown(srv, logger); err != nil {
 		logger.Error("server exited", "error", err)
 		os.Exit(1)
 	}

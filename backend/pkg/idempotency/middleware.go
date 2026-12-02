@@ -3,14 +3,25 @@ package idempotency
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
+	"github.com/khata-erp/backend/pkg/cache"
 	"github.com/khata-erp/backend/pkg/tenant"
 )
 
-const HeaderKey = "Idempotency-Key"
+const (
+	HeaderKey           = "Idempotency-Key"
+	OfflineOriginHeader = "X-Offline-Origin"
+)
+
+// IsOfflineOrigin returns true when the request originated from an offline mobile sync queue.
+func IsOfflineOrigin(r *http.Request) bool {
+	return strings.EqualFold(strings.TrimSpace(r.Header.Get(OfflineOriginHeader)), "true")
+}
 
 // Record stores a completed idempotent HTTP response scoped by tenant_id + key.
 type Record struct {
@@ -52,6 +63,39 @@ func (m *MemoryStore) Save(_ context.Context, rec Record) error {
 	return nil
 }
 
+// CacheStore persists idempotency records in a distributed cache.Store (e.g. Memorystore Redis) with a 24h TTL.
+type CacheStore struct {
+	store cache.Store
+	ttl   time.Duration
+}
+
+func NewCacheStore(store cache.Store, ttl time.Duration) *CacheStore {
+	if ttl <= 0 {
+		ttl = 24 * time.Hour
+	}
+	return &CacheStore{store: store, ttl: ttl}
+}
+
+func (c *CacheStore) Get(ctx context.Context, tenantID, key string) (Record, bool, error) {
+	raw, err := c.store.Get(ctx, "idem:"+tenantID+":"+key)
+	if err != nil {
+		return Record{}, false, nil
+	}
+	var rec Record
+	if err := json.Unmarshal(raw, &rec); err != nil {
+		return Record{}, false, err
+	}
+	return rec, true, nil
+}
+
+func (c *CacheStore) Save(ctx context.Context, rec Record) error {
+	raw, err := json.Marshal(rec)
+	if err != nil {
+		return err
+	}
+	return c.store.Set(ctx, "idem:"+rec.TenantID+":"+rec.Key, raw, c.ttl)
+}
+
 // Middleware enforces safe idempotent retries on mutating requests.
 func Middleware(store Store, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -85,7 +129,7 @@ func Middleware(store Store, next http.Handler) http.Handler {
 				TenantID:   tenantID,
 				Key:        key,
 				StatusCode: capW.statusCode,
-				Body:       capW.buf.Bytes(),
+				Body:       bytes.Clone(capW.buf.Bytes()),
 				CreatedAt:  time.Now().UTC(),
 			})
 		}

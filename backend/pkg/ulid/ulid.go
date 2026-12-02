@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/binary"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 )
@@ -78,6 +79,14 @@ func NewAt(t time.Time) string {
 func Validate(s string) error {
 	if len(s) != 26 {
 		return fmt.Errorf("invalid ULID length: got %d, want 26", len(s))
+	}
+	if s[0] > '7' {
+		return fmt.Errorf("invalid ULID timestamp overflow char: %c", s[0])
+	}
+	for i := 0; i < len(s); i++ {
+		if !strings.ContainsRune(crockford, rune(s[i])) {
+			return fmt.Errorf("invalid ULID character %q at index %d", s[i], i)
+		}
 	}
 	return nil
 }

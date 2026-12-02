@@ -10,4 +10,5 @@ use (
 	./services/khatabook-service
 	./services/reporting-service
 	./services/audit-service
+	./tests
 )

@@ -1,0 +1,40 @@
+syntax = "proto3";
+
+package khata.khatabook.v1;
+
+option go_package = "github.com/khata-erp/backend/gen/khatabook/v1;khatabookv1";
+
+service KhatabookInternalService {
+  rpc PostEntry(PostEntryRequest) returns (KhataEntryResponse);
+  rpc ReverseByTxn(ReverseByTxnRequest) returns (KhataEntryResponse);
+}
+
+message PostEntryRequest {
+  string customer_id = 1;
+  string txn_id = 2;
+  string direction = 3;    // DEBIT | CREDIT
+  int64 amount_paise = 4;
+  string source_type = 5;  // CREDIT_SALE | MANUAL_GAVE | PAYMENT_GOT | RETURN_CREDIT
+  string payment_mode = 6;
+  string linked_invoice_id = 7;
+  string notes = 8;
+  bool enforce_credit_limit = 9;
+}
+
+message ReverseByTxnRequest {
+  string original_txn_id = 1;
+  string reversal_txn_id = 2;
+  string reason = 3;
+}
+
+message KhataEntryResponse {
+  string entry_id = 1;
+  string tenant_id = 2;
+  string customer_id = 3;
+  string txn_id = 4;
+  string doc_number = 5;
+  string direction = 6;
+  int64 amount_paise = 7;
+  int64 running_balance_paise = 8;
+  string source_type = 9;
+}
