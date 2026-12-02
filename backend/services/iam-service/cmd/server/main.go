@@ -8,10 +8,12 @@ import (
 	"github.com/khata-erp/backend/pkg/audit"
 	"github.com/khata-erp/backend/pkg/auth"
 	"github.com/khata-erp/backend/pkg/cache"
+	"github.com/khata-erp/backend/pkg/db"
 	"github.com/khata-erp/backend/pkg/httpx"
 	"github.com/khata-erp/backend/pkg/telemetry"
 	httpadapter "github.com/khata-erp/backend/services/iam-service/internal/adapters/http"
 	"github.com/khata-erp/backend/services/iam-service/internal/adapters/memory"
+	mongoadapter "github.com/khata-erp/backend/services/iam-service/internal/adapters/mongo"
 	"github.com/khata-erp/backend/services/iam-service/internal/application"
 )
 
@@ -32,6 +34,22 @@ func main() {
 	}
 	tm := auth.NewTokenManager(secrets.JWTSecret)
 
+	var repo application.Repository = memory.NewRepo()
+	if mongoURI := os.Getenv("MONGODB_URI"); mongoURI != "" {
+		client, database, err := db.ConnectMongo(context.Background(), db.AtlasPSCConfig{
+			URI:          mongoURI,
+			DatabaseName: os.Getenv("MONGODB_DATABASE"),
+		})
+		if err != nil {
+			logger.Error("failed to connect to mongodb", "error", err)
+			os.Exit(1)
+		}
+		defer func() { _ = client.Disconnect(context.Background()) }()
+		_ = db.EnsureCoreIndexes(context.Background(), database)
+		repo = mongoadapter.NewRepo(database)
+		logger.Info("using mongodb repository")
+	}
+
 	var rev application.SessionRevoker = auth.NewMemoryRevocationChecker()
 	if redisAddr := os.Getenv("REDIS_ADDR"); redisAddr != "" {
 		rs := cache.NewRedisStore(cache.RedisConfig{
@@ -44,12 +62,17 @@ func main() {
 		}
 	}
 
+	var audPub audit.Publisher = audit.NewMemoryPublisher()
+	if audURL := os.Getenv("AUDIT_SERVICE_URL"); audURL != "" {
+		audPub = &audit.HTTPPublisher{BaseURL: audURL}
+	}
+
 	svc := application.NewService(
-		memory.NewRepo(),
+		repo,
 		auth.NewPBKDF2Hasher(0),
 		tm,
 		rev,
-		audit.NewMemoryPublisher(),
+		audPub,
 	)
 
 	mux := http.NewServeMux()

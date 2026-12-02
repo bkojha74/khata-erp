@@ -21,6 +21,7 @@ var (
 	ErrRefreshTokenInvalid      = errors.New("refresh token invalid, expired, or reused")
 	ErrSupportConsentInvalid    = errors.New("valid tenant support consent is required")
 	ErrWorkspaceSelectionNeeded = errors.New("multiple workspaces match; select a tenant_code")
+	ErrMFARequired              = errors.New("valid MFA TOTP code required")
 )
 
 type Repository interface {
@@ -68,6 +69,7 @@ type LoginInput struct {
 	TenantCode string `json:"tenant_code,omitempty"`
 	TenantID   string `json:"tenant_id,omitempty"`
 	DeviceID   string `json:"device_id"`
+	MFACode    string `json:"mfa_code,omitempty"`
 }
 
 type LoginResult struct {
@@ -193,6 +195,11 @@ func (s *Service) Login(ctx context.Context, in LoginInput) (LoginResult, error)
 	if err != nil || !ok {
 		return LoginResult{}, ErrInvalidCredentials
 	}
+	if u.MFAEnabled {
+		if !auth.VerifyTOTP(u.MFASecretEnc, in.MFACode, time.Now().UTC()) {
+			return LoginResult{}, ErrMFARequired
+		}
+	}
 	memberships, err := s.repo.ListMembershipsByUser(ctx, u.UserID)
 	if err != nil {
 		return LoginResult{}, err
@@ -292,6 +299,38 @@ func (s *Service) Refresh(ctx context.Context, rawRefresh, deviceID string) (Log
 		}
 	}
 	return LoginResult{}, ErrMembershipNotFound
+}
+
+func (s *Service) EnrollMFA(ctx context.Context, userID string) (secret string, otpAuthURI string, err error) {
+	u, err := s.repo.GetUserByID(ctx, userID)
+	if err != nil {
+		return "", "", err
+	}
+	sec, err := auth.GenerateTOTPSecret()
+	if err != nil {
+		return "", "", err
+	}
+	u.MFASecretEnc = sec
+	if err := s.repo.UpdateUser(ctx, u); err != nil {
+		return "", "", err
+	}
+	acct := u.Email
+	if acct == "" {
+		acct = u.Phone
+	}
+	return sec, auth.BuildOTPAuthURI("Khata-ERP", acct, sec), nil
+}
+
+func (s *Service) VerifyAndEnableMFA(ctx context.Context, userID, code string) error {
+	u, err := s.repo.GetUserByID(ctx, userID)
+	if err != nil {
+		return err
+	}
+	if !auth.VerifyTOTP(u.MFASecretEnc, code, time.Now().UTC()) {
+		return ErrMFARequired
+	}
+	u.MFAEnabled = true
+	return s.repo.UpdateUser(ctx, u)
 }
 
 func (s *Service) RevokeUserSessions(ctx context.Context, userID string) error {

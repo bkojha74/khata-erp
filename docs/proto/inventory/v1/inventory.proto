@@ -2,7 +2,7 @@ syntax = "proto3";
 
 package khata.inventory.v1;
 
-option go_package = "github.com/khata-erp/backend/gen/inventory/v1;inventoryv1";
+option go_package = "github.com/khata-erp/backend/pkg/gen/inventory/v1;inventoryv1";
 
 service InventoryInternalService {
   rpc ReserveStock(ReserveStockRequest) returns (ReserveStockResponse);

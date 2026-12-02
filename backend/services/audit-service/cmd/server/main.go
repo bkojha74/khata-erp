@@ -1,14 +1,17 @@
 package main
 
 import (
+	"context"
 	"net/http"
 	"os"
 
 	"github.com/khata-erp/backend/pkg/auth"
+	"github.com/khata-erp/backend/pkg/db"
 	"github.com/khata-erp/backend/pkg/httpx"
 	"github.com/khata-erp/backend/pkg/telemetry"
 	httpadapter "github.com/khata-erp/backend/services/audit-service/internal/adapters/http"
 	"github.com/khata-erp/backend/services/audit-service/internal/adapters/memory"
+	mongoadapter "github.com/khata-erp/backend/services/audit-service/internal/adapters/mongo"
 	"github.com/khata-erp/backend/services/audit-service/internal/application"
 )
 
@@ -20,7 +23,24 @@ func main() {
 		os.Exit(1)
 	}
 	tm := auth.NewTokenManager(secrets.JWTSecret)
-	svc := application.NewService(memory.NewRepo(), application.NewMemoryNotificationSender())
+
+	var repo application.Repository = memory.NewRepo()
+	if mongoURI := os.Getenv("MONGODB_URI"); mongoURI != "" {
+		client, database, err := db.ConnectMongo(context.Background(), db.AtlasPSCConfig{
+			URI:          mongoURI,
+			DatabaseName: os.Getenv("MONGODB_DATABASE"),
+		})
+		if err != nil {
+			logger.Error("failed to connect to mongodb", "error", err)
+			os.Exit(1)
+		}
+		defer func() { _ = client.Disconnect(context.Background()) }()
+		_ = db.EnsureCoreIndexes(context.Background(), database)
+		repo = mongoadapter.NewRepo(database)
+		logger.Info("using mongodb repository")
+	}
+
+	svc := application.NewService(repo, application.NewMemoryNotificationSender())
 
 	mux := http.NewServeMux()
 	httpadapter.RegisterRoutesWithSecret(mux, svc, tm, secrets.InternalAuthSecret)
