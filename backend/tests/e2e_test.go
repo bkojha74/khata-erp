@@ -24,7 +24,7 @@ func freePort(t *testing.T) int {
 	if err != nil {
 		t.Fatalf("failed to reserve ephemeral port: %v", err)
 	}
-	defer ln.Close()
+	defer func() { _ = ln.Close() }()
 	return ln.Addr().(*net.TCPAddr).Port
 }
 
@@ -97,7 +97,7 @@ func doReq(t *testing.T, method, url string, headers map[string]string, body any
 	if err != nil {
 		t.Fatalf("%s %s failed: %v", method, url, err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	rawResp, _ := io.ReadAll(resp.Body)
 	return resp.StatusCode, resp.Header, rawResp
 }

@@ -174,9 +174,9 @@ func (s *RedisStore) doBulk(ctx context.Context, args ...string) ([]byte, bool, 
 
 func (s *RedisStore) writeArgs(args ...string) error {
 	var sb strings.Builder
-	sb.WriteString(fmt.Sprintf("*%d\r\n", len(args)))
+	_, _ = fmt.Fprintf(&sb, "*%d\r\n", len(args))
 	for _, a := range args {
-		sb.WriteString(fmt.Sprintf("$%d\r\n%s\r\n", len(a), a))
+		_, _ = fmt.Fprintf(&sb, "$%d\r\n%s\r\n", len(a), a)
 	}
 	_, err := io.WriteString(s.conn, sb.String())
 	return err

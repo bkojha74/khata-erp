@@ -53,7 +53,7 @@ func (r *Repo) Query(ctx context.Context, filter application.AuditFilter) ([]aud
 	if err != nil {
 		return nil, err
 	}
-	defer cur.Close(ctx)
+	defer func() { _ = cur.Close(ctx) }()
 	var out []audit.Event
 	if err := cur.All(ctx, &out); err != nil {
 		return nil, err

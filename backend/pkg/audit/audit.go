@@ -169,7 +169,7 @@ func (h *HTTPPublisher) Publish(ctx context.Context, evt Event) error {
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode >= 300 {
 		return fmt.Errorf("audit-service returned status %d", resp.StatusCode)
 	}
