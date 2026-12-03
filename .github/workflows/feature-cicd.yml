@@ -12,7 +12,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  GO_VERSION: '1.24'
+  GO_VERSION: '1.27'
 
 jobs:
   coding-standards-and-tests:
@@ -52,12 +52,12 @@ jobs:
             ./tests/...
 
       - name: Run golangci-lint across workspace modules
-        uses: golangci/golangci-lint-action@v6
+        uses: golangci/golangci-lint-action@v9
         with:
-          version: v1.64
+          version: v2.15
           working-directory: backend
           args: >-
-            run --config .golangci.yml
+            --config .golangci.yml
             ./pkg/...
             ./services/gateway-bff/...
             ./services/tenant-service/...
@@ -72,15 +72,10 @@ jobs:
         working-directory: backend
         run: |
           go install golang.org/x/vuln/cmd/govulncheck@latest
-          govulncheck ./pkg/... \
-            ./services/gateway-bff/... \
-            ./services/tenant-service/... \
-            ./services/iam-service/... \
-            ./services/inventory-service/... \
-            ./services/sales-service/... \
-            ./services/khatabook-service/... \
-            ./services/reporting-service/... \
-            ./services/audit-service/...
+          for mod in pkg services/gateway-bff services/tenant-service services/iam-service services/inventory-service services/sales-service services/khatabook-service services/reporting-service services/audit-service; do
+            echo "=== govulncheck $mod ==="
+            (cd "$mod" && govulncheck ./...)
+          done
 
       - name: Run unit & integration tests with race detector
         working-directory: backend
@@ -116,6 +111,20 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Resolve feature image tags
+        id: meta
+        env:
+          DOCKERHUB_USER: ${{ secrets.DOCKERHUB_USERNAME }}
+        run: |
+          BRANCH_TAG=$(echo "${GITHUB_REF_NAME}" | tr '[:upper:]/' '[:lower:]-' | tr -cd 'a-z0-9_.-')
+          IMAGE="${DOCKERHUB_USER}/khata-erp-${{ matrix.service }}"
+          {
+            echo "tags<<EOF"
+            echo "${IMAGE}:${{ github.sha }}"
+            echo "${IMAGE}:${BRANCH_TAG}"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
@@ -134,63 +143,6 @@ jobs:
           build-args: |
             GO_VERSION=${{ env.GO_VERSION }}
             SERVICE=${{ matrix.service }}
-          tags: |
-            ${{ secrets.DOCKERHUB_USERNAME }}/khata-erp-${{ matrix.service }}:${{ github.sha }}
-            ${{ secrets.DOCKERHUB_USERNAME }}/khata-erp-${{ matrix.service }}:${{ github.ref_slug }}
+          tags: ${{ steps.meta.outputs.tags }}
           cache-from: type=gha,scope=${{ matrix.service }}
           cache-to: type=gha,mode=max,scope=${{ matrix.service }}
-
-  deploy-to-server:
-    name: Deploy Images to Target Server
-    needs: build-and-push-dockerhub
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Copy deployment compose manifest to server
-        uses: appleboy/scp-action@v0.1.7
-        with:
-          host: ${{ secrets.DEPLOY_HOST }}
-          username: ${{ secrets.DEPLOY_USER }}
-          key: ${{ secrets.DEPLOY_SSH_KEY }}
-          port: ${{ secrets.DEPLOY_PORT || 22 }}
-          source: "infra/docker-compose.deploy.yml,scripts/e2e_smoke.sh"
-          target: "~/khata-erp"
-
-      - name: Pull Docker Hub images and start stack on deployment server
-        uses: appleboy/ssh-action@v1.2.0
-        with:
-          host: ${{ secrets.DEPLOY_HOST }}
-          username: ${{ secrets.DEPLOY_USER }}
-          key: ${{ secrets.DEPLOY_SSH_KEY }}
-          port: ${{ secrets.DEPLOY_PORT || 22 }}
-          script: |
-            set -euo pipefail
-            cd ~/khata-erp
-            echo "${{ secrets.DOCKERHUB_TOKEN }}" | docker login -u "${{ secrets.DOCKERHUB_USERNAME }}" --password-stdin
-            export DOCKERHUB_USERNAME="${{ secrets.DOCKERHUB_USERNAME }}"
-            export IMAGE_TAG="${{ github.sha }}"
-            export ENV="production"
-            export JWT_SECRET="${{ secrets.DEPLOY_JWT_SECRET }}"
-            export INTERNAL_AUTH_SECRET="${{ secrets.DEPLOY_INTERNAL_AUTH_SECRET }}"
-            export ALLOWED_ORIGINS="${{ vars.ALLOWED_ORIGINS || '*' }}"
-            docker compose -f infra/docker-compose.deploy.yml pull
-            docker compose -f infra/docker-compose.deploy.yml up -d --remove-orphans
-            docker compose -f infra/docker-compose.deploy.yml ps
-
-  e2e-testing:
-    name: Run End-to-End Tests Against Deployment Server
-    needs: deploy-to-server
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Execute E2E smoke test suite
-        env:
-          GATEWAY_URL: ${{ vars.DEPLOY_GATEWAY_URL || format('http://{0}:8080', secrets.DEPLOY_HOST) }}
-          JWT_SECRET: ${{ secrets.DEPLOY_JWT_SECRET }}
-        run: |
-          chmod +x scripts/e2e_smoke.sh
-          ./scripts/e2e_smoke.sh

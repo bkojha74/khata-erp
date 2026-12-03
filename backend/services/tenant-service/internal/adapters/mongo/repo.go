@@ -57,7 +57,7 @@ func (r *Repo) ListAll(ctx context.Context) ([]domain.Tenant, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer cur.Close(ctx)
+	defer func() { _ = cur.Close(ctx) }()
 	var out []domain.Tenant
 	if err := cur.All(ctx, &out); err != nil {
 		return nil, err

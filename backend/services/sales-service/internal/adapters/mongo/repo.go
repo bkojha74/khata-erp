@@ -62,7 +62,7 @@ func (r *Repo) ListInvoices(ctx context.Context, tenantID, businessDate string) 
 	if err != nil {
 		return nil, err
 	}
-	defer cur.Close(ctx)
+	defer func() { _ = cur.Close(ctx) }()
 	var out []domain.Invoice
 	return out, cur.All(ctx, &out)
 }
@@ -80,7 +80,7 @@ func (r *Repo) ListStuckSagas(ctx context.Context, olderThan time.Time) ([]domai
 	if err != nil {
 		return nil, err
 	}
-	defer cur.Close(ctx)
+	defer func() { _ = cur.Close(ctx) }()
 	var out []domain.SaleSaga
 	return out, cur.All(ctx, &out)
 }
@@ -137,7 +137,7 @@ func (r *Repo) ListConflicts(ctx context.Context, tenantID string) ([]domain.Off
 	if err != nil {
 		return nil, err
 	}
-	defer cur.Close(ctx)
+	defer func() { _ = cur.Close(ctx) }()
 	var out []domain.OfflineConflict
 	return out, cur.All(ctx, &out)
 }

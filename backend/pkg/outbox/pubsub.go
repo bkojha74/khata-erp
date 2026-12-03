@@ -102,7 +102,7 @@ func (p *PubSubHTTPPublisher) Publish(ctx context.Context, evt Event) error {
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode >= 300 {
 		return fmt.Errorf("pubsub publish %s returned %d", evt.Topic, resp.StatusCode)
 	}

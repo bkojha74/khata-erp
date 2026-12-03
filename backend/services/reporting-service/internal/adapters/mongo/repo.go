@@ -37,7 +37,7 @@ func (r *Repo) ListExpenses(ctx context.Context, tenantID, businessDate string) 
 	if err != nil {
 		return nil, err
 	}
-	defer cur.Close(ctx)
+	defer func() { _ = cur.Close(ctx) }()
 	var out []domain.Expense
 	return out, cur.All(ctx, &out)
 }

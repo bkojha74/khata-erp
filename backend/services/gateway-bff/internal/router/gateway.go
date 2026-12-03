@@ -48,16 +48,17 @@ func NewGatewayHandler(cfg Config, tm *auth.TokenManager, rev auth.RevocationChe
 		if err != nil {
 			return nil, err
 		}
-		rp := httputil.NewSingleHostReverseProxy(u)
-		origDirector := rp.Director
-		rp.Director = func(req *http.Request) {
-			origDirector(req)
-			if sc, err := tenant.FromContext(req.Context()); err == nil {
-				auth.InjectSignedSecurityHeaders(req.Header, sc, cfg.InternalSecret)
-			}
-			if tc, ok := telemetry.TraceFromContext(req.Context()); ok && tc.TraceID != "" {
-				req.Header.Set(telemetry.TraceparentHeader, fmt.Sprintf("00-%s-%s-01", tc.TraceID, tc.SpanID))
-			}
+		rp := &httputil.ReverseProxy{
+			Rewrite: func(pr *httputil.ProxyRequest) {
+				pr.SetURL(u)
+				pr.SetXForwarded()
+				if sc, err := tenant.FromContext(pr.In.Context()); err == nil {
+					auth.InjectSignedSecurityHeaders(pr.Out.Header, sc, cfg.InternalSecret)
+				}
+				if tc, ok := telemetry.TraceFromContext(pr.In.Context()); ok && tc.TraceID != "" {
+					pr.Out.Header.Set(telemetry.TraceparentHeader, fmt.Sprintf("00-%s-%s-01", tc.TraceID, tc.SpanID))
+				}
+			},
 		}
 		return rp, nil
 	}
