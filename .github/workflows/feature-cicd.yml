@@ -111,6 +111,20 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Resolve feature image tags
+        id: meta
+        env:
+          DOCKERHUB_USER: ${{ secrets.DOCKERHUB_USERNAME }}
+        run: |
+          BRANCH_TAG=$(echo "${GITHUB_REF_NAME}" | tr '[:upper:]/' '[:lower:]-' | tr -cd 'a-z0-9_.-')
+          IMAGE="${DOCKERHUB_USER}/khata-erp-${{ matrix.service }}"
+          {
+            echo "tags<<EOF"
+            echo "${IMAGE}:${{ github.sha }}"
+            echo "${IMAGE}:${BRANCH_TAG}"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
@@ -129,8 +143,6 @@ jobs:
           build-args: |
             GO_VERSION=${{ env.GO_VERSION }}
             SERVICE=${{ matrix.service }}
-          tags: |
-            ${{ secrets.DOCKERHUB_USERNAME }}/khata-erp-${{ matrix.service }}:${{ github.sha }}
-            ${{ secrets.DOCKERHUB_USERNAME }}/khata-erp-${{ matrix.service }}:${{ github.ref_slug }}
+          tags: ${{ steps.meta.outputs.tags }}
           cache-from: type=gha,scope=${{ matrix.service }}
           cache-to: type=gha,mode=max,scope=${{ matrix.service }}
