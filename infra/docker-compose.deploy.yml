@@ -1,6 +1,7 @@
 services:
   redis:
     image: redis:7-alpine
+    pull_policy: if_not_present
     command: ["redis-server", "--appendonly", "yes"]
     restart: unless-stopped
     healthcheck:
@@ -11,6 +12,7 @@ services:
 
   tenant-service:
     image: ${DOCKERHUB_USERNAME}/khata-erp-tenant-service:${IMAGE_TAG:-latest}
+    pull_policy: if_not_present
     environment:
       ENV: ${ENV:-production}
       PORT: "8081"
@@ -25,6 +27,7 @@ services:
 
   iam-service:
     image: ${DOCKERHUB_USERNAME}/khata-erp-iam-service:${IMAGE_TAG:-latest}
+    pull_policy: if_not_present
     environment:
       ENV: ${ENV:-production}
       PORT: "8082"
@@ -42,6 +45,7 @@ services:
 
   inventory-service:
     image: ${DOCKERHUB_USERNAME}/khata-erp-inventory-service:${IMAGE_TAG:-latest}
+    pull_policy: if_not_present
     environment:
       ENV: ${ENV:-production}
       PORT: "8083"
@@ -55,6 +59,7 @@ services:
 
   khatabook-service:
     image: ${DOCKERHUB_USERNAME}/khata-erp-khatabook-service:${IMAGE_TAG:-latest}
+    pull_policy: if_not_present
     environment:
       ENV: ${ENV:-production}
       PORT: "8085"
@@ -68,6 +73,7 @@ services:
 
   sales-service:
     image: ${DOCKERHUB_USERNAME}/khata-erp-sales-service:${IMAGE_TAG:-latest}
+    pull_policy: if_not_present
     environment:
       ENV: ${ENV:-production}
       PORT: "8084"
@@ -92,6 +98,7 @@ services:
 
   reporting-service:
     image: ${DOCKERHUB_USERNAME}/khata-erp-reporting-service:${IMAGE_TAG:-latest}
+    pull_policy: if_not_present
     environment:
       ENV: ${ENV:-production}
       PORT: "8086"
@@ -104,6 +111,7 @@ services:
 
   audit-service:
     image: ${DOCKERHUB_USERNAME}/khata-erp-audit-service:${IMAGE_TAG:-latest}
+    pull_policy: if_not_present
     environment:
       ENV: ${ENV:-production}
       PORT: "8087"
@@ -114,6 +122,7 @@ services:
 
   gateway-bff:
     image: ${DOCKERHUB_USERNAME}/khata-erp-gateway-bff:${IMAGE_TAG:-latest}
+    pull_policy: if_not_present
     environment:
       ENV: ${ENV:-production}
       PORT: "8080"

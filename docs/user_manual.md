@@ -17,9 +17,23 @@
 
 ## 2. Starting the Backend Stack
 
-### Option A: Docker Compose Stack (Recommended)
+### Option A: Smart Pre-Check Startup (Recommended)
+`smart_deploy.ps1` inspects your `.env`, running ports, and Docker containers/images **before** starting or pulling anything (skipping MongoDB if Atlas or local MongoDB is already running, restarting stopped containers, and only pulling missing images):
+
+```powershell
+# Start dependencies only as needed + run 8 Go services locally with .env loaded:
+.\scripts\smart_deploy.ps1 -Mode local
+
+# Or run full Docker Compose stack (reuses/restarts existing images & containers):
+.\scripts\smart_deploy.ps1 -Mode docker
+
+# Rebuild images from local source before starting containers:
+.\scripts\smart_deploy.ps1 -Mode docker -BuildLocal
+```
+
+### Option B: Direct Docker Compose Stack
 1. Ensure your root `.env` file is configured (MongoDB Atlas URI or local replica set, JWT/HMAC secrets, Docker Hub image prefix, and `ALLOWED_ORIGINS` allowing `http://localhost:3000`).
-2. Start all services from the repository root:
+2. Start all services from the repository root (`pull_policy: if_not_present` prevents re-pulling existing local images):
 
 ```powershell
 docker compose -f infra/docker-compose.deploy.yml --env-file .env up -d
@@ -31,7 +45,7 @@ docker compose -f infra/docker-compose.deploy.yml --env-file .env up -d
 Invoke-RestMethod http://localhost:8080/healthz
 ```
 
-### Option B: Local Go Development Stack
+### Option C: Local Go Development Stack (Direct)
 From the repository root:
 
 ```powershell
