@@ -251,7 +251,23 @@ export class ErpApiClient {
     return this.get<{ items: InventoryItem[]; next_cursor?: string; has_more?: boolean }>(`/api/v1/inventory/items?${qs.toString()}`);
   }
 
-  createItem(body: Partial<InventoryItem>, key: string) {
+  createItem(
+    body: {
+      sku: string;
+      name: string;
+      category?: string;
+      hsn_code: string;
+      tax_category?: string;
+      gst_rate_bps: number;
+      uom: string;
+      opening_stock_milli?: number;
+      reorder_level_milli?: number;
+      opening_cost_paise?: number;
+      selling_price_paise: number;
+      tax_inclusive?: boolean;
+    },
+    key: string
+  ) {
     return this.mutate<typeof body, InventoryItem>("/api/v1/inventory/items", body, key, "POST");
   }
 
@@ -259,7 +275,7 @@ export class ErpApiClient {
     return this.mutate<typeof body, InventoryItem>(`/api/v1/inventory/items/${itemId}`, body, key, "PATCH");
   }
 
-  adjustStock(body: { item_id: string; qty_delta_milli: number; movement_type: string; reason_code: string }, key: string) {
+  adjustStock(body: { item_id: string; qty_delta_milli: number; type: string; reason_code: string }, key: string) {
     return this.mutate<typeof body, InventoryItem>("/api/v1/inventory/adjustments", body, key, "POST");
   }
 
@@ -267,7 +283,7 @@ export class ErpApiClient {
     return this.get<{ suppliers: Supplier[] }>("/api/v1/suppliers");
   }
 
-  createSupplier(body: { name: string; phone?: string; gstin?: string }, key: string) {
+  createSupplier(body: { name: string; phone: string; gstin?: string; state_code?: string }, key: string) {
     return this.mutate<typeof body, Supplier>("/api/v1/suppliers", body, key, "POST");
   }
 
@@ -275,7 +291,17 @@ export class ErpApiClient {
     return this.get<{ purchases: PurchaseBill[]; next_cursor?: string; has_more?: boolean }>("/api/v1/purchases");
   }
 
-  createPurchase(body: { supplier_id: string; supplier_invoice_no: string; lines: { item_id: string; qty_milli: number; unit_cost_paise: number }[] }, key: string) {
+  createPurchase(
+    body: {
+      supplier_id: string;
+      supplier_invoice_no: string;
+      business_date?: string;
+      buyer_state_code?: string;
+      payment_mode?: string;
+      lines: { item_id: string; qty_milli: number; unit_cost_paise: number }[];
+    },
+    key: string
+  ) {
     return this.mutate<typeof body, PurchaseBill>("/api/v1/purchases", body, key, "POST");
   }
 
@@ -288,7 +314,19 @@ export class ErpApiClient {
     return this.mutate<typeof body, Customer>("/api/v1/khatabook/customers", body, key, "POST");
   }
 
-  postKhataEntry(body: { customer_id: string; entry_type: string; amount_paise: number; note?: string }, key: string, offlineOrigin = false) {
+  postKhataEntry(
+    body: {
+      customer_id: string;
+      direction: "DEBIT" | "CREDIT";
+      source_type: string;
+      amount_paise: number;
+      payment_mode?: string;
+      notes?: string;
+      enforce_credit_limit?: boolean;
+    },
+    key: string,
+    offlineOrigin = false
+  ) {
     return this.mutate<typeof body, KhataEntry>("/api/v1/khatabook/entries", body, key, "POST", { offlineOrigin });
   }
 

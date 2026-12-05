@@ -31,7 +31,7 @@ export default function DashboardPage() {
         }
         if (itemRes.status === "fulfilled") {
           const low = (itemRes.value.items || []).filter(
-            (i: InventoryItem) => i.current_stock_milli <= i.low_stock_threshold_milli
+            (i: InventoryItem) => i.current_stock_milli <= i.reorder_level_milli
           ).length;
           setLowStockCount(low);
         }

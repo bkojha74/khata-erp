@@ -79,12 +79,15 @@ export default function KhatabookPage() {
     e.preventDefault();
     if (!selected) return;
     try {
+      const isDebit = entryType === "POS_SALE";
       await api.postKhataEntry(
         {
           customer_id: selected.customer_id,
-          entry_type: entryType,
+          direction: isDebit ? "DEBIT" : "CREDIT",
+          source_type: entryType,
           amount_paise: Math.round(Number(amountRs) * 100),
-          note
+          payment_mode: entryType === "PAYMENT_IN" ? "CASH" : undefined,
+          notes: note
         },
         generateIdempotencyKey("kha")
       );
@@ -192,9 +195,9 @@ export default function KhatabookPage() {
 
               <form onSubmit={handlePostEntry} style={{ display: "grid", gridTemplateColumns: "140px 100px 1fr auto", gap: 8, marginBottom: 12 }}>
                 <select className="kh-select" value={entryType} onChange={(e) => setEntryType(e.target.value)}>
-                  <option value="PAYMENT_IN">PAYMENT_IN</option>
-                  <option value="CREDIT_SALE">CREDIT_SALE</option>
-                  <option value="DISCOUNT_ADJ">DISCOUNT_ADJ</option>
+                  <option value="PAYMENT_IN">PAYMENT_IN (Credit)</option>
+                  <option value="POS_SALE">POS_SALE (Debit)</option>
+                  <option value="DISCOUNT_ADJ">DISCOUNT_ADJ (Credit)</option>
                 </select>
                 <input className="kh-input" placeholder="Amount Rs" value={amountRs} onChange={(e) => setAmountRs(e.target.value)} required />
                 <input className="kh-input" placeholder="Note" value={note} onChange={(e) => setNote(e.target.value)} />
@@ -215,12 +218,12 @@ export default function KhatabookPage() {
                 <tbody>
                   {entries.map((en) => (
                     <tr key={en.entry_id}>
-                      <td>{en.entry_number}</td>
+                      <td>{en.doc_number || en.entry_id}</td>
                       <td>
-                        <span className="kh-badge">{en.entry_type}</span>
+                        <span className="kh-badge">{en.source_type} ({en.direction})</span>
                       </td>
                       <td>{formatPaiseINR(en.amount_paise)}</td>
-                      <td>{formatPaiseINR(en.balance_after_paise)}</td>
+                      <td>{formatPaiseINR(en.running_balance_paise)}</td>
                     </tr>
                   ))}
                 </tbody>

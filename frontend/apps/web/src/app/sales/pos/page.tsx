@@ -66,7 +66,7 @@ export default function PosPage() {
     for (const ln of cart) {
       const p = computeLinePreviewPaise({
         qtyMilli: ln.qtyMilli,
-        unitPricePaise: ln.item.sale_price_paise,
+        unitPricePaise: ln.item.selling_price_paise,
         discountPaise: ln.discountPaise,
         gstRateBps: ln.item.gst_rate_bps,
         taxInclusive: ln.item.tax_inclusive
@@ -105,14 +105,19 @@ export default function PosPage() {
         {
           customer_id: customerId || undefined,
           customer_gstin: customerGstin || undefined,
+          seller_state_code: "27",
           shift_id: activeShift?.shift_id,
           enforce_credit_limit: enforceCredit,
           lines: cart.map((c) => ({
             item_id: c.item.item_id,
+            sku: c.item.sku,
+            name: c.item.name,
+            hsn_code: c.item.hsn_code || "1006",
             qty_milli: c.qtyMilli,
-            unit_price_paise: c.item.sale_price_paise,
+            unit_price_paise: c.item.selling_price_paise,
             discount_paise: c.discountPaise,
-            gst_rate_bps: c.item.gst_rate_bps
+            gst_rate_bps: c.item.gst_rate_bps,
+            tax_inclusive: c.item.tax_inclusive
           })),
           payments: {
             cash_paise: cashPaise,
@@ -236,8 +241,8 @@ export default function PosPage() {
                     <div style={{ fontWeight: 600 }}>{it.name}</div>
                     <div style={{ fontSize: 11, color: "var(--brand-muted)" }}>{it.sku} • {(it.gst_rate_bps / 100).toFixed(0)}% GST</div>
                   </td>
-                  <td>{formatMilliQty(it.current_stock_milli, it.unit)}</td>
-                  <td>{formatPaiseINR(it.sale_price_paise)}</td>
+                  <td>{formatMilliQty(it.current_stock_milli, it.uom)}</td>
+                  <td>{formatPaiseINR(it.selling_price_paise)}</td>
                   <td>
                     <button className="kh-btn" onClick={() => addItemToCart(it)}>
                       + Add
@@ -314,7 +319,7 @@ export default function PosPage() {
               {cart.map((c, idx) => {
                 const line = computeLinePreviewPaise({
                   qtyMilli: c.qtyMilli,
-                  unitPricePaise: c.item.sale_price_paise,
+                  unitPricePaise: c.item.selling_price_paise,
                   discountPaise: c.discountPaise,
                   gstRateBps: c.item.gst_rate_bps,
                   taxInclusive: c.item.tax_inclusive

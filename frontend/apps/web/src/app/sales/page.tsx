@@ -135,7 +135,7 @@ export default function SalesPage() {
         <table className="kh-table">
           <thead>
             <tr>
-              <th>Offline Ref</th>
+              <th>Idempotency Key</th>
               <th>Txn ID</th>
               <th>Reason</th>
               <th>Status</th>
@@ -144,9 +144,9 @@ export default function SalesPage() {
           <tbody>
             {conflicts.map((c) => (
               <tr key={c.conflict_id}>
-                <td>{c.offline_receipt_ref}</td>
+                <td>{c.idempotency_key || c.conflict_id}</td>
                 <td>{c.txn_id}</td>
-                <td>{c.reason}</td>
+                <td>{c.conflict_reason}</td>
                 <td>
                   <span className="kh-badge">{c.status}</span>
                 </td>

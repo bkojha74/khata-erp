@@ -135,20 +135,24 @@ export interface SupportConsent {
 export interface InventoryItem {
   item_id: string;
   tenant_id: string;
+  branch_id?: string;
   sku: string;
   barcode?: string;
   name: string;
-  unit: string;
+  category?: string;
+  uom: string;
   hsn_code?: string;
-  tax_category: TaxCategory | string;
+  tax_category: string;
   gst_rate_bps: number;
   cess_bps?: number;
   tax_inclusive: boolean;
-  sale_price_paise: number;
+  selling_price_paise: number;
   wac_cost_paise: number;
   current_stock_milli: number;
-  low_stock_threshold_milli: number;
-  version: number;
+  reorder_level_milli: number;
+  active?: boolean;
+  schema_version?: number;
+  updated_at?: string;
 }
 
 export interface Supplier {
@@ -157,12 +161,12 @@ export interface Supplier {
   name: string;
   phone?: string;
   gstin?: string;
+  state_code?: string;
+  payable_balance_paise?: number;
 }
 
 export interface PurchaseBillLine {
   item_id: string;
-  sku?: string;
-  name?: string;
   qty_milli: number;
   unit_cost_paise: number;
   line_total_paise?: number;
@@ -171,10 +175,11 @@ export interface PurchaseBillLine {
 export interface PurchaseBill {
   purchase_id: string;
   tenant_id: string;
-  purchase_number: string;
+  doc_number: string;
   supplier_id: string;
   supplier_invoice_no: string;
-  total_paise: number;
+  business_date?: string;
+  grand_total_paise: number;
   lines: PurchaseBillLine[];
   created_at: string;
 }
@@ -190,19 +195,21 @@ export interface Customer {
   current_balance_paise: number;
 }
 
-export type KhataEntryType = "CREDIT_SALE" | "PAYMENT_IN" | "DISCOUNT_ADJ" | "OPENING_BAL" | "RETURN_CREDIT";
+export type KhataDirection = "DEBIT" | "CREDIT";
+export type KhataSourceType = "POS_SALE" | "PAYMENT_IN" | "RETURN_CREDIT" | "DISCOUNT_ADJ" | "OPENING_BAL" | "REVERSAL";
 
 export interface KhataEntry {
   entry_id: string;
   tenant_id: string;
   customer_id: string;
   txn_id: string;
-  entry_number: string;
-  entry_type: KhataEntryType;
+  doc_number?: string;
+  direction: KhataDirection;
+  source_type: KhataSourceType | string;
   amount_paise: number;
-  balance_after_paise: number;
-  note?: string;
-  reference_id?: string;
+  running_balance_paise: number;
+  payment_mode?: string;
+  notes?: string;
   created_at: string;
 }
 
@@ -277,10 +284,13 @@ export interface CashShift {
 export interface OfflineConflict {
   conflict_id: string;
   tenant_id: string;
+  branch_id?: string;
   txn_id: string;
-  offline_receipt_ref: string;
-  reason: string;
-  status: "OPEN" | "RESOLVED" | "DISMISSED";
+  idempotency_key?: string;
+  device_id?: string;
+  conflict_reason: string;
+  invoice_id?: string;
+  status: "OPEN" | "RESOLVED" | "VOIDED";
   created_at: string;
 }
 

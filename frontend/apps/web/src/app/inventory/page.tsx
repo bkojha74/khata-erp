@@ -23,7 +23,10 @@ export default function InventoryPage() {
   // Add item form
   const [sku, setSku] = useState("");
   const [name, setName] = useState("");
+  const [uom, setUom] = useState("PCS");
+  const [hsnCode, setHsnCode] = useState("1006");
   const [priceRs, setPriceRs] = useState("100");
+  const [openingStockQty, setOpeningStockQty] = useState("10");
   const [gstBps, setGstBps] = useState("500");
 
   // Stock adjustment
@@ -40,18 +43,25 @@ export default function InventoryPage() {
   const [purCostRs, setPurCostRs] = useState("80");
 
   const load = useCallback(async () => {
-    if (!session?.access_token) return;
+    if (!session?.access_token) {
+      setMsg("Sign in at /login to load your workspace inventory.");
+      return;
+    }
     try {
       const [iRes, sRes, pRes] = await Promise.allSettled([
         api.listItems({ q }),
         api.listSuppliers(),
         api.listPurchases()
       ]);
-      if (iRes.status === "fulfilled") setItems(iRes.value.items || []);
+      if (iRes.status === "fulfilled") {
+        setItems(iRes.value.items || []);
+      } else {
+        setMsg(iRes.reason instanceof Error ? iRes.reason.message : "Failed to load inventory items");
+      }
       if (sRes.status === "fulfilled") setSuppliers(sRes.value.suppliers || []);
       if (pRes.status === "fulfilled") setPurchases(pRes.value.purchases || []);
-    } catch {
-      // ignore
+    } catch (err) {
+      setMsg(err instanceof Error ? err.message : "Inventory fetch failed");
     }
   }, [api, session, q]);
 
@@ -73,12 +83,15 @@ export default function InventoryPage() {
                 {
                   sku,
                   name,
-                  unit: "PCS",
-                  tax_category: "GOODS",
+                  hsn_code: hsnCode || "1006",
+                  uom: uom || "PCS",
+                  tax_category: "TAXABLE",
                   gst_rate_bps: Number(gstBps),
-                  sale_price_paise: Math.round(Number(priceRs) * 100),
-                  wac_cost_paise: Math.round(Number(priceRs) * 70),
-                  low_stock_threshold_milli: 5000
+                  opening_stock_milli: Math.round(Number(openingStockQty || 0) * 1000),
+                  selling_price_paise: Math.round(Number(priceRs) * 100),
+                  opening_cost_paise: Math.round(Number(priceRs) * 70),
+                  reorder_level_milli: 5000,
+                  tax_inclusive: false
                 },
                 generateIdempotencyKey("itm")
               );
@@ -96,6 +109,9 @@ export default function InventoryPage() {
             <input className="kh-input" placeholder="SKU (e.g. RICE-5KG)" value={sku} onChange={(e) => setSku(e.target.value)} required />
             <input className="kh-input" placeholder="Item Name" value={name} onChange={(e) => setName(e.target.value)} required />
             <input className="kh-input" placeholder="Sale Price (INR)" value={priceRs} onChange={(e) => setPriceRs(e.target.value)} required />
+            <input className="kh-input" placeholder="UOM (bag, PCS)" value={uom} onChange={(e) => setUom(e.target.value)} required />
+            <input className="kh-input" placeholder="HSN Code" value={hsnCode} onChange={(e) => setHsnCode(e.target.value)} required />
+            <input className="kh-input" placeholder="Opening Stock Qty" value={openingStockQty} onChange={(e) => setOpeningStockQty(e.target.value)} />
             <select className="kh-select" value={gstBps} onChange={(e) => setGstBps(e.target.value)}>
               <option value="0">0% GST</option>
               <option value="500">5% GST</option>
@@ -118,7 +134,7 @@ export default function InventoryPage() {
                 {
                   item_id: adjItemId,
                   qty_delta_milli: Number(adjDelta),
-                  movement_type: adjType,
+                  type: adjType,
                   reason_code: adjReason
                 },
                 generateIdempotencyKey("adj")
@@ -175,11 +191,11 @@ export default function InventoryPage() {
               <tr key={it.item_id}>
                 <td>{it.sku}</td>
                 <td>{it.name}</td>
-                <td>{formatPaiseINR(it.sale_price_paise)}</td>
+                <td>{formatPaiseINR(it.selling_price_paise)}</td>
                 <td>{formatPaiseINR(it.wac_cost_paise)}</td>
                 <td>
-                  <span className="kh-badge" style={{ background: it.current_stock_milli <= it.low_stock_threshold_milli ? "#FEE2E2" : "#DCFCE7" }}>
-                    {formatMilliQty(it.current_stock_milli, it.unit)}
+                  <span className="kh-badge" style={{ background: it.current_stock_milli <= it.reorder_level_milli ? "#FEE2E2" : "#DCFCE7" }}>
+                    {formatMilliQty(it.current_stock_milli, it.uom)}
                   </span>
                 </td>
                 <td>{(it.gst_rate_bps / 100).toFixed(0)}%</td>
@@ -200,11 +216,14 @@ export default function InventoryPage() {
                 {
                   supplier_id: supId,
                   supplier_invoice_no: supInvNo,
+                  business_date: new Date().toISOString().slice(0, 10),
+                  buyer_state_code: "27",
+                  payment_mode: "CREDIT_PAYABLE",
                   lines: [{ item_id: purItemId, qty_milli: Number(purQty), unit_cost_paise: Math.round(Number(purCostRs) * 100) }]
                 },
                 generateIdempotencyKey("pur")
               );
-              setMsg(`Recorded Purchase ${bill.purchase_number}`);
+              setMsg(`Recorded Purchase ${bill.doc_number}`);
               void load();
             } catch (err) {
               setMsg(err instanceof Error ? err.message : "Purchase failed");

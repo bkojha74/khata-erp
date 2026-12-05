@@ -25,7 +25,7 @@ export function PosScreen({ branding, items, onCheckoutSale }: PosScreenProps) {
     return !q || it.name.toLowerCase().includes(q) || it.sku.toLowerCase().includes(q) || (it.barcode || "").includes(q);
   });
 
-  const totalPaise = cart.reduce((acc, row) => acc + Math.round((row.item.sale_price_paise * row.qtyMilli) / 1000), 0);
+  const totalPaise = cart.reduce((acc, row) => acc + Math.round((row.item.selling_price_paise * row.qtyMilli) / 1000), 0);
 
   async function submitSale() {
     if (cart.length === 0) return;
@@ -35,12 +35,17 @@ export function PosScreen({ branding, items, onCheckoutSale }: PosScreenProps) {
       {
         txn_id: idem,
         offline_receipt_ref: offlineRef,
+        seller_state_code: "27",
         enforce_credit_limit: true,
         lines: cart.map((c) => ({
           item_id: c.item.item_id,
+          sku: c.item.sku,
+          name: c.item.name,
+          hsn_code: c.item.hsn_code || "1006",
           qty_milli: c.qtyMilli,
-          unit_price_paise: c.item.sale_price_paise,
-          gst_rate_bps: c.item.gst_rate_bps
+          unit_price_paise: c.item.selling_price_paise,
+          gst_rate_bps: c.item.gst_rate_bps,
+          tax_inclusive: c.item.tax_inclusive
         })),
         payments: { cash_paise: totalPaise }
       },
@@ -78,7 +83,7 @@ export function PosScreen({ branding, items, onCheckoutSale }: PosScreenProps) {
           <View>
             <Text style={{ fontWeight: "600", color: theme.textPrimary }}>{it.name}</Text>
             <Text style={{ fontSize: 12, color: "#64748B" }}>
-              {it.sku} • {formatPaiseINR(it.sale_price_paise)}
+              {it.sku} • {formatPaiseINR(it.selling_price_paise)}
             </Text>
           </View>
           <TouchableOpacity
