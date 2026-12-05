@@ -46,6 +46,17 @@ type KhatabookClient interface {
 	PostReturnCredit(ctx context.Context, customerID, txnID, invoiceID string, amountPaise int64, reason string) error
 }
 
+type TenantConfig struct {
+	GSTRegime           string
+	StateCode           string
+	NegativeStockPolicy string
+	EnableRoundOff      bool
+}
+
+type TenantConfigClient interface {
+	GetTenantConfig(ctx context.Context) (TenantConfig, error)
+}
+
 type ReserveLineReq struct {
 	ItemID   string `json:"item_id"`
 	QtyMilli int64  `json:"qty_milli"`
@@ -121,20 +132,42 @@ type ReturnSaleInput struct {
 	ReasonCode        string            `json:"reason_code"`
 	RefundMode        string            `json:"refund_mode"` // CASH | DIGITAL | STORE_CREDIT
 	SplitPrecedence   string            `json:"split_precedence,omitempty"`
+	ApprovedBy        string            `json:"approved_by,omitempty"`
 	Lines             []ReturnLineInput `json:"lines,omitempty"`
 }
 
 type Service struct {
-	repo   Repository
-	inv    InventoryClient
-	kha    KhatabookClient
-	seq    db.SequenceGenerator
-	audit  audit.Publisher
-	outbox outbox.Store
+	repo      Repository
+	inv       InventoryClient
+	kha       KhatabookClient
+	seq       db.SequenceGenerator
+	audit     audit.Publisher
+	outbox    outbox.Store
+	tx        db.TxRunner
+	tenantCfg TenantConfigClient
 }
 
 func NewService(repo Repository, inv InventoryClient, kha KhatabookClient, seq db.SequenceGenerator, aud audit.Publisher, ob outbox.Store) *Service {
-	return &Service{repo: repo, inv: inv, kha: kha, seq: seq, audit: aud, outbox: ob}
+	return &Service{repo: repo, inv: inv, kha: kha, seq: seq, audit: aud, outbox: ob, tx: db.NoopTxRunner{}}
+}
+
+func (s *Service) WithTxRunner(tx db.TxRunner) *Service {
+	if tx != nil {
+		s.tx = tx
+	}
+	return s
+}
+
+func (s *Service) WithTenantConfigClient(tc TenantConfigClient) *Service {
+	s.tenantCfg = tc
+	return s
+}
+
+func (s *Service) txRunner() db.TxRunner {
+	if s.tx == nil {
+		return db.NoopTxRunner{}
+	}
+	return s.tx
 }
 
 // CreateSale orchestrates the durable cross-service Sale Saga (INV reserve -> KHA debit -> Invoice + Outbox commit).
@@ -155,6 +188,22 @@ func (s *Service) CreateSale(ctx context.Context, in CreateSaleInput) (domain.In
 	branchID := sc.BranchID
 	if branchID == "" {
 		branchID = "default"
+	}
+	if s.tenantCfg != nil {
+		if cfg, cErr := s.tenantCfg.GetTenantConfig(ctx); cErr == nil {
+			if in.GSTRegime == "" && cfg.GSTRegime != "" {
+				in.GSTRegime = gst.Regime(cfg.GSTRegime)
+			}
+			if in.SellerStateCode == "" && cfg.StateCode != "" {
+				in.SellerStateCode = cfg.StateCode
+			}
+			if in.NegativeStockPolicy == "" && cfg.NegativeStockPolicy != "" {
+				in.NegativeStockPolicy = cfg.NegativeStockPolicy
+			}
+			if !in.EnableRoundOff {
+				in.EnableRoundOff = cfg.EnableRoundOff
+			}
+		}
 	}
 
 	now := time.Now().UTC()
@@ -275,45 +324,52 @@ func (s *Service) CreateSale(ctx context.Context, in CreateSaleInput) (domain.In
 		inv.Status = domain.InvoiceNeedsReconciliation
 	}
 
-	if err := s.repo.SaveInvoice(ctx, inv); err != nil {
+	if err := s.txRunner().WithTransaction(ctx, func(txCtx context.Context) error {
+		if err := s.repo.SaveInvoice(txCtx, inv); err != nil {
+			return err
+		}
+		if conflictReason != "" {
+			if err := s.repo.SaveConflict(txCtx, domain.OfflineConflict{
+				ConflictID:     ulid.New(),
+				TenantID:       sc.TenantID,
+				BranchID:       branchID,
+				TxnID:          in.TxnID,
+				IdempotencyKey: in.IdempotencyKey,
+				DeviceID:       in.DeviceID,
+				ConflictReason: conflictReason,
+				InvoiceID:      inv.InvoiceID,
+				Status:         "OPEN",
+				CreatedAt:      time.Now().UTC(),
+			}); err != nil {
+				return err
+			}
+		}
+		if activeShiftID != "" && in.Payments.CashPaise > 0 {
+			if sh, err := s.repo.GetShift(txCtx, sc.TenantID, activeShiftID); err == nil {
+				sh.CashSalesPaise += in.Payments.CashPaise
+				sh.ExpectedCashPaise = sh.OpeningFloatPaise + sh.CashSalesPaise + sh.CashKhataCollectedPaise - sh.CashRefundsPaise - sh.CashDrawerExpensesPaise
+				_ = s.repo.SaveShift(txCtx, sh)
+			}
+		}
+		saga.State = domain.SagaCommitted
+		saga.UpdatedAt = time.Now().UTC()
+		_ = s.repo.SaveSaga(txCtx, saga)
+		if s.outbox != nil {
+			if obEvt, err := outbox.NewEvent(txCtx, "sales.invoice.finalized", "SaleCompleted", inv.InvoiceID, inv.TxnID, inv); err == nil {
+				if err := s.outbox.Append(txCtx, obEvt); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}); err != nil {
 		return domain.Invoice{}, err
 	}
-	if conflictReason != "" {
-		_ = s.repo.SaveConflict(ctx, domain.OfflineConflict{
-			ConflictID:     ulid.New(),
-			TenantID:       sc.TenantID,
-			BranchID:       branchID,
-			TxnID:          in.TxnID,
-			IdempotencyKey: in.IdempotencyKey,
-			DeviceID:       in.DeviceID,
-			ConflictReason: conflictReason,
-			InvoiceID:      inv.InvoiceID,
-			Status:         "OPEN",
-			CreatedAt:      time.Now().UTC(),
-		})
-	}
-
-	if activeShiftID != "" && in.Payments.CashPaise > 0 {
-		if sh, err := s.repo.GetShift(ctx, sc.TenantID, activeShiftID); err == nil {
-			sh.CashSalesPaise += in.Payments.CashPaise
-			sh.ExpectedCashPaise = sh.OpeningFloatPaise + sh.CashSalesPaise + sh.CashKhataCollectedPaise - sh.CashRefundsPaise - sh.CashDrawerExpensesPaise
-			_ = s.repo.SaveShift(ctx, sh)
-		}
-	}
-
-	saga.State = domain.SagaCommitted
-	saga.UpdatedAt = time.Now().UTC()
-	_ = s.repo.SaveSaga(ctx, saga)
 	_ = s.inv.ConfirmReservation(ctx, in.TxnID)
 
 	if s.audit != nil {
 		if evt, err := audit.BuildEvent(ctx, "SALE_FINALIZED", "sales_invoice", inv.InvoiceID, inv.TxnID, nil, inv); err == nil {
 			_ = s.audit.Publish(ctx, evt)
-		}
-	}
-	if s.outbox != nil {
-		if obEvt, err := outbox.NewEvent(ctx, "sales.invoice.finalized", "SaleCompleted", inv.InvoiceID, inv.TxnID, inv); err == nil {
-			_ = s.outbox.Append(ctx, obEvt)
 		}
 	}
 	return inv, nil
@@ -427,6 +483,15 @@ func (s *Service) ReturnOrVoidSale(ctx context.Context, in ReturnSaleInput) (dom
 		cnNo, _ = s.seq.NextDocNumber(ctx, sc.TenantID, "CN", db.FiscalYearIndia(time.Now().UTC()))
 	}
 
+	if in.ReturnType == "VOID" {
+		if sc.RoleName == "CASHIER" && in.ApprovedBy == "" {
+			return domain.SalesReturn{}, errors.New("supervisor approval required for void")
+		}
+		if in.ApprovedBy == "" {
+			in.ApprovedBy = sc.ActorID
+		}
+	}
+
 	ret := domain.SalesReturn{
 		ReturnID:          ulid.New(),
 		TenantID:          sc.TenantID,
@@ -441,13 +506,10 @@ func (s *Service) ReturnOrVoidSale(ctx context.Context, in ReturnSaleInput) (dom
 		TotalRefundPaise:  totalRefund,
 		RefundBreakdown:   refund,
 		ReasonCode:        in.ReasonCode,
+		ApprovedBy:        in.ApprovedBy,
 		ActorID:           sc.ActorID,
 		CreatedAt:         time.Now().UTC(),
 	}
-	if err := s.repo.SaveReturn(ctx, ret); err != nil {
-		return domain.SalesReturn{}, err
-	}
-
 	if in.ReturnType == "VOID" {
 		inv.Status = domain.InvoiceVoided
 	} else if totalRefund >= inv.GrandTotalPaise {
@@ -455,20 +517,28 @@ func (s *Service) ReturnOrVoidSale(ctx context.Context, in ReturnSaleInput) (dom
 	} else {
 		inv.Status = domain.InvoicePartialReturn
 	}
-	_ = s.repo.SaveInvoice(ctx, inv)
-
-	if inv.ShiftID != "" && refund.CashRefundPaise > 0 {
-		if sh, err := s.repo.GetShift(ctx, sc.TenantID, inv.ShiftID); err == nil {
-			sh.CashRefundsPaise += refund.CashRefundPaise
-			sh.ExpectedCashPaise = sh.OpeningFloatPaise + sh.CashSalesPaise + sh.CashKhataCollectedPaise - sh.CashRefundsPaise - sh.CashDrawerExpensesPaise
-			_ = s.repo.SaveShift(ctx, sh)
+	if err := s.txRunner().WithTransaction(ctx, func(txCtx context.Context) error {
+		if err := s.repo.SaveReturn(txCtx, ret); err != nil {
+			return err
 		}
-	}
-
-	if s.outbox != nil {
-		if obEvt, err := outbox.NewEvent(ctx, "sales.invoice.finalized", "SaleReturned", ret.ReturnID, ret.TxnID, ret); err == nil {
-			_ = s.outbox.Append(ctx, obEvt)
+		if err := s.repo.SaveInvoice(txCtx, inv); err != nil {
+			return err
 		}
+		if inv.ShiftID != "" && refund.CashRefundPaise > 0 {
+			if sh, err := s.repo.GetShift(txCtx, sc.TenantID, inv.ShiftID); err == nil {
+				sh.CashRefundsPaise += refund.CashRefundPaise
+				sh.ExpectedCashPaise = sh.OpeningFloatPaise + sh.CashSalesPaise + sh.CashKhataCollectedPaise - sh.CashRefundsPaise - sh.CashDrawerExpensesPaise
+				_ = s.repo.SaveShift(txCtx, sh)
+			}
+		}
+		if s.outbox != nil {
+			if obEvt, err := outbox.NewEvent(txCtx, "sales.invoice.finalized", "SaleReturned", ret.ReturnID, ret.TxnID, ret); err == nil {
+				return s.outbox.Append(txCtx, obEvt)
+			}
+		}
+		return nil
+	}); err != nil {
+		return domain.SalesReturn{}, err
 	}
 	return ret, nil
 }
@@ -521,6 +591,14 @@ func (s *Service) ListInvoices(ctx context.Context, businessDate string) ([]doma
 		return nil, err
 	}
 	return s.repo.ListInvoices(ctx, tid, businessDate)
+}
+
+func (s *Service) GetInvoice(ctx context.Context, invoiceID string) (domain.Invoice, error) {
+	tid, err := tenant.MustTenantID(ctx)
+	if err != nil {
+		return domain.Invoice{}, err
+	}
+	return s.repo.GetInvoice(ctx, tid, invoiceID)
 }
 
 func (s *Service) ListOfflineConflicts(ctx context.Context) ([]domain.OfflineConflict, error) {

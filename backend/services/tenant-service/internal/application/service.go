@@ -30,6 +30,8 @@ type Repository interface {
 	GetByCodeOrDomain(ctx context.Context, code, domainHost string) (domain.Tenant, error)
 	ListAll(ctx context.Context) ([]domain.Tenant, error)
 	Update(ctx context.Context, t domain.Tenant) error
+	CreateBranch(ctx context.Context, b domain.Branch) error
+	ListBranches(ctx context.Context, tenantID string) ([]domain.Branch, error)
 }
 
 type MemoryRepo struct {
@@ -37,6 +39,7 @@ type MemoryRepo struct {
 	byID     map[string]domain.Tenant
 	byCode   map[string]string
 	byDomain map[string]string
+	branches map[string][]domain.Branch
 }
 
 func NewMemoryRepo() *MemoryRepo {
@@ -44,6 +47,7 @@ func NewMemoryRepo() *MemoryRepo {
 		byID:     make(map[string]domain.Tenant),
 		byCode:   make(map[string]string),
 		byDomain: make(map[string]string),
+		branches: make(map[string][]domain.Branch),
 	}
 }
 
@@ -111,6 +115,22 @@ func (r *MemoryRepo) Update(_ context.Context, t domain.Tenant) error {
 		r.byDomain[strings.ToLower(t.CustomDomain)] = t.TenantID
 	}
 	return nil
+}
+
+func (r *MemoryRepo) CreateBranch(_ context.Context, b domain.Branch) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.branches[b.TenantID] = append(r.branches[b.TenantID], b)
+	return nil
+}
+
+func (r *MemoryRepo) ListBranches(_ context.Context, tenantID string) ([]domain.Branch, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	src := r.branches[tenantID]
+	out := make([]domain.Branch, len(src))
+	copy(out, src)
+	return out, nil
 }
 
 type OnboardInput struct {
@@ -218,6 +238,15 @@ func (s *Service) OnboardClient(ctx context.Context, in OnboardInput) (domain.Te
 	if err := s.repo.Create(ctx, t); err != nil {
 		return domain.Tenant{}, err
 	}
+	_ = s.repo.CreateBranch(ctx, domain.Branch{
+		BranchID:  branchID,
+		TenantID:  t.TenantID,
+		Name:      "Main Branch",
+		Code:      "MAIN",
+		StateCode: in.StateCode,
+		IsDefault: true,
+		CreatedAt: now,
+	})
 	s.emitAuditAndOutbox(ctx, t.TenantID, "TENANT_ONBOARDED", t.TenantID, nil, t)
 	return t, nil
 }
@@ -311,6 +340,42 @@ func (s *Service) CheckQuota(ctx context.Context, tenantID, resource string, cur
 		}
 	}
 	return nil
+}
+
+type CreateBranchInput struct {
+	Name      string `json:"name"`
+	Code      string `json:"code"`
+	StateCode string `json:"state_code"`
+	Address   string `json:"address,omitempty"`
+}
+
+func (s *Service) CreateBranch(ctx context.Context, tenantID string, in CreateBranchInput) (domain.Branch, error) {
+	existing, err := s.repo.ListBranches(ctx, tenantID)
+	if err != nil {
+		return domain.Branch{}, err
+	}
+	if err := s.CheckQuota(ctx, tenantID, "branches", len(existing)); err != nil {
+		return domain.Branch{}, err
+	}
+	b := domain.Branch{
+		BranchID:  ulid.New(),
+		TenantID:  tenantID,
+		Name:      in.Name,
+		Code:      strings.ToUpper(strings.TrimSpace(in.Code)),
+		StateCode: in.StateCode,
+		IsDefault: len(existing) == 0,
+		Address:   in.Address,
+		CreatedAt: time.Now().UTC(),
+	}
+	if err := s.repo.CreateBranch(ctx, b); err != nil {
+		return domain.Branch{}, err
+	}
+	s.emitAuditAndOutbox(ctx, tenantID, "BRANCH_CREATED", b.BranchID, nil, b)
+	return b, nil
+}
+
+func (s *Service) ListBranches(ctx context.Context, tenantID string) ([]domain.Branch, error) {
+	return s.repo.ListBranches(ctx, tenantID)
 }
 
 func (s *Service) emitAuditAndOutbox(ctx context.Context, tenantID, action, entityID string, before, after any) {

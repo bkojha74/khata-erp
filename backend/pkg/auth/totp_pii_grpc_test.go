@@ -40,6 +40,20 @@ func TestTOTP_AndBlindIndexPII(t *testing.T) {
 	if len(toks) != 4 {
 		t.Fatalf("expected 4 suffix/full tokens, got %d", len(toks))
 	}
+
+	enc, err := auth.EncryptSecret(key, sec)
+	if err != nil || enc == sec || enc == "" {
+		t.Fatalf("expected encrypted secret, got %q err=%v", enc, err)
+	}
+	dec, err := auth.DecryptSecret(key, enc)
+	if err != nil || dec != sec {
+		t.Fatalf("expected decrypted secret %q, got %q err=%v", sec, dec, err)
+	}
+	// Backwards compatible with legacy plaintext
+	legacy, err := auth.DecryptSecret(key, sec)
+	if err != nil || legacy != sec {
+		t.Fatalf("expected legacy secret passthrough %q, got %q err=%v", sec, legacy, err)
+	}
 }
 
 func TestGRPCInterceptor_VerifiesSignedMetadata(t *testing.T) {

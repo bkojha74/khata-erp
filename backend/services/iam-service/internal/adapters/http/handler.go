@@ -200,4 +200,48 @@ func RegisterRoutesWithSecret(mux *http.ServeMux, svc *application.Service, tm *
 		w.WriteHeader(http.StatusCreated)
 		_ = json.NewEncoder(w).Encode(c)
 	}))))
+
+	mux.Handle("GET /api/v1/iam/members", withCtx(auth.RequirePermission("tenant:admin:manage", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		list, err := svc.ListMembers(r.Context())
+		if err != nil {
+			http.Error(w, `{"code":"INTERNAL_ERROR"}`, http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"members": list})
+	}))))
+
+	mux.Handle("PATCH /api/v1/iam/members/{userID}/status", withCtx(auth.RequirePermission("tenant:admin:manage", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Status string `json:"status"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			http.Error(w, `{"code":"BAD_REQUEST"}`, http.StatusBadRequest)
+			return
+		}
+		m, err := svc.SetMemberStatus(r.Context(), r.PathValue("userID"), body.Status)
+		if err != nil {
+			http.Error(w, `{"code":"BAD_REQUEST","message":"`+err.Error()+`"}`, http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(m)
+	}))))
+
+	mux.Handle("POST /api/v1/iam/support-sessions", withCtx(auth.RequirePlatformRole("SOFTWARE_MANAGER", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			ConsentID string `json:"consent_id"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.ConsentID == "" {
+			http.Error(w, `{"code":"BAD_REQUEST"}`, http.StatusBadRequest)
+			return
+		}
+		tok, err := svc.AssumeSupportSession(r.Context(), body.ConsentID)
+		if err != nil {
+			http.Error(w, `{"code":"FORBIDDEN","message":"`+err.Error()+`"}`, http.StatusForbidden)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]string{"support_access_token": tok})
+	}))))
 }

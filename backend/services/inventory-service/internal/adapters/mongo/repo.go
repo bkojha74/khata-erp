@@ -3,6 +3,7 @@ package mongoadapter
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/khata-erp/backend/services/inventory-service/internal/application"
 	"github.com/khata-erp/backend/services/inventory-service/internal/domain"
@@ -117,4 +118,31 @@ func (r *Repo) ListSuppliers(ctx context.Context, tenantID string) ([]domain.Sup
 func (r *Repo) SavePurchaseBill(ctx context.Context, bill domain.PurchaseBill) error {
 	_, err := r.bills.InsertOne(ctx, bill)
 	return err
+}
+
+func (r *Repo) ListPurchaseBills(ctx context.Context, tenantID, businessDate string) ([]domain.PurchaseBill, error) {
+	q := bson.M{"tenant_id": tenantID}
+	if businessDate != "" {
+		q["business_date"] = businessDate
+	}
+	cur, err := r.bills.Find(ctx, q, options.Find().SetSort(bson.D{{Key: "created_at", Value: -1}}))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = cur.Close(ctx) }()
+	var out []domain.PurchaseBill
+	return out, cur.All(ctx, &out)
+}
+
+func (r *Repo) ListExpiredReservations(ctx context.Context, before time.Time) ([]domain.StockReservation, error) {
+	cur, err := r.reservations.Find(ctx, bson.M{
+		"status":     domain.ResReserved,
+		"expires_at": bson.M{"$lt": before},
+	})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = cur.Close(ctx) }()
+	var out []domain.StockReservation
+	return out, cur.All(ctx, &out)
 }

@@ -12,11 +12,15 @@ import (
 )
 
 type Repo struct {
-	col *mongo.Collection
+	col      *mongo.Collection
+	branches *mongo.Collection
 }
 
 func NewRepo(database *mongo.Database) *Repo {
-	return &Repo{col: database.Collection("tenants")}
+	return &Repo{
+		col:      database.Collection("tenants"),
+		branches: database.Collection("branches"),
+	}
 }
 
 func (r *Repo) Create(ctx context.Context, t domain.Tenant) error {
@@ -74,4 +78,19 @@ func (r *Repo) Update(ctx context.Context, t domain.Tenant) error {
 		return application.ErrTenantNotFound
 	}
 	return nil
+}
+
+func (r *Repo) CreateBranch(ctx context.Context, b domain.Branch) error {
+	_, err := r.branches.InsertOne(ctx, b)
+	return err
+}
+
+func (r *Repo) ListBranches(ctx context.Context, tenantID string) ([]domain.Branch, error) {
+	cur, err := r.branches.Find(ctx, bson.M{"tenant_id": tenantID})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = cur.Close(ctx) }()
+	var out []domain.Branch
+	return out, cur.All(ctx, &out)
 }

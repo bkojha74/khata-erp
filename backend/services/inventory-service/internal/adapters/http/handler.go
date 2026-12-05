@@ -5,7 +5,10 @@ import (
 	"net/http"
 
 	"github.com/khata-erp/backend/pkg/auth"
+	"github.com/khata-erp/backend/pkg/db"
+	"github.com/khata-erp/backend/pkg/idempotency"
 	"github.com/khata-erp/backend/services/inventory-service/internal/application"
+	"github.com/khata-erp/backend/services/inventory-service/internal/domain"
 )
 
 func RegisterRoutes(mux *http.ServeMux, svc *application.Service, tm *auth.TokenManager) {
@@ -13,8 +16,18 @@ func RegisterRoutes(mux *http.ServeMux, svc *application.Service, tm *auth.Token
 }
 
 func RegisterRoutesWithSecret(mux *http.ServeMux, svc *application.Service, tm *auth.TokenManager, internalSecret []byte) {
+	RegisterRoutesWithIdempotency(mux, svc, tm, nil, internalSecret)
+}
+
+func RegisterRoutesWithIdempotency(mux *http.ServeMux, svc *application.Service, tm *auth.TokenManager, idemStore idempotency.Store, internalSecret []byte) {
 	withCtx := func(next http.Handler) http.Handler {
 		return auth.InternalContextMiddlewareWithSigning(tm, internalSecret, next)
+	}
+	withIdem := func(next http.Handler) http.Handler {
+		if idemStore == nil {
+			return withCtx(next)
+		}
+		return withCtx(idempotency.Middleware(idemStore, next))
 	}
 
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
@@ -23,13 +36,36 @@ func RegisterRoutesWithSecret(mux *http.ServeMux, svc *application.Service, tm *
 	})
 
 	mux.Handle("GET /api/v1/inventory/items", withCtx(auth.RequirePermission("inventory:item:read", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		items, err := svc.ListItems(r.Context())
+		q := r.URL.Query()
+		items, err := svc.SearchItems(r.Context(), q.Get("q"), q.Get("barcode"))
 		if err != nil {
 			http.Error(w, `{"code":"INTERNAL_ERROR"}`, http.StatusInternalServerError)
 			return
 		}
+		page, nextCursor := db.SlicePage(items, db.ParsePageParams(q.Get("limit"), q.Get("cursor")), func(it domain.Item) string {
+			return it.ItemID
+		})
+		resp := map[string]any{"items": page}
+		if nextCursor != "" {
+			resp["next_cursor"] = nextCursor
+		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{"items": items})
+		_ = json.NewEncoder(w).Encode(resp)
+	}))))
+
+	mux.Handle("PATCH /api/v1/inventory/items/{itemID}", withCtx(auth.RequirePermission("inventory:item:update", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var in application.UpdateItemInput
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			http.Error(w, `{"code":"BAD_REQUEST"}`, http.StatusBadRequest)
+			return
+		}
+		it, err := svc.UpdateItem(r.Context(), r.PathValue("itemID"), in)
+		if err != nil {
+			http.Error(w, `{"code":"NOT_FOUND","message":"`+err.Error()+`"}`, http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(it)
 	}))))
 
 	mux.Handle("POST /api/v1/inventory/items", withCtx(auth.RequirePermission("inventory:item:create", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -58,7 +94,7 @@ func RegisterRoutesWithSecret(mux *http.ServeMux, svc *application.Service, tm *
 		_ = json.NewEncoder(w).Encode(map[string]any{"items": items})
 	}))))
 
-	mux.Handle("POST /api/v1/inventory/adjustments", withCtx(auth.RequirePermission("inventory:stock:adjust", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	mux.Handle("POST /api/v1/inventory/adjustments", withIdem(auth.RequirePermission("inventory:stock:adjust", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var in application.AdjustStockInput
 		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 			http.Error(w, `{"code":"BAD_REQUEST"}`, http.StatusBadRequest)
@@ -75,13 +111,21 @@ func RegisterRoutesWithSecret(mux *http.ServeMux, svc *application.Service, tm *
 	}))))
 
 	mux.Handle("GET /api/v1/inventory/movements", withCtx(auth.RequirePermission("inventory:item:read", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		movs, err := svc.ListMovements(r.Context(), r.URL.Query().Get("item_id"))
+		q := r.URL.Query()
+		movs, err := svc.ListMovements(r.Context(), q.Get("item_id"))
 		if err != nil {
 			http.Error(w, `{"code":"INTERNAL_ERROR"}`, http.StatusInternalServerError)
 			return
 		}
+		page, nextCursor := db.SlicePage(movs, db.ParsePageParams(q.Get("limit"), q.Get("cursor")), func(m domain.StockMovement) string {
+			return m.MovementID
+		})
+		resp := map[string]any{"movements": page}
+		if nextCursor != "" {
+			resp["next_cursor"] = nextCursor
+		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{"movements": movs})
+		_ = json.NewEncoder(w).Encode(resp)
 	}))))
 
 	mux.Handle("POST /api/v1/suppliers", withCtx(auth.RequirePermission("inventory:supplier:manage", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -110,7 +154,25 @@ func RegisterRoutesWithSecret(mux *http.ServeMux, svc *application.Service, tm *
 		_ = json.NewEncoder(w).Encode(map[string]any{"suppliers": sups})
 	}))))
 
-	mux.Handle("POST /api/v1/purchases", withCtx(auth.RequirePermission("inventory:purchase:create", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	mux.Handle("GET /api/v1/purchases", withCtx(auth.RequirePermission("inventory:item:read", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		bills, err := svc.ListPurchaseBills(r.Context(), q.Get("business_date"))
+		if err != nil {
+			http.Error(w, `{"code":"INTERNAL_ERROR"}`, http.StatusInternalServerError)
+			return
+		}
+		page, nextCursor := db.SlicePage(bills, db.ParsePageParams(q.Get("limit"), q.Get("cursor")), func(b domain.PurchaseBill) string {
+			return b.PurchaseID
+		})
+		resp := map[string]any{"purchases": page}
+		if nextCursor != "" {
+			resp["next_cursor"] = nextCursor
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(resp)
+	}))))
+
+	mux.Handle("POST /api/v1/purchases", withIdem(auth.RequirePermission("inventory:purchase:create", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var in application.RecordPurchaseInput
 		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 			http.Error(w, `{"code":"BAD_REQUEST"}`, http.StatusBadRequest)

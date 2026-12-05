@@ -8,6 +8,7 @@ import (
 
 	"github.com/khata-erp/backend/pkg/audit"
 	"github.com/khata-erp/backend/pkg/auth"
+	"github.com/khata-erp/backend/pkg/outbox"
 	"github.com/khata-erp/backend/pkg/tenant"
 	"github.com/khata-erp/backend/pkg/ulid"
 	"github.com/khata-erp/backend/services/iam-service/internal/domain"
@@ -85,16 +86,38 @@ type SessionRevoker interface {
 	RevokeUserTokens(userID string, minVersion int64)
 }
 
+type QuotaChecker interface {
+	CheckQuota(ctx context.Context, tenantID, resource string, currentCount int) error
+}
+
 type Service struct {
-	repo    Repository
-	hasher  auth.PasswordHasher
-	tokens  *auth.TokenManager
-	revoker SessionRevoker
-	audit   audit.Publisher
+	repo     Repository
+	hasher   auth.PasswordHasher
+	tokens   *auth.TokenManager
+	revoker  SessionRevoker
+	audit    audit.Publisher
+	outbox   outbox.Store
+	quota    QuotaChecker
+	blindKey []byte
 }
 
 func NewService(repo Repository, hasher auth.PasswordHasher, tokens *auth.TokenManager, revoker SessionRevoker, aud audit.Publisher) *Service {
 	return &Service{repo: repo, hasher: hasher, tokens: tokens, revoker: revoker, audit: aud}
+}
+
+func (s *Service) WithBlindIndexKey(key []byte) *Service {
+	s.blindKey = key
+	return s
+}
+
+func (s *Service) WithQuotaChecker(q QuotaChecker) *Service {
+	s.quota = q
+	return s
+}
+
+func (s *Service) WithOutbox(ob outbox.Store) *Service {
+	s.outbox = ob
+	return s
 }
 
 func (s *Service) RegisterUser(ctx context.Context, in RegisterUserInput) (domain.User, error) {
@@ -106,15 +129,22 @@ func (s *Service) RegisterUser(ctx context.Context, in RegisterUserInput) (domai
 	if prole == "" {
 		prole = "NONE"
 	}
+	email := strings.ToLower(strings.TrimSpace(in.Email))
+	phone := strings.TrimSpace(in.Phone)
 	u := domain.User{
 		UserID:       ulid.New(),
-		Email:        strings.ToLower(strings.TrimSpace(in.Email)),
-		Phone:        strings.TrimSpace(in.Phone),
+		Email:        email,
+		Phone:        phone,
 		PasswordHash: hash,
 		PlatformRole: prole,
 		TokenVersion: 1,
 		Active:       true,
 		CreatedAt:    time.Now().UTC(),
+	}
+	if len(s.blindKey) > 0 {
+		u.EmailHash = auth.BlindIndexHMAC(s.blindKey, email)
+		u.PhoneHash = auth.BlindIndexHMAC(s.blindKey, phone)
+		u.PhoneSearchTokens = auth.PhoneSearchTokens(s.blindKey, phone)
 	}
 	if err := s.repo.CreateUser(ctx, u); err != nil {
 		return domain.User{}, err
@@ -166,6 +196,21 @@ func (s *Service) AddMembership(ctx context.Context, in AddMemberInput) (domain.
 	if matchedRole == nil {
 		return domain.TenantMembership{}, ErrRoleNotFound
 	}
+	if s.quota != nil {
+		existing, _ := s.repo.ListMembershipsByTenant(ctx, in.TenantID)
+		isExisting := false
+		for _, em := range existing {
+			if em.UserID == in.UserID {
+				isExisting = true
+				break
+			}
+		}
+		if !isExisting {
+			if err := s.quota.CheckQuota(ctx, in.TenantID, "users", len(existing)); err != nil {
+				return domain.TenantMembership{}, err
+			}
+		}
+	}
 	if len(in.BranchIDs) == 0 {
 		in.BranchIDs = []string{"*"}
 	}
@@ -186,6 +231,41 @@ func (s *Service) AddMembership(ctx context.Context, in AddMemberInput) (domain.
 	return m, nil
 }
 
+func (s *Service) ListMembers(ctx context.Context) ([]domain.TenantMembership, error) {
+	tid, err := tenant.MustTenantID(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return s.repo.ListMembershipsByTenant(ctx, tid)
+}
+
+func (s *Service) SetMemberStatus(ctx context.Context, userID, status string) (domain.TenantMembership, error) {
+	tid, err := tenant.MustTenantID(ctx)
+	if err != nil {
+		return domain.TenantMembership{}, err
+	}
+	if status != "ACTIVE" && status != "SUSPENDED" {
+		return domain.TenantMembership{}, errors.New("status must be ACTIVE or SUSPENDED")
+	}
+	list, err := s.repo.ListMembershipsByTenant(ctx, tid)
+	if err != nil {
+		return domain.TenantMembership{}, err
+	}
+	for _, m := range list {
+		if m.UserID == userID {
+			m.Status = status
+			if err := s.repo.UpsertMembership(ctx, m); err != nil {
+				return domain.TenantMembership{}, err
+			}
+			if status == "SUSPENDED" {
+				_ = s.RevokeUserSessions(ctx, userID)
+			}
+			return m, nil
+		}
+	}
+	return domain.TenantMembership{}, ErrMembershipNotFound
+}
+
 func (s *Service) Login(ctx context.Context, in LoginInput) (LoginResult, error) {
 	u, err := s.repo.GetUserByIdentifier(ctx, strings.TrimSpace(in.Identifier))
 	if err != nil || !u.Active {
@@ -196,7 +276,8 @@ func (s *Service) Login(ctx context.Context, in LoginInput) (LoginResult, error)
 		return LoginResult{}, ErrInvalidCredentials
 	}
 	if u.MFAEnabled {
-		if !auth.VerifyTOTP(u.MFASecretEnc, in.MFACode, time.Now().UTC()) {
+		rawSecret, decErr := auth.DecryptSecret(s.blindKey, u.MFASecretEnc)
+		if decErr != nil || !auth.VerifyTOTP(rawSecret, in.MFACode, time.Now().UTC()) {
 			return LoginResult{}, ErrMFARequired
 		}
 	}
@@ -310,7 +391,11 @@ func (s *Service) EnrollMFA(ctx context.Context, userID string) (secret string, 
 	if err != nil {
 		return "", "", err
 	}
-	u.MFASecretEnc = sec
+	encSec, err := auth.EncryptSecret(s.blindKey, sec)
+	if err != nil {
+		return "", "", err
+	}
+	u.MFASecretEnc = encSec
 	if err := s.repo.UpdateUser(ctx, u); err != nil {
 		return "", "", err
 	}
@@ -326,7 +411,11 @@ func (s *Service) VerifyAndEnableMFA(ctx context.Context, userID, code string) e
 	if err != nil {
 		return err
 	}
-	if !auth.VerifyTOTP(u.MFASecretEnc, code, time.Now().UTC()) {
+	rawSecret, err := auth.DecryptSecret(s.blindKey, u.MFASecretEnc)
+	if err != nil {
+		return ErrMFARequired
+	}
+	if !auth.VerifyTOTP(rawSecret, code, time.Now().UTC()) {
 		return ErrMFARequired
 	}
 	u.MFAEnabled = true
@@ -344,6 +433,18 @@ func (s *Service) RevokeUserSessions(ctx context.Context, userID string) error {
 	}
 	if s.revoker != nil {
 		s.revoker.RevokeUserTokens(userID, u.TokenVersion)
+	}
+	if s.outbox != nil {
+		evtCtx := ctx
+		if _, err := tenant.FromContext(evtCtx); err != nil {
+			evtCtx = tenant.WithContext(ctx, tenant.SecurityContext{TenantID: "platform", ActorID: userID})
+		}
+		if evt, err := outbox.NewEvent(evtCtx, "iam.session.revoked", "UserSessionsRevoked", userID, ulid.New(), map[string]any{
+			"user_id":       userID,
+			"token_version": u.TokenVersion,
+		}); err == nil {
+			_ = s.outbox.Append(evtCtx, evt)
+		}
 	}
 	return nil
 }

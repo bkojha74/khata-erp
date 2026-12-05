@@ -5,8 +5,10 @@ import (
 	"net/http"
 
 	"github.com/khata-erp/backend/pkg/auth"
+	"github.com/khata-erp/backend/pkg/db"
 	"github.com/khata-erp/backend/pkg/idempotency"
 	"github.com/khata-erp/backend/services/sales-service/internal/application"
+	"github.com/khata-erp/backend/services/sales-service/internal/domain"
 )
 
 func RegisterRoutes(mux *http.ServeMux, svc *application.Service, tm *auth.TokenManager, idemStore idempotency.Store) {
@@ -47,16 +49,34 @@ func RegisterRoutesWithSecret(mux *http.ServeMux, svc *application.Service, tm *
 	mux.Handle("POST /api/v1/sales", createSale)
 
 	mux.Handle("GET /api/v1/sales", withCtx(auth.RequirePermission("sales:invoice:read", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		invs, err := svc.ListInvoices(r.Context(), r.URL.Query().Get("business_date"))
+		q := r.URL.Query()
+		invs, err := svc.ListInvoices(r.Context(), q.Get("business_date"))
 		if err != nil {
 			http.Error(w, `{"code":"INTERNAL_ERROR"}`, http.StatusInternalServerError)
 			return
 		}
+		page, nextCursor := db.SlicePage(invs, db.ParsePageParams(q.Get("limit"), q.Get("cursor")), func(inv domain.Invoice) string {
+			return inv.InvoiceID
+		})
+		resp := map[string]any{"invoices": page}
+		if nextCursor != "" {
+			resp["next_cursor"] = nextCursor
+		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{"invoices": invs})
+		_ = json.NewEncoder(w).Encode(resp)
 	}))))
 
-	mux.Handle("POST /api/v1/sales/returns", withCtx(auth.RequirePermission("sales:return:create", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	mux.Handle("GET /api/v1/sales/{invoiceID}", withCtx(auth.RequirePermission("sales:invoice:read", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		inv, err := svc.GetInvoice(r.Context(), r.PathValue("invoiceID"))
+		if err != nil {
+			http.Error(w, `{"code":"NOT_FOUND"}`, http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(inv)
+	}))))
+
+	mux.Handle("POST /api/v1/sales/returns", withCtx(idempotency.Middleware(idemStore, auth.RequirePermission("sales:return:create", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var in application.ReturnSaleInput
 		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 			http.Error(w, `{"code":"BAD_REQUEST"}`, http.StatusBadRequest)
@@ -70,7 +90,7 @@ func RegisterRoutesWithSecret(mux *http.ServeMux, svc *application.Service, tm *
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusCreated)
 		_ = json.NewEncoder(w).Encode(ret)
-	}))))
+	})))))
 
 	mux.Handle("POST /api/v1/sales/shifts/open", withCtx(auth.RequirePermission("sales:shift:manage", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body struct {

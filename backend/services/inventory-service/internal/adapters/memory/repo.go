@@ -3,6 +3,7 @@ package memory
 import (
 	"context"
 	"sync"
+	"time"
 
 	"github.com/khata-erp/backend/services/inventory-service/internal/application"
 	"github.com/khata-erp/backend/services/inventory-service/internal/domain"
@@ -133,4 +134,30 @@ func (r *Repo) SavePurchaseBill(_ context.Context, bill domain.PurchaseBill) err
 	defer r.mu.Unlock()
 	r.bills[bill.TenantID] = append(r.bills[bill.TenantID], bill)
 	return nil
+}
+
+func (r *Repo) ListPurchaseBills(_ context.Context, tenantID, businessDate string) ([]domain.PurchaseBill, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	var out []domain.PurchaseBill
+	for _, b := range r.bills[tenantID] {
+		if businessDate == "" || b.BusinessDate == businessDate {
+			out = append(out, b)
+		}
+	}
+	return out, nil
+}
+
+func (r *Repo) ListExpiredReservations(_ context.Context, before time.Time) ([]domain.StockReservation, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	var out []domain.StockReservation
+	for _, byTxn := range r.reservations {
+		for _, res := range byTxn {
+			if res.Status == domain.ResReserved && res.ExpiresAt.Before(before) {
+				out = append(out, res)
+			}
+		}
+	}
+	return out, nil
 }

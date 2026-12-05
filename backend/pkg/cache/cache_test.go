@@ -72,6 +72,8 @@ func TestRedisStore_RESP2Protocol(t *testing.T) {
 					_, _ = conn.Write([]byte(":1\r\n"))
 				case "EXPIRE":
 					_, _ = conn.Write([]byte(":1\r\n"))
+				case "TTL":
+					_, _ = conn.Write([]byte(":10\r\n"))
 				}
 			}
 		}

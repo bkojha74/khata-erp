@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/khata-erp/backend/pkg/auth"
 	"github.com/khata-erp/backend/services/iam-service/internal/application"
 	"github.com/khata-erp/backend/services/iam-service/internal/domain"
 	"go.mongodb.org/mongo-driver/bson"
@@ -19,6 +20,7 @@ type Repo struct {
 	roles       *mongo.Collection
 	refresh     *mongo.Collection
 	consents    *mongo.Collection
+	blindKey    []byte
 }
 
 func NewRepo(database *mongo.Database) *Repo {
@@ -31,6 +33,12 @@ func NewRepo(database *mongo.Database) *Repo {
 	}
 }
 
+func NewRepoWithKey(database *mongo.Database, blindKey []byte) *Repo {
+	r := NewRepo(database)
+	r.blindKey = blindKey
+	return r
+}
+
 func (r *Repo) CreateUser(ctx context.Context, u domain.User) error {
 	_, err := r.users.InsertOne(ctx, u)
 	return err
@@ -38,11 +46,16 @@ func (r *Repo) CreateUser(ctx context.Context, u domain.User) error {
 
 func (r *Repo) GetUserByIdentifier(ctx context.Context, emailOrPhone string) (domain.User, error) {
 	norm := strings.TrimSpace(emailOrPhone)
-	var u domain.User
-	err := r.users.FindOne(ctx, bson.M{"$or": []bson.M{
+	clauses := []bson.M{
 		{"email": strings.ToLower(norm)},
 		{"phone": norm},
-	}}).Decode(&u)
+	}
+	if len(r.blindKey) > 0 {
+		h := auth.BlindIndexHMAC(r.blindKey, norm)
+		clauses = append(clauses, bson.M{"email_hash": h}, bson.M{"phone_hash": h})
+	}
+	var u domain.User
+	err := r.users.FindOne(ctx, bson.M{"$or": clauses}).Decode(&u)
 	if errors.Is(err, mongo.ErrNoDocuments) {
 		return domain.User{}, application.ErrUserNotFound
 	}

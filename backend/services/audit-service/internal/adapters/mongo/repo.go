@@ -12,11 +12,15 @@ import (
 )
 
 type Repo struct {
-	col *mongo.Collection
+	col           *mongo.Collection
+	notifications *mongo.Collection
 }
 
 func NewRepo(database *mongo.Database) *Repo {
-	return &Repo{col: database.Collection("audit_logs")}
+	return &Repo{
+		col:           database.Collection("audit_logs"),
+		notifications: database.Collection("notifications"),
+	}
 }
 
 func (r *Repo) Append(ctx context.Context, evt audit.Event) error {
@@ -59,4 +63,27 @@ func (r *Repo) Query(ctx context.Context, filter application.AuditFilter) ([]aud
 		return nil, err
 	}
 	return out, nil
+}
+
+func (r *Repo) SaveNotification(ctx context.Context, rec application.NotificationReceipt) error {
+	_, err := r.notifications.InsertOne(ctx, rec)
+	return err
+}
+
+func (r *Repo) ListNotifications(ctx context.Context, tenantID, channel string, limit int) ([]application.NotificationReceipt, error) {
+	q := bson.M{"tenant_id": tenantID}
+	if channel != "" {
+		q["channel"] = channel
+	}
+	opts := options.Find().SetSort(bson.D{{Key: "sent_at", Value: -1}, {Key: "_id", Value: -1}})
+	if limit > 0 {
+		opts.SetLimit(int64(limit))
+	}
+	cur, err := r.notifications.Find(ctx, q, opts)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = cur.Close(ctx) }()
+	var out []application.NotificationReceipt
+	return out, cur.All(ctx, &out)
 }

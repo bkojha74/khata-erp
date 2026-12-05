@@ -2,6 +2,7 @@ package httpadapter_test
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -57,5 +58,37 @@ func TestAuditHTTP_EndpointsAndRBAC(t *testing.T) {
 	_ = json.Unmarshal(recVerify.Body.Bytes(), &body)
 	if body["valid"] != true {
 		t.Fatalf("expected valid=true, got %+v", body)
+	}
+
+	// 4. Reminder dispatch + notification listing
+	scAdmin := tenant.SecurityContext{
+		TenantID:    "ten_1",
+		ActorID:     "usr_acct",
+		Permissions: map[string]struct{}{"khatabook:entry:read": {}},
+	}
+	reqRem := httptest.NewRequest(http.MethodPost, "/api/v1/notifications/reminders", bytes.NewBufferString(`{"channel":"WHATSAPP","recipient":"+919876543210","customer_id":"cust_1","message":"Due balance Rs 250"}`))
+	auth.InjectSecurityHeaders(reqRem.Header, scAdmin)
+	recRem := httptest.NewRecorder()
+	mux.ServeHTTP(recRem, reqRem)
+	if recRem.Code != http.StatusAccepted {
+		t.Fatalf("expected 202 reminder, got %d body=%s", recRem.Code, recRem.Body.String())
+	}
+
+	reqListN := httptest.NewRequest(http.MethodGet, "/api/v1/notifications?channel=WHATSAPP", nil)
+	auth.InjectSecurityHeaders(reqListN.Header, scAdmin)
+	recListN := httptest.NewRecorder()
+	mux.ServeHTTP(recListN, reqListN)
+	if recListN.Code != http.StatusOK || !bytes.Contains(recListN.Body.Bytes(), []byte(`"WHATSAPP"`)) {
+		t.Fatalf("expected notifications list, got %d body=%s", recListN.Code, recListN.Body.String())
+	}
+
+	// 5. Pub/Sub consumer appends to tenant chain
+	psEvt, _ := json.Marshal(map[string]any{"tenant_id": "ten_1", "topic": "sales.completed", "event_type": "SaleCompleted", "aggregate_id": "inv_99", "txn_id": "txn_99"})
+	psEnv, _ := json.Marshal(map[string]any{"message": map[string]any{"data": base64.StdEncoding.EncodeToString(psEvt)}})
+	reqPS := httptest.NewRequest(http.MethodPost, "/internal/v1/events/pubsub", bytes.NewReader(psEnv))
+	recPS := httptest.NewRecorder()
+	mux.ServeHTTP(recPS, reqPS)
+	if recPS.Code != http.StatusNoContent {
+		t.Fatalf("expected 204 from pubsub push, got %d body=%s", recPS.Code, recPS.Body.String())
 	}
 }

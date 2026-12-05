@@ -5,7 +5,10 @@ import (
 	"net/http"
 
 	"github.com/khata-erp/backend/pkg/auth"
+	"github.com/khata-erp/backend/pkg/db"
+	"github.com/khata-erp/backend/pkg/outbox"
 	"github.com/khata-erp/backend/services/reporting-service/internal/application"
+	"github.com/khata-erp/backend/services/reporting-service/internal/domain"
 )
 
 func RegisterRoutes(mux *http.ServeMux, svc *application.Service, tm *auth.TokenManager) {
@@ -44,8 +47,14 @@ func RegisterRoutesWithSecret(mux *http.ServeMux, svc *application.Service, tm *
 			http.Error(w, `{"code":"INTERNAL_ERROR"}`, http.StatusInternalServerError)
 			return
 		}
+		page := db.ParsePageParams(r.URL.Query().Get("limit"), r.URL.Query().Get("cursor"))
+		sliced, nextCursor := db.SlicePage(list, page, func(e domain.Expense) string { return e.ExpenseID })
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{"expenses": list})
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"expenses":    sliced,
+			"next_cursor": nextCursor,
+			"has_more":    nextCursor != "",
+		})
 	}))))
 
 	mux.Handle("POST /api/v1/reports/eod/close", withCtx(auth.RequirePermission("reports:sales:read", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -83,4 +92,59 @@ func RegisterRoutesWithSecret(mux *http.ServeMux, svc *application.Service, tm *
 		w.Header().Set("Content-Type", "text/csv")
 		_, _ = w.Write([]byte(csvData))
 	}))))
+
+	mux.Handle("GET /api/v1/reports/eod/export.pdf", withCtx(auth.RequirePermission("reports:sales:read", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		pdfBytes, err := svc.ExportEODPDF(r.Context(), r.URL.Query().Get("business_date"))
+		if err != nil {
+			http.Error(w, `{"code":"NOT_FOUND"}`, http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/pdf")
+		w.Header().Set("Content-Disposition", `attachment; filename="eod-report.pdf"`)
+		_, _ = w.Write(pdfBytes)
+	}))))
+
+	mux.Handle("GET /api/v1/reports/eod/export.xlsx", withCtx(auth.RequirePermission("reports:sales:read", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		xlsxBytes, err := svc.ExportEODXLSX(r.Context(), r.URL.Query().Get("business_date"))
+		if err != nil {
+			http.Error(w, `{"code":"NOT_FOUND"}`, http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+		w.Header().Set("Content-Disposition", `attachment; filename="eod-report.xlsx"`)
+		_, _ = w.Write(xlsxBytes)
+	}))))
+
+	mux.Handle("GET /api/v1/reports/gstr", withCtx(auth.RequirePermission("reports:sales:read", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		summary, err := svc.GetGSTRSummary(r.Context(), r.URL.Query().Get("business_date"))
+		if err != nil {
+			http.Error(w, `{"code":"INTERNAL_ERROR"}`, http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(summary)
+	}))))
+
+	mux.Handle("GET /api/v1/reports/profit", withCtx(auth.RequirePermission("reports:profit:read", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		report, err := svc.GetProfitBreakdown(r.Context(), r.URL.Query().Get("business_date"))
+		if err != nil {
+			http.Error(w, `{"code":"INTERNAL_ERROR"}`, http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(report)
+	}))))
+
+	mux.HandleFunc("POST /internal/v1/events/pubsub", func(w http.ResponseWriter, r *http.Request) {
+		evt, err := outbox.DecodePubSubPush(r.Body)
+		if err != nil {
+			http.Error(w, `{"code":"BAD_REQUEST","message":"`+err.Error()+`"}`, http.StatusBadRequest)
+			return
+		}
+		if err := svc.HandlePubSubEvent(r.Context(), evt); err != nil {
+			http.Error(w, `{"code":"INTERNAL_ERROR","message":"`+err.Error()+`"}`, http.StatusInternalServerError)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
 }

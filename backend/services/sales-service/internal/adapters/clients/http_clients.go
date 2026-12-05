@@ -135,3 +135,39 @@ func doJSON(ctx context.Context, client *http.Client, method, url string, payloa
 	}
 	return nil
 }
+
+type HTTPTenantConfigClient struct {
+	BaseURL        string
+	InternalSecret []byte
+	Client         *http.Client
+}
+
+func NewHTTPTenantConfigClient(baseURL string, internalSecret ...[]byte) *HTTPTenantConfigClient {
+	var sec []byte
+	if len(internalSecret) > 0 {
+		sec = internalSecret[0]
+	}
+	return &HTTPTenantConfigClient{BaseURL: baseURL, InternalSecret: sec, Client: &http.Client{Timeout: 3 * time.Second}}
+}
+
+func (c *HTTPTenantConfigClient) GetTenantConfig(ctx context.Context) (application.TenantConfig, error) {
+	var resp struct {
+		TaxProfile struct {
+			GSTRegime      string `json:"gst_regime"`
+			StateCode      string `json:"state_code"`
+			EnableRoundOff bool   `json:"enable_round_off"`
+		} `json:"tax_profile"`
+		Settings struct {
+			NegativeStockPolicy string `json:"negative_stock_policy"`
+		} `json:"settings"`
+	}
+	if err := doJSON(ctx, c.Client, http.MethodGet, c.BaseURL+"/internal/v1/tenants/active", nil, &resp, c.InternalSecret); err != nil {
+		return application.TenantConfig{}, err
+	}
+	return application.TenantConfig{
+		GSTRegime:           resp.TaxProfile.GSTRegime,
+		StateCode:           resp.TaxProfile.StateCode,
+		NegativeStockPolicy: resp.Settings.NegativeStockPolicy,
+		EnableRoundOff:      resp.TaxProfile.EnableRoundOff,
+	}, nil
+}

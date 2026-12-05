@@ -1,16 +1,22 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"os"
+	"time"
 
 	"github.com/khata-erp/backend/pkg/audit"
 	"github.com/khata-erp/backend/pkg/auth"
 	"github.com/khata-erp/backend/pkg/cache"
 	"github.com/khata-erp/backend/pkg/db"
 	"github.com/khata-erp/backend/pkg/httpx"
+	"github.com/khata-erp/backend/pkg/outbox"
 	"github.com/khata-erp/backend/pkg/telemetry"
+	"github.com/khata-erp/backend/pkg/tenant"
 	httpadapter "github.com/khata-erp/backend/services/iam-service/internal/adapters/http"
 	"github.com/khata-erp/backend/services/iam-service/internal/adapters/memory"
 	mongoadapter "github.com/khata-erp/backend/services/iam-service/internal/adapters/mongo"
@@ -25,6 +31,31 @@ func (a cacheRevokerAdapter) RevokeUserTokens(userID string, minVersion int64) {
 	_ = a.c.RevokeUserTokens(context.Background(), userID, minVersion)
 }
 
+type httpQuotaChecker struct {
+	baseURL        string
+	internalSecret []byte
+	client         *http.Client
+}
+
+func (q *httpQuotaChecker) CheckQuota(ctx context.Context, tenantID, resource string, currentCount int) error {
+	raw, _ := json.Marshal(map[string]any{"resource": resource, "current_count": currentCount})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, q.baseURL+"/internal/v1/tenants/quota/check", bytes.NewReader(raw))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	auth.InjectSignedSecurityHeaders(req.Header, tenant.SecurityContext{TenantID: tenantID, ActorID: "iam-service"}, q.internalSecret)
+	resp, err := q.client.Do(req)
+	if err != nil {
+		return nil // fail-open if tenant-service is unreachable during standalone local runs
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode == http.StatusConflict {
+		return fmt.Errorf("tenant %s quota exceeded for %s", tenantID, resource)
+	}
+	return nil
+}
+
 func main() {
 	logger := telemetry.NewLogger("iam-service")
 	secrets, err := auth.LoadRuntimeSecrets()
@@ -35,6 +66,7 @@ func main() {
 	tm := auth.NewTokenManager(secrets.JWTSecret)
 
 	var repo application.Repository = memory.NewRepo()
+	var obStore outbox.Store = outbox.NewMemoryStore()
 	if mongoURI := os.Getenv("MONGODB_URI"); mongoURI != "" {
 		client, database, err := db.ConnectMongo(context.Background(), db.AtlasPSCConfig{
 			URI:          mongoURI,
@@ -46,7 +78,8 @@ func main() {
 		}
 		defer func() { _ = client.Disconnect(context.Background()) }()
 		_ = db.EnsureCoreIndexes(context.Background(), database)
-		repo = mongoadapter.NewRepo(database)
+		repo = mongoadapter.NewRepoWithKey(database, secrets.BlindIndexKey)
+		obStore = db.NewMongoOutboxStore(database)
 		logger.Info("using mongodb repository")
 	}
 
@@ -64,8 +97,16 @@ func main() {
 
 	var audPub audit.Publisher = audit.NewMemoryPublisher()
 	if audURL := os.Getenv("AUDIT_SERVICE_URL"); audURL != "" {
-		audPub = &audit.HTTPPublisher{BaseURL: audURL}
+		audPub = &audit.HTTPPublisher{BaseURL: audURL, InternalSecret: secrets.InternalAuthSecret}
 	}
+
+	var broker outbox.BrokerPublisher = outbox.LogBrokerPublisher{Logger: logger}
+	if os.Getenv("PUBSUB_EMULATOR_HOST") != "" || os.Getenv("GCP_PROJECT_ID") != "" {
+		broker = outbox.NewDefaultPubSubPublisher()
+	}
+	relayCtx, cancelRelay := context.WithCancel(context.Background())
+	defer cancelRelay()
+	outbox.StartRelayLoop(relayCtx, 2*time.Second, 50, outbox.NewRelay(obStore, broker), logger)
 
 	svc := application.NewService(
 		repo,
@@ -73,7 +114,14 @@ func main() {
 		tm,
 		rev,
 		audPub,
-	)
+	).WithBlindIndexKey(secrets.BlindIndexKey).WithOutbox(obStore)
+	if tenURL := os.Getenv("TENANT_SERVICE_URL"); tenURL != "" {
+		svc.WithQuotaChecker(&httpQuotaChecker{
+			baseURL:        tenURL,
+			internalSecret: secrets.InternalAuthSecret,
+			client:         &http.Client{Timeout: 3 * time.Second},
+		})
+	}
 
 	mux := http.NewServeMux()
 	httpadapter.RegisterRoutesWithSecret(mux, svc, tm, secrets.InternalAuthSecret)

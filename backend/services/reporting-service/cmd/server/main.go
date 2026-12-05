@@ -12,6 +12,7 @@ import (
 	"github.com/khata-erp/backend/pkg/httpx"
 	"github.com/khata-erp/backend/pkg/outbox"
 	"github.com/khata-erp/backend/pkg/telemetry"
+	"github.com/khata-erp/backend/services/reporting-service/internal/adapters/clients"
 	httpadapter "github.com/khata-erp/backend/services/reporting-service/internal/adapters/http"
 	"github.com/khata-erp/backend/services/reporting-service/internal/adapters/memory"
 	mongoadapter "github.com/khata-erp/backend/services/reporting-service/internal/adapters/mongo"
@@ -47,7 +48,7 @@ func main() {
 
 	var audPub audit.Publisher = audit.NewMemoryPublisher()
 	if audURL := os.Getenv("AUDIT_SERVICE_URL"); audURL != "" {
-		audPub = &audit.HTTPPublisher{BaseURL: audURL}
+		audPub = &audit.HTTPPublisher{BaseURL: audURL, InternalSecret: secrets.InternalAuthSecret}
 	}
 
 	var broker outbox.BrokerPublisher = outbox.LogBrokerPublisher{Logger: logger}
@@ -59,6 +60,9 @@ func main() {
 	outbox.StartRelayLoop(relayCtx, 2*time.Second, 50, outbox.NewRelay(obStore, broker), logger)
 
 	svc := application.NewService(repo, obStore, audPub)
+	if salesURL := os.Getenv("SALES_SERVICE_URL"); salesURL != "" {
+		svc.WithSalesClient(clients.NewHTTPSalesClient(salesURL, secrets.InternalAuthSecret))
+	}
 
 	mux := http.NewServeMux()
 	httpadapter.RegisterRoutesWithSecret(mux, svc, tm, secrets.InternalAuthSecret)

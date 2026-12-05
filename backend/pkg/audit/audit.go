@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/khata-erp/backend/pkg/auth"
 	"github.com/khata-erp/backend/pkg/telemetry"
 	"github.com/khata-erp/backend/pkg/tenant"
 	"github.com/khata-erp/backend/pkg/ulid"
@@ -145,8 +146,9 @@ func (p *MemoryPublisher) ListByTenant(tenantID string) []Event {
 
 // HTTPPublisher forwards sealed audit events to audit-service over internal HTTP.
 type HTTPPublisher struct {
-	BaseURL string
-	Client  *http.Client
+	BaseURL        string
+	InternalSecret []byte
+	Client         *http.Client
 }
 
 func (h *HTTPPublisher) Publish(ctx context.Context, evt Event) error {
@@ -162,6 +164,18 @@ func (h *HTTPPublisher) Publish(ctx context.Context, evt Event) error {
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if sc, err := tenant.FromContext(ctx); err == nil {
+		auth.InjectSignedSecurityHeaders(req.Header, sc, h.InternalSecret)
+	} else if evt.TenantID != "" && len(h.InternalSecret) > 0 {
+		sc := tenant.SecurityContext{
+			TenantID:       evt.TenantID,
+			BranchID:       evt.BranchID,
+			ActorID:        evt.ActorID,
+			ImpersonatorID: evt.ImpersonatorID,
+			TraceID:        evt.TraceID,
+		}
+		auth.InjectSignedSecurityHeaders(req.Header, sc, h.InternalSecret)
+	}
 	if tc, ok := telemetry.TraceFromContext(ctx); ok && tc.TraceID != "" {
 		req.Header.Set(telemetry.TraceparentHeader, fmt.Sprintf("00-%s-%s-01", tc.TraceID, tc.SpanID))
 	}

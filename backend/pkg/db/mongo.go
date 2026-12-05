@@ -160,11 +160,20 @@ func (s *MongoOutboxStore) Append(ctx context.Context, evt outbox.Event) error {
 }
 
 func (s *MongoOutboxStore) ListPending(ctx context.Context, limit int) ([]outbox.Event, error) {
+	now := time.Now().UTC()
 	opts := options.Find().SetSort(bson.D{{Key: "created_at", Value: 1}})
 	if limit > 0 {
 		opts.SetLimit(int64(limit))
 	}
-	cur, err := s.col.Find(ctx, bson.M{"status": outbox.StatusPending}, opts)
+	filter := bson.M{
+		"status": outbox.StatusPending,
+		"$or": []bson.M{
+			{"next_retry_at": bson.M{"$exists": false}},
+			{"next_retry_at": nil},
+			{"next_retry_at": bson.M{"$lte": now}},
+		},
+	}
+	cur, err := s.col.Find(ctx, filter, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -192,9 +201,29 @@ func (s *MongoOutboxStore) MarkPublished(ctx context.Context, eventID string) er
 }
 
 func (s *MongoOutboxStore) MarkFailed(ctx context.Context, eventID, errMsg string) error {
+	var curDoc outbox.Event
+	if err := s.col.FindOne(ctx, bson.M{"_id": eventID}).Decode(&curDoc); err != nil {
+		if errors.Is(err, mongo.ErrNoDocuments) {
+			return outbox.ErrNotFound
+		}
+		return err
+	}
+	attempts := curDoc.Attempts + 1
+	status := outbox.StatusPending
+	var nextRetry *time.Time
+	if attempts >= outbox.MaxDeliveryAttempts {
+		status = outbox.StatusFailed
+	} else {
+		t := time.Now().UTC().Add(outbox.RetryBackoff(attempts))
+		nextRetry = &t
+	}
 	res, err := s.col.UpdateByID(ctx, eventID, bson.M{
-		"$set": bson.M{"status": outbox.StatusFailed, "last_error": errMsg},
-		"$inc": bson.M{"attempts": 1},
+		"$set": bson.M{
+			"status":        status,
+			"last_error":    errMsg,
+			"attempts":      attempts,
+			"next_retry_at": nextRetry,
+		},
 	})
 	if err != nil {
 		return err
@@ -222,14 +251,39 @@ func EnsureCoreIndexes(ctx context.Context, db *mongo.Database) error {
 	}{
 		{"tenants", mongo.IndexModel{Keys: bson.D{{Key: "tenant_code", Value: 1}}, Options: options.Index().SetUnique(true)}},
 		{"tenants", mongo.IndexModel{Keys: bson.D{{Key: "custom_domain", Value: 1}}, Options: options.Index().SetUnique(true).SetSparse(true)}},
+		{"branches", mongo.IndexModel{Keys: bson.D{{Key: "tenant_id", Value: 1}, {Key: "code", Value: 1}}, Options: options.Index().SetUnique(true)}},
+		{"users", mongo.IndexModel{Keys: bson.D{{Key: "email", Value: 1}}, Options: options.Index().SetUnique(true).SetSparse(true)}},
+		{"users", mongo.IndexModel{Keys: bson.D{{Key: "phone", Value: 1}}, Options: options.Index().SetUnique(true).SetSparse(true)}},
+		{"users", mongo.IndexModel{Keys: bson.D{{Key: "email_hash", Value: 1}}, Options: options.Index().SetSparse(true)}},
+		{"users", mongo.IndexModel{Keys: bson.D{{Key: "phone_hash", Value: 1}}, Options: options.Index().SetSparse(true)}},
+		{"refresh_tokens", mongo.IndexModel{Keys: bson.D{{Key: "token_hash", Value: 1}}, Options: options.Index().SetUnique(true)}},
+		{"refresh_tokens", mongo.IndexModel{Keys: bson.D{{Key: "expires_at", Value: 1}}, Options: options.Index().SetExpireAfterSeconds(0)}},
+		{"tenant_memberships", mongo.IndexModel{Keys: bson.D{{Key: "user_id", Value: 1}, {Key: "tenant_id", Value: 1}}, Options: options.Index().SetUnique(true)}},
+		{"roles", mongo.IndexModel{Keys: bson.D{{Key: "tenant_id", Value: 1}, {Key: "name", Value: 1}}, Options: options.Index().SetUnique(true)}},
 		{"items", mongo.IndexModel{Keys: bson.D{{Key: "tenant_id", Value: 1}, {Key: "sku", Value: 1}}, Options: options.Index().SetUnique(true)}},
+		{"items", mongo.IndexModel{Keys: bson.D{{Key: "tenant_id", Value: 1}, {Key: "barcode", Value: 1}}, Options: options.Index().SetSparse(true)}},
+		{"stock_movements", mongo.IndexModel{Keys: bson.D{{Key: "tenant_id", Value: 1}, {Key: "item_id", Value: 1}, {Key: "created_at", Value: -1}}}},
+		{"stock_reservations", mongo.IndexModel{Keys: bson.D{{Key: "tenant_id", Value: 1}, {Key: "txn_id", Value: 1}}, Options: options.Index().SetUnique(true)}},
+		{"stock_reservations", mongo.IndexModel{Keys: bson.D{{Key: "status", Value: 1}, {Key: "expires_at", Value: 1}}}},
+		{"suppliers", mongo.IndexModel{Keys: bson.D{{Key: "tenant_id", Value: 1}, {Key: "phone_hash", Value: 1}}, Options: options.Index().SetSparse(true)}},
+		{"purchase_bills", mongo.IndexModel{Keys: bson.D{{Key: "tenant_id", Value: 1}, {Key: "doc_number", Value: 1}}, Options: options.Index().SetUnique(true)}},
 		{"customers", mongo.IndexModel{Keys: bson.D{{Key: "tenant_id", Value: 1}, {Key: "phone", Value: 1}}, Options: options.Index().SetUnique(true)}},
+		{"customers", mongo.IndexModel{Keys: bson.D{{Key: "tenant_id", Value: 1}, {Key: "phone_search_tokens", Value: 1}}}},
+		{"khata_entries", mongo.IndexModel{Keys: bson.D{{Key: "tenant_id", Value: 1}, {Key: "customer_id", Value: 1}, {Key: "created_at", Value: 1}}}},
+		{"khata_entries", mongo.IndexModel{Keys: bson.D{{Key: "tenant_id", Value: 1}, {Key: "txn_id", Value: 1}, {Key: "source_type", Value: 1}}}},
 		{"sales_invoices", mongo.IndexModel{Keys: bson.D{{Key: "tenant_id", Value: 1}, {Key: "invoice_number", Value: 1}}, Options: options.Index().SetUnique(true)}},
 		{"sales_invoices", mongo.IndexModel{Keys: bson.D{{Key: "tenant_id", Value: 1}, {Key: "txn_id", Value: 1}}, Options: options.Index().SetUnique(true)}},
+		{"sales_returns", mongo.IndexModel{Keys: bson.D{{Key: "tenant_id", Value: 1}, {Key: "credit_note_number", Value: 1}}, Options: options.Index().SetUnique(true)}},
+		{"sale_sagas", mongo.IndexModel{Keys: bson.D{{Key: "tenant_id", Value: 1}, {Key: "txn_id", Value: 1}}, Options: options.Index().SetUnique(true)}},
+		{"sale_sagas", mongo.IndexModel{Keys: bson.D{{Key: "state", Value: 1}, {Key: "updated_at", Value: 1}}}},
+		{"cash_shifts", mongo.IndexModel{Keys: bson.D{{Key: "tenant_id", Value: 1}, {Key: "cashier_id", Value: 1}, {Key: "status", Value: 1}}}},
+		{"expenses", mongo.IndexModel{Keys: bson.D{{Key: "tenant_id", Value: 1}, {Key: "branch_id", Value: 1}, {Key: "business_date", Value: 1}}}},
+		{"offline_conflicts", mongo.IndexModel{Keys: bson.D{{Key: "tenant_id", Value: 1}, {Key: "txn_id", Value: 1}}, Options: options.Index().SetUnique(true)}},
 		{"daily_eod_snapshots", mongo.IndexModel{Keys: bson.D{{Key: "tenant_id", Value: 1}, {Key: "branch_id", Value: 1}, {Key: "business_date", Value: 1}}, Options: options.Index().SetUnique(true)}},
 		{"idempotency_keys", mongo.IndexModel{Keys: bson.D{{Key: "created_at", Value: 1}}, Options: options.Index().SetExpireAfterSeconds(86400)}},
-		{"outbox_events", mongo.IndexModel{Keys: bson.D{{Key: "status", Value: 1}, {Key: "created_at", Value: 1}}}},
+		{"outbox_events", mongo.IndexModel{Keys: bson.D{{Key: "status", Value: 1}, {Key: "next_retry_at", Value: 1}, {Key: "created_at", Value: 1}}}},
 		{"audit_logs", mongo.IndexModel{Keys: bson.D{{Key: "tenant_id", Value: 1}, {Key: "timestamp_utc", Value: 1}}}},
+		{"notifications", mongo.IndexModel{Keys: bson.D{{Key: "tenant_id", Value: 1}, {Key: "sent_at", Value: -1}}}},
 	}
 	for _, sp := range specs {
 		if _, err := db.Collection(sp.col).Indexes().CreateOne(ctx, sp.model); err != nil {

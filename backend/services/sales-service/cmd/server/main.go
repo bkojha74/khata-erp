@@ -41,6 +41,7 @@ func main() {
 	var seq db.SequenceGenerator = db.NewMemorySequenceGenerator()
 	var obStore outbox.Store = outbox.NewMemoryStore()
 	var idemStore idempotency.Store = idempotency.NewMemoryStore()
+	var txRunner db.TxRunner = db.NoopTxRunner{}
 
 	if mongoURI := os.Getenv("MONGODB_URI"); mongoURI != "" {
 		client, database, err := db.ConnectMongo(context.Background(), db.AtlasPSCConfig{
@@ -57,6 +58,7 @@ func main() {
 		seq = db.NewMongoSequenceGenerator(database)
 		obStore = db.NewMongoOutboxStore(database)
 		idemStore = db.NewMongoIdempotencyStore(database)
+		txRunner = db.NewMongoTxRunner(client)
 		logger.Info("using mongodb repository")
 	}
 
@@ -97,7 +99,7 @@ func main() {
 
 	var audPub audit.Publisher = audit.NewMemoryPublisher()
 	if audURL := os.Getenv("AUDIT_SERVICE_URL"); audURL != "" {
-		audPub = &audit.HTTPPublisher{BaseURL: audURL}
+		audPub = &audit.HTTPPublisher{BaseURL: audURL, InternalSecret: secrets.InternalAuthSecret}
 	}
 
 	var broker outbox.BrokerPublisher = outbox.LogBrokerPublisher{Logger: logger}
@@ -106,7 +108,10 @@ func main() {
 	}
 
 	tm := auth.NewTokenManager(secrets.JWTSecret)
-	svc := application.NewService(repo, invClient, khaClient, seq, audPub, obStore)
+	svc := application.NewService(repo, invClient, khaClient, seq, audPub, obStore).WithTxRunner(txRunner)
+	if tenURL := os.Getenv("TENANT_SERVICE_URL"); tenURL != "" {
+		svc.WithTenantConfigClient(clients.NewHTTPTenantConfigClient(tenURL, secrets.InternalAuthSecret))
+	}
 
 	bgCtx, cancelBG := context.WithCancel(context.Background())
 	defer cancelBG()

@@ -1,0 +1,73 @@
+package clients
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/url"
+	"time"
+
+	"github.com/khata-erp/backend/pkg/auth"
+	"github.com/khata-erp/backend/pkg/telemetry"
+	"github.com/khata-erp/backend/pkg/tenant"
+	"github.com/khata-erp/backend/services/reporting-service/internal/domain"
+)
+
+type HTTPSalesClient struct {
+	BaseURL        string
+	InternalSecret []byte
+	Client         *http.Client
+}
+
+func NewHTTPSalesClient(baseURL string, internalSecret []byte) *HTTPSalesClient {
+	return &HTTPSalesClient{
+		BaseURL:        baseURL,
+		InternalSecret: internalSecret,
+		Client:         &http.Client{Timeout: 5 * time.Second},
+	}
+}
+
+func (c *HTTPSalesClient) ListSalesByDate(ctx context.Context, businessDate string) ([]domain.ProjectedSale, error) {
+	if c == nil || c.BaseURL == "" {
+		return nil, nil
+	}
+	u := c.BaseURL + "/api/v1/sales?limit=500"
+	if businessDate != "" {
+		u += "&business_date=" + url.QueryEscape(businessDate)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return nil, err
+	}
+	if sc, err := tenant.FromContext(ctx); err == nil {
+		auth.InjectSignedSecurityHeaders(req.Header, sc, c.InternalSecret)
+	}
+	if tc, ok := telemetry.TraceFromContext(ctx); ok && tc.TraceID != "" {
+		req.Header.Set(telemetry.TraceparentHeader, fmt.Sprintf("00-%s-%s-01", tc.TraceID, tc.SpanID))
+	}
+	resp, err := c.Client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("sales-service returned %d", resp.StatusCode)
+	}
+	var payload struct {
+		Sales []domain.ProjectedSale `json:"sales"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+		return nil, err
+	}
+	if businessDate == "" {
+		return payload.Sales, nil
+	}
+	var filtered []domain.ProjectedSale
+	for _, s := range payload.Sales {
+		if s.BusinessDate == businessDate {
+			filtered = append(filtered, s)
+		}
+	}
+	return filtered, nil
+}

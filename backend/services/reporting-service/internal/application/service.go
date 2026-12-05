@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/csv"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -28,6 +29,13 @@ type Repository interface {
 
 	SaveEODSnapshot(ctx context.Context, snap domain.DailyEODSnapshot) error
 	GetEODSnapshot(ctx context.Context, tenantID, branchID, businessDate string) (domain.DailyEODSnapshot, error)
+
+	SaveProjectedSale(ctx context.Context, sale domain.ProjectedSale) error
+	ListProjectedSales(ctx context.Context, tenantID, businessDate string) ([]domain.ProjectedSale, error)
+}
+
+type SalesReadClient interface {
+	ListSalesByDate(ctx context.Context, businessDate string) ([]domain.ProjectedSale, error)
 }
 
 type RecordExpenseInput struct {
@@ -50,13 +58,19 @@ type CloseDayInput struct {
 }
 
 type Service struct {
-	repo   Repository
-	outbox outbox.Store
-	audit  audit.Publisher
+	repo        Repository
+	outbox      outbox.Store
+	audit       audit.Publisher
+	salesClient SalesReadClient
 }
 
 func NewService(repo Repository, ob outbox.Store, aud audit.Publisher) *Service {
 	return &Service{repo: repo, outbox: ob, audit: aud}
+}
+
+func (s *Service) WithSalesClient(client SalesReadClient) *Service {
+	s.salesClient = client
+	return s
 }
 
 func (s *Service) RecordExpense(ctx context.Context, in RecordExpenseInput) (domain.Expense, error) {
@@ -150,9 +164,34 @@ func (s *Service) CloseDayEOD(ctx context.Context, in CloseDayInput) (domain.Dai
 		}
 	}
 
+	salesSummary := in.SalesSummary
+	cogsPaise := in.COGSPaise
+	if salesSummary.InvoiceCount == 0 {
+		if sales, err := s.loadSalesForDate(ctx, sc.TenantID, in.BusinessDate); err == nil && len(sales) > 0 {
+			for _, sale := range sales {
+				if sale.Status == "VOIDED" {
+					continue
+				}
+				salesSummary.InvoiceCount++
+				if sale.GrandTotalPaise >= 0 {
+					salesSummary.GrossSalesPaise += sale.GrandTotalPaise
+				} else {
+					salesSummary.ReturnsPaise += -sale.GrandTotalPaise
+				}
+				salesSummary.NetSalesPaise += sale.GrandTotalPaise
+				salesSummary.TaxCollectedPaise += sale.TaxTotalPaise
+				salesSummary.RoundOffNetPaise += sale.RoundOffPaise
+				salesSummary.CashPaise += sale.Payments.CashPaise
+				salesSummary.DigitalPaise += sale.Payments.DigitalPaise
+				salesSummary.CreditToKhataPaise += sale.Payments.CreditToKhataPaise
+				cogsPaise += sale.COGSTotalPaise
+			}
+		}
+	}
+
 	snap := domain.GenerateEODSnapshot(
 		sc.TenantID, branchID, in.BusinessDate, sc.ActorID,
-		in.SalesSummary, in.COGSPaise, in.DamageWriteOffPaise, opexTotal, in.InventorySnapshot,
+		salesSummary, cogsPaise, in.DamageWriteOffPaise, opexTotal, in.InventorySnapshot,
 	)
 	snap.CashReconciliation = in.CashReconciliation
 
@@ -201,4 +240,141 @@ func (s *Service) ExportEODCSV(ctx context.Context, businessDate string) (string
 	}
 	w.Flush()
 	return buf.String(), nil
+}
+
+func (s *Service) ExportEODPDF(ctx context.Context, businessDate string) ([]byte, error) {
+	snap, err := s.GetEODSnapshot(ctx, businessDate)
+	if err != nil {
+		return nil, err
+	}
+	return buildEODPDF(snap)
+}
+
+func (s *Service) ExportEODXLSX(ctx context.Context, businessDate string) ([]byte, error) {
+	snap, err := s.GetEODSnapshot(ctx, businessDate)
+	if err != nil {
+		return nil, err
+	}
+	return buildEODXLSX(snap)
+}
+
+func (s *Service) loadSalesForDate(ctx context.Context, tenantID, businessDate string) ([]domain.ProjectedSale, error) {
+	if s.salesClient != nil {
+		if live, err := s.salesClient.ListSalesByDate(ctx, businessDate); err == nil && len(live) > 0 {
+			return live, nil
+		}
+	}
+	return s.repo.ListProjectedSales(ctx, tenantID, businessDate)
+}
+
+func (s *Service) GetGSTRSummary(ctx context.Context, businessDate string) (domain.GSTRSummary, error) {
+	tid, err := tenant.MustTenantID(ctx)
+	if err != nil {
+		return domain.GSTRSummary{}, err
+	}
+	if businessDate == "" {
+		businessDate = time.Now().UTC().Format("2006-01-02")
+	}
+	sales, err := s.loadSalesForDate(ctx, tid, businessDate)
+	if err != nil {
+		return domain.GSTRSummary{}, err
+	}
+	return domain.ComputeGSTRSummary(tid, businessDate, sales), nil
+}
+
+func (s *Service) GetProfitBreakdown(ctx context.Context, businessDate string) (domain.ProfitBreakdownReport, error) {
+	sc, err := tenant.FromContext(ctx)
+	if err != nil {
+		return domain.ProfitBreakdownReport{}, err
+	}
+	if businessDate == "" {
+		businessDate = time.Now().UTC().Format("2006-01-02")
+	}
+	branchID := sc.BranchID
+	if branchID == "" {
+		branchID = "default"
+	}
+	sales, err := s.loadSalesForDate(ctx, sc.TenantID, businessDate)
+	if err != nil {
+		return domain.ProfitBreakdownReport{}, err
+	}
+	expenses, err := s.repo.ListExpenses(ctx, sc.TenantID, businessDate)
+	if err != nil {
+		return domain.ProfitBreakdownReport{}, err
+	}
+	var opexTotal int64
+	for _, ex := range expenses {
+		if ex.BranchID == branchID || branchID == "default" {
+			opexTotal += ex.AmountPaise
+		}
+	}
+	return domain.ComputeProfitBreakdown(sc.TenantID, branchID, businessDate, sales, opexTotal), nil
+}
+
+// HandlePubSubEvent projects domain events published over Cloud Pub/Sub into reporting storage.
+func (s *Service) HandlePubSubEvent(ctx context.Context, evt outbox.Event) error {
+	switch evt.EventType {
+	case "SaleCompleted":
+		var sale domain.ProjectedSale
+		if err := json.Unmarshal(evt.Payload, &sale); err != nil {
+			return err
+		}
+		if sale.TenantID == "" {
+			sale.TenantID = evt.TenantID
+		}
+		if sale.InvoiceID == "" {
+			sale.InvoiceID = evt.AggregateID
+		}
+		if sale.BusinessDate == "" {
+			sale.BusinessDate = time.Now().UTC().Format("2006-01-02")
+		}
+		return s.repo.SaveProjectedSale(ctx, sale)
+	case "SaleReturned":
+		var ret struct {
+			ReturnID         string `json:"return_id"`
+			InvoiceID        string `json:"invoice_id"`
+			TenantID         string `json:"tenant_id"`
+			BranchID         string `json:"branch_id"`
+			RefundTotalPaise int64  `json:"refund_total_paise"`
+			TaxRefundPaise   int64  `json:"tax_refund_paise"`
+			COGSReversePaise int64  `json:"cogs_reverse_paise"`
+			RefundMode       string `json:"refund_mode"`
+			ReturnType       string `json:"return_type"`
+			ActorID          string `json:"actor_id"`
+		}
+		if err := json.Unmarshal(evt.Payload, &ret); err != nil {
+			return err
+		}
+		tid := ret.TenantID
+		if tid == "" {
+			tid = evt.TenantID
+		}
+		id := ret.ReturnID
+		if id == "" {
+			id = "ret-" + evt.AggregateID
+		}
+		var payments domain.ProjectedPayment
+		switch ret.RefundMode {
+		case "CASH":
+			payments.CashPaise = -ret.RefundTotalPaise
+		case "KHATA_CREDIT":
+			payments.CreditToKhataPaise = -ret.RefundTotalPaise
+		default:
+			payments.DigitalPaise = -ret.RefundTotalPaise
+		}
+		return s.repo.SaveProjectedSale(ctx, domain.ProjectedSale{
+			InvoiceID:         id,
+			TenantID:          tid,
+			BranchID:          ret.BranchID,
+			BusinessDate:      time.Now().UTC().Format("2006-01-02"),
+			CashierID:         ret.ActorID,
+			Status:            ret.ReturnType,
+			TaxableTotalPaise: -(ret.RefundTotalPaise - ret.TaxRefundPaise),
+			TaxTotalPaise:     -ret.TaxRefundPaise,
+			GrandTotalPaise:   -ret.RefundTotalPaise,
+			COGSTotalPaise:    -ret.COGSReversePaise,
+			Payments:          payments,
+		})
+	}
+	return nil
 }

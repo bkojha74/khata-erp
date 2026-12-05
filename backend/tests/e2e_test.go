@@ -285,7 +285,8 @@ func TestFullStack_MultiServiceIntegration(t *testing.T) {
 	}
 
 	// 5. Partial Return (1 bag = ₹525) restores stock to 9000 and reduces Khata from 55000 to 2500
-	code, _, retBody := doReq(t, http.MethodPost, gwURL+"/api/v1/sales/returns", authA, map[string]any{
+	retHdr := map[string]string{"Authorization": "Bearer " + tokA, "Idempotency-Key": "e2e-return-1"}
+	code, _, retBody := doReq(t, http.MethodPost, gwURL+"/api/v1/sales/returns", retHdr, map[string]any{
 		"original_invoice_id": inv.InvoiceID, "return_type": "PARTIAL_RETURN", "reason_code": "RETURN",
 		"lines": []map[string]any{{"item_id": item.ItemID, "qty_milli": 1000}},
 	})
@@ -333,5 +334,41 @@ func TestFullStack_MultiServiceIntegration(t *testing.T) {
 	code, _, auditVerifyBody := doReq(t, http.MethodGet, gwURL+"/api/v1/audit/verify", authA, nil)
 	if code != http.StatusOK || !strings.Contains(string(auditVerifyBody), `"valid":true`) {
 		t.Fatalf("audit chain verify failed: %d %s", code, auditVerifyBody)
+	}
+
+	// 9. Phase 1 V1 completion routes: branches, PDF/XLSX exports, GSTR, profit, statement.pdf, notifications
+	code, _, branchesBody := doReq(t, http.MethodGet, gwURL+"/api/v1/tenant/branches", authA, nil)
+	if code != http.StatusOK || !strings.Contains(string(branchesBody), `"branches"`) {
+		t.Fatalf("tenant branches failed: %d %s", code, branchesBody)
+	}
+	code, _, pdfBody := doReq(t, http.MethodGet, gwURL+"/api/v1/reports/eod/export.pdf?business_date=2026-12-02", authA, nil)
+	if code != http.StatusOK || !bytes.HasPrefix(pdfBody, []byte("%PDF-1.4")) {
+		t.Fatalf("eod pdf failed: %d", code)
+	}
+	code, _, xlsxBody := doReq(t, http.MethodGet, gwURL+"/api/v1/reports/eod/export.xlsx?business_date=2026-12-02", authA, nil)
+	if code != http.StatusOK || !bytes.HasPrefix(xlsxBody, []byte("PK")) {
+		t.Fatalf("eod xlsx failed: %d", code)
+	}
+	code, _, stmtPDF := doReq(t, http.MethodGet, gwURL+"/api/v1/khatabook/customers/"+cust.CustomerID+"/statement.pdf", authA, nil)
+	if code != http.StatusOK || !bytes.HasPrefix(stmtPDF, []byte("%PDF-1.4")) {
+		t.Fatalf("khatabook statement pdf failed: %d", code)
+	}
+	code, _, gstrBody := doReq(t, http.MethodGet, gwURL+"/api/v1/reports/gstr?business_date=2026-12-02", authA, nil)
+	if code != http.StatusOK || !strings.Contains(string(gstrBody), `"rate_breakdown"`) {
+		t.Fatalf("gstr report failed: %d %s", code, gstrBody)
+	}
+	code, _, profitBody := doReq(t, http.MethodGet, gwURL+"/api/v1/reports/profit?business_date=2026-12-02", authA, nil)
+	if code != http.StatusOK || !strings.Contains(string(profitBody), `"by_payment_mode"`) {
+		t.Fatalf("profit breakdown failed: %d %s", code, profitBody)
+	}
+	code, _, remBody := doReq(t, http.MethodPost, gwURL+"/api/v1/notifications/reminders", authA, map[string]any{
+		"channel": "WHATSAPP", "recipient": "9876543210", "customer_id": cust.CustomerID, "message": "Balance due Rs 25",
+	})
+	if code != http.StatusAccepted {
+		t.Fatalf("reminder failed: %d %s", code, remBody)
+	}
+	code, _, notifList := doReq(t, http.MethodGet, gwURL+"/api/v1/notifications", authA, nil)
+	if code != http.StatusOK || !strings.Contains(string(notifList), cust.CustomerID) {
+		t.Fatalf("notifications list failed: %d %s", code, notifList)
 	}
 }

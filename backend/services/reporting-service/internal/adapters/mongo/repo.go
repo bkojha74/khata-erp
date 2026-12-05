@@ -14,12 +14,14 @@ import (
 type Repo struct {
 	expenses  *mongo.Collection
 	snapshots *mongo.Collection
+	sales     *mongo.Collection
 }
 
 func NewRepo(database *mongo.Database) *Repo {
 	return &Repo{
 		expenses:  database.Collection("expenses"),
 		snapshots: database.Collection("daily_eod_snapshots"),
+		sales:     database.Collection("reporting_projected_sales"),
 	}
 }
 
@@ -61,4 +63,27 @@ func (r *Repo) GetEODSnapshot(ctx context.Context, tenantID, branchID, businessD
 		return domain.DailyEODSnapshot{}, application.ErrSnapshotNotFound
 	}
 	return snap, err
+}
+
+func (r *Repo) SaveProjectedSale(ctx context.Context, sale domain.ProjectedSale) error {
+	_, err := r.sales.ReplaceOne(ctx,
+		bson.M{"_id": sale.InvoiceID, "tenant_id": sale.TenantID},
+		sale,
+		options.Replace().SetUpsert(true),
+	)
+	return err
+}
+
+func (r *Repo) ListProjectedSales(ctx context.Context, tenantID, businessDate string) ([]domain.ProjectedSale, error) {
+	q := bson.M{"tenant_id": tenantID}
+	if businessDate != "" {
+		q["business_date"] = businessDate
+	}
+	cur, err := r.sales.Find(ctx, q)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = cur.Close(ctx) }()
+	var out []domain.ProjectedSale
+	return out, cur.All(ctx, &out)
 }

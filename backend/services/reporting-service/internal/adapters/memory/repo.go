@@ -12,12 +12,14 @@ type Repo struct {
 	mu        sync.RWMutex
 	expenses  map[string][]domain.Expense
 	snapshots map[string]domain.DailyEODSnapshot
+	sales     map[string]map[string]domain.ProjectedSale
 }
 
 func NewRepo() *Repo {
 	return &Repo{
 		expenses:  make(map[string][]domain.Expense),
 		snapshots: make(map[string]domain.DailyEODSnapshot),
+		sales:     make(map[string]map[string]domain.ProjectedSale),
 	}
 }
 
@@ -59,4 +61,26 @@ func (r *Repo) GetEODSnapshot(_ context.Context, tenantID, branchID, businessDat
 		return domain.DailyEODSnapshot{}, application.ErrSnapshotNotFound
 	}
 	return snap, nil
+}
+
+func (r *Repo) SaveProjectedSale(_ context.Context, sale domain.ProjectedSale) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, ok := r.sales[sale.TenantID]; !ok {
+		r.sales[sale.TenantID] = make(map[string]domain.ProjectedSale)
+	}
+	r.sales[sale.TenantID][sale.InvoiceID] = sale
+	return nil
+}
+
+func (r *Repo) ListProjectedSales(_ context.Context, tenantID, businessDate string) ([]domain.ProjectedSale, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	var out []domain.ProjectedSale
+	for _, sale := range r.sales[tenantID] {
+		if businessDate == "" || sale.BusinessDate == businessDate {
+			out = append(out, sale)
+		}
+	}
+	return out, nil
 }

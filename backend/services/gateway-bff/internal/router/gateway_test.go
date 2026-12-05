@@ -2,6 +2,7 @@ package router_test
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -124,5 +125,49 @@ func TestGateway_AuthIdempotencyRevocationAndRateLimit(t *testing.T) {
 	gw.ServeHTTP(rec3, req3)
 	if rec3.Code != http.StatusUnauthorized {
 		t.Fatalf("expected 401 after cache revocation, got %d", rec3.Code)
+	}
+}
+
+func TestGateway_PubSubRevocationSync(t *testing.T) {
+	tm := auth.NewTokenManager([]byte("gateway-secret"))
+	memCache := cache.NewMemoryStore()
+	rev := auth.NewCacheRevocationChecker(memCache, false)
+	idem := idempotency.NewCacheStore(memCache, time.Hour)
+	dummy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer dummy.Close()
+
+	gw, err := router.NewGatewayHandler(router.Config{
+		TenantURL: dummy.URL, IAMURL: dummy.URL, InventoryURL: dummy.URL,
+		SalesURL: dummy.URL, KhatabookURL: dummy.URL, ReportingURL: dummy.URL, AuditURL: dummy.URL,
+	}, tm, rev, idem)
+	if err != nil {
+		t.Fatalf("gateway init: %v", err)
+	}
+
+	tok, _ := tm.Sign(auth.Claims{
+		Subject: "usr_ps", TenantID: "ten_ps", BranchID: "br_1", RoleName: "CASHIER",
+		TokenVersion: 1, Permissions: []string{"sales:invoice:create"}, IssuedAt: 1, ExpiresAt: 9999999999,
+	})
+
+	evtRaw, _ := json.Marshal(map[string]any{
+		"tenant_id": "ten_ps", "topic": "iam.session.revoked", "event_type": "UserSessionsRevoked", "aggregate_id": "usr_ps",
+		"payload": map[string]any{"user_id": "usr_ps", "token_version": 2},
+	})
+	env, _ := json.Marshal(map[string]any{"message": map[string]any{"data": base64.StdEncoding.EncodeToString(evtRaw)}})
+	reqPS := httptest.NewRequest(http.MethodPost, "/internal/v1/events/pubsub", bytes.NewReader(env))
+	recPS := httptest.NewRecorder()
+	gw.ServeHTTP(recPS, reqPS)
+	if recPS.Code != http.StatusNoContent {
+		t.Fatalf("expected 204, got %d body=%s", recPS.Code, recPS.Body.String())
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/sales", nil)
+	req.Header.Set("Authorization", "Bearer "+tok)
+	rec := httptest.NewRecorder()
+	gw.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 after pubsub revocation sync, got %d", rec.Code)
 	}
 }

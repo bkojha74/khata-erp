@@ -68,3 +68,15 @@ type Tenant struct {
 	CreatedAt       time.Time    `json:"created_at" bson:"created_at"`
 	UpdatedAt       time.Time    `json:"updated_at" bson:"updated_at"`
 }
+
+// Branch represents a physical store or warehouse under a tenant.
+type Branch struct {
+	BranchID  string    `json:"branch_id" bson:"_id"`
+	TenantID  string    `json:"tenant_id" bson:"tenant_id"`
+	Name      string    `json:"name" bson:"name"`
+	Code      string    `json:"code" bson:"code"`
+	StateCode string    `json:"state_code" bson:"state_code"`
+	IsDefault bool      `json:"is_default" bson:"is_default"`
+	Address   string    `json:"address,omitempty" bson:"address,omitempty"`
+	CreatedAt time.Time `json:"created_at" bson:"created_at"`
+}

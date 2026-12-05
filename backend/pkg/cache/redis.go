@@ -10,25 +10,28 @@ import (
 	"net"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 )
 
-// RedisConfig configures a lightweight RESP2 client for GCP Memorystore Redis or local Redis.
+// RedisConfig configures a lightweight pooled RESP2 client for GCP Memorystore Redis or local Redis.
 type RedisConfig struct {
 	Addr        string
 	Password    string
 	UseTLS      bool
 	DialTimeout time.Duration
 	IOTimeout   time.Duration
+	PoolSize    int
 }
 
-// RedisStore implements Store over Redis RESP2 with zero external dependencies.
+type redisConn struct {
+	netConn net.Conn
+	r       *bufio.Reader
+}
+
+// RedisStore implements Store over pooled Redis RESP2 connections with zero external dependencies.
 type RedisStore struct {
 	cfg  RedisConfig
-	mu   sync.Mutex
-	conn net.Conn
-	r    *bufio.Reader
+	pool chan *redisConn
 }
 
 func NewRedisStore(cfg RedisConfig) *RedisStore {
@@ -38,7 +41,13 @@ func NewRedisStore(cfg RedisConfig) *RedisStore {
 	if cfg.IOTimeout <= 0 {
 		cfg.IOTimeout = 2 * time.Second
 	}
-	return &RedisStore{cfg: cfg}
+	if cfg.PoolSize <= 0 {
+		cfg.PoolSize = 16
+	}
+	return &RedisStore{
+		cfg:  cfg,
+		pool: make(chan *redisConn, cfg.PoolSize),
+	}
 }
 
 func (s *RedisStore) Ping(ctx context.Context) error {
@@ -82,6 +91,12 @@ func (s *RedisStore) Delete(ctx context.Context, key string) error {
 }
 
 func (s *RedisStore) IncrWithTTL(ctx context.Context, key string, ttl time.Duration) (int64, time.Time, error) {
+	secs := int64(ttl.Seconds())
+	if secs < 1 {
+		secs = 1
+	}
+	// Atomically initialize with EX NX so a key never persists without a TTL if a crash occurs before INCR.
+	_, _ = s.do(ctx, "SET", key, "0", "EX", strconv.FormatInt(secs, 10), "NX")
 	res, err := s.do(ctx, "INCR", key)
 	if err != nil {
 		return 0, time.Time{}, err
@@ -89,14 +104,6 @@ func (s *RedisStore) IncrWithTTL(ctx context.Context, key string, ttl time.Durat
 	count, err := strconv.ParseInt(res, 10, 64)
 	if err != nil {
 		return 0, time.Time{}, err
-	}
-	secs := int64(ttl.Seconds())
-	if secs < 1 {
-		secs = 1
-	}
-	if count == 1 {
-		_, _ = s.do(ctx, "EXPIRE", key, strconv.FormatInt(secs, 10))
-		return count, time.Now().UTC().Add(time.Duration(secs) * time.Second), nil
 	}
 	ttlStr, err := s.do(ctx, "TTL", key)
 	if err == nil {
@@ -107,10 +114,7 @@ func (s *RedisStore) IncrWithTTL(ctx context.Context, key string, ttl time.Durat
 	return count, time.Now().UTC().Add(time.Duration(secs) * time.Second), nil
 }
 
-func (s *RedisStore) ensureConn(ctx context.Context) error {
-	if s.conn != nil {
-		return nil
-	}
+func (s *RedisStore) dialConn(ctx context.Context) (*redisConn, error) {
 	dialer := &net.Dialer{Timeout: s.cfg.DialTimeout}
 	var c net.Conn
 	var err error
@@ -120,28 +124,46 @@ func (s *RedisStore) ensureConn(ctx context.Context) error {
 		c, err = dialer.DialContext(ctx, "tcp", s.cfg.Addr)
 	}
 	if err != nil {
-		return err
+		return nil, err
 	}
-	s.conn = c
-	s.r = bufio.NewReader(c)
+	rc := &redisConn{netConn: c, r: bufio.NewReader(c)}
 	if s.cfg.Password != "" {
-		if err := s.writeArgs("AUTH", s.cfg.Password); err != nil {
-			s.closeConnLocked()
-			return err
+		_ = c.SetDeadline(time.Now().Add(s.cfg.IOTimeout))
+		if err := writeArgs(c, "AUTH", s.cfg.Password); err != nil {
+			_ = c.Close()
+			return nil, err
 		}
-		if _, _, err := s.readReply(); err != nil {
-			s.closeConnLocked()
-			return err
+		if _, _, err := readReply(rc.r); err != nil {
+			_ = c.Close()
+			return nil, err
 		}
 	}
-	return nil
+	return rc, nil
 }
 
-func (s *RedisStore) closeConnLocked() {
-	if s.conn != nil {
-		_ = s.conn.Close()
-		s.conn = nil
-		s.r = nil
+func (s *RedisStore) acquireConn(ctx context.Context) (*redisConn, error) {
+	select {
+	case rc := <-s.pool:
+		if rc != nil {
+			return rc, nil
+		}
+	default:
+	}
+	return s.dialConn(ctx)
+}
+
+func (s *RedisStore) releaseConn(rc *redisConn, broken bool) {
+	if rc == nil {
+		return
+	}
+	if broken {
+		_ = rc.netConn.Close()
+		return
+	}
+	select {
+	case s.pool <- rc:
+	default:
+		_ = rc.netConn.Close()
 	}
 }
 
@@ -154,36 +176,37 @@ func (s *RedisStore) do(ctx context.Context, args ...string) (string, error) {
 }
 
 func (s *RedisStore) doBulk(ctx context.Context, args ...string) ([]byte, bool, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if err := s.ensureConn(ctx); err != nil {
-		return nil, false, err
-	}
-	_ = s.conn.SetDeadline(time.Now().Add(s.cfg.IOTimeout))
-	if err := s.writeArgs(args...); err != nil {
-		s.closeConnLocked()
-		return nil, false, err
-	}
-	b, found, err := s.readReply()
+	rc, err := s.acquireConn(ctx)
 	if err != nil {
-		s.closeConnLocked()
 		return nil, false, err
 	}
+	broken := true
+	defer func() { s.releaseConn(rc, broken) }()
+
+	_ = rc.netConn.SetDeadline(time.Now().Add(s.cfg.IOTimeout))
+	if err := writeArgs(rc.netConn, args...); err != nil {
+		return nil, false, err
+	}
+	b, found, err := readReply(rc.r)
+	if err != nil {
+		return nil, false, err
+	}
+	broken = false
 	return b, found, nil
 }
 
-func (s *RedisStore) writeArgs(args ...string) error {
+func writeArgs(w io.Writer, args ...string) error {
 	var sb strings.Builder
 	_, _ = fmt.Fprintf(&sb, "*%d\r\n", len(args))
 	for _, a := range args {
 		_, _ = fmt.Fprintf(&sb, "$%d\r\n%s\r\n", len(a), a)
 	}
-	_, err := io.WriteString(s.conn, sb.String())
+	_, err := io.WriteString(w, sb.String())
 	return err
 }
 
-func (s *RedisStore) readReply() ([]byte, bool, error) {
-	line, err := s.r.ReadString('\n')
+func readReply(r *bufio.Reader) ([]byte, bool, error) {
+	line, err := r.ReadString('\n')
 	if err != nil {
 		return nil, false, err
 	}
@@ -205,7 +228,7 @@ func (s *RedisStore) readReply() ([]byte, bool, error) {
 			return nil, false, nil
 		}
 		buf := make([]byte, sz+2)
-		if _, err := io.ReadFull(s.r, buf); err != nil {
+		if _, err := io.ReadFull(r, buf); err != nil {
 			return nil, false, err
 		}
 		return buf[:sz], true, nil
