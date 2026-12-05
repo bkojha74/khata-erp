@@ -80,21 +80,21 @@ if ($mongoUri -match '^mongodb\+srv://') {
   Ensure-ContainerOrCompose "mongodb" $devCompose "mongo" "mongo"
 }
 
-# 2. Redis inspection
+# 2. Redis inspection (deploy compose manages its own internal redis service)
 $redisAddr = [Environment]::GetEnvironmentVariable("REDIS_ADDR", "Process")
 $rHost = "127.0.0.1"; $rPort = 6379
 if ($redisAddr -match '^([^:]+):(\d+)$') {
   $rHost = $matches[1]; $rPort = [int]$matches[2]
 }
-if (Test-TcpPort "127.0.0.1" $rPort) {
-  Write-Host "[OK] Redis already reachable on 127.0.0.1:${rPort} - reusing."
-} elseif ($Mode -eq "local" -or -not (docker ps --format "{{.Names}}" | Where-Object { $_ -match "redis" })) {
-  Ensure-ContainerOrCompose "redis" $devCompose "" "redis"
-} else {
-  Write-Host "[OK] Redis container already running - reusing."
-}
-if ($Mode -eq "local" -and $rHost -eq "redis") {
-  [Environment]::SetEnvironmentVariable("REDIS_ADDR", "127.0.0.1:${rPort}", "Process")
+if ($Mode -eq "local") {
+  if (Test-TcpPort "127.0.0.1" $rPort) {
+    Write-Host "[OK] Redis already reachable on 127.0.0.1:${rPort} - reusing."
+  } else {
+    Ensure-ContainerOrCompose "redis" $devCompose "" "redis"
+  }
+  if ($rHost -eq "redis" -or $rHost -eq "localhost") {
+    [Environment]::SetEnvironmentVariable("REDIS_ADDR", "127.0.0.1:${rPort}", "Process")
+  }
 }
 
 # 3. Optional Pub/Sub Emulator & OTel Collector
@@ -118,6 +118,12 @@ if ($Mode -eq "local") {
   Write-Host "[START] Launching 8 Go services locally with .env loaded..."
   & (Join-Path $PSScriptRoot "start_local.ps1")
   exit 0
+}
+
+if ($mongoUri -match 'mongodb://(127\.0\.0\.1|localhost)(:\d+)') {
+  $dockerMongoUri = $mongoUri -replace 'mongodb://(127\.0\.0\.1|localhost)', 'mongodb://host.docker.internal'
+  [Environment]::SetEnvironmentVariable("MONGODB_URI", $dockerMongoUri, "Process")
+  Write-Host "[INFO] Mapped container MONGODB_URI host to host.docker.internal."
 }
 
 $dockerUser = [Environment]::GetEnvironmentVariable("DOCKERHUB_USERNAME", "Process")
