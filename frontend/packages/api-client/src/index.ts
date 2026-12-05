@@ -1,6 +1,46 @@
+import type {
+  AuditEvent,
+  AuthSession,
+  Branch,
+  CashShift,
+  Customer,
+  Expense,
+  GSTRSummary,
+  InventoryItem,
+  KhataEntry,
+  NotificationReceipt,
+  OfflineConflict,
+  ProfitBreakdownReport,
+  PurchaseBill,
+  SaleInvoice,
+  Supplier,
+  SupportConsent,
+  Tenant,
+  TenantBranding,
+  UserMember
+} from "@khata/shared-types";
+
 export interface ApiClientConfig {
   baseUrl: string;
   getToken: () => string | null;
+  getRefreshToken?: () => string | null;
+  getTenantCode?: () => string | null;
+  getBranchId?: () => string | null;
+  onTokensRefreshed?: (session: AuthSession) => void;
+  onUnauthorized?: () => void;
+}
+
+export class ApiError extends Error {
+  public readonly status: number;
+  public readonly bodyText: string;
+  public readonly code?: string;
+
+  constructor(status: number, bodyText: string, code?: string) {
+    super(`API ${status}: ${bodyText}`);
+    this.status = status;
+    this.bodyText = bodyText;
+    this.code = code;
+  }
 }
 
 export function createTraceparent(): string {
@@ -9,30 +49,329 @@ export function createTraceparent(): string {
   return `00-${hex(32)}-${hex(16)}-01`;
 }
 
+export interface RequestOptions {
+  idempotencyKey?: string;
+  offlineOrigin?: boolean;
+  skipAuthRefresh?: boolean;
+}
+
 export class ErpApiClient {
-  constructor(private readonly cfg: ApiClientConfig) {}
+  private readonly cfg: ApiClientConfig;
+  private refreshPromise: Promise<boolean> | null = null;
+
+  constructor(cfg: ApiClientConfig) {
+    this.cfg = cfg;
+  }
+
+  private buildHeaders(opts?: RequestOptions, includeContentType = true): Record<string, string> {
+    const headers: Record<string, string> = {
+      traceparent: createTraceparent()
+    };
+    if (includeContentType) {
+      headers["Content-Type"] = "application/json";
+    }
+    const token = this.cfg.getToken();
+    if (token) {
+      headers.Authorization = `Bearer ${token}`;
+    }
+    const tenantCode = this.cfg.getTenantCode?.();
+    if (tenantCode) {
+      headers["X-Tenant-Code"] = tenantCode;
+    }
+    const branchId = this.cfg.getBranchId?.();
+    if (branchId) {
+      headers["X-Branch-ID"] = branchId;
+    }
+    if (opts?.idempotencyKey) {
+      headers["Idempotency-Key"] = opts.idempotencyKey;
+    }
+    if (opts?.offlineOrigin) {
+      headers["X-Offline-Origin"] = "true";
+    }
+    return headers;
+  }
+
+  private async tryRefresh(): Promise<boolean> {
+    const refreshTok = this.cfg.getRefreshToken?.();
+    if (!refreshTok) return false;
+    if (!this.refreshPromise) {
+      this.refreshPromise = (async () => {
+        try {
+          const res = await fetch(`${this.cfg.baseUrl}/api/v1/auth/refresh`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json", traceparent: createTraceparent() },
+            body: JSON.stringify({ refresh_token: refreshTok })
+          });
+          if (!res.ok) return false;
+          const data = (await res.json()) as AuthSession;
+          this.cfg.onTokensRefreshed?.(data);
+          return true;
+        } catch {
+          return false;
+        } finally {
+          this.refreshPromise = null;
+        }
+      })();
+    }
+    return this.refreshPromise;
+  }
+
+  private async request(path: string, init: RequestInit, opts?: RequestOptions): Promise<Response> {
+    const url = `${this.cfg.baseUrl}${path}`;
+    let res = await fetch(url, {
+      ...init,
+      headers: { ...this.buildHeaders(opts, init.body !== undefined), ...(init.headers as Record<string, string>) }
+    });
+    if (res.status === 401 && !opts?.skipAuthRefresh) {
+      const refreshed = await this.tryRefresh();
+      if (refreshed) {
+        res = await fetch(url, {
+          ...init,
+          headers: { ...this.buildHeaders(opts, init.body !== undefined), ...(init.headers as Record<string, string>) }
+        });
+      } else {
+        this.cfg.onUnauthorized?.();
+      }
+    }
+    if (!res.ok) {
+      const errText = await res.text();
+      let code: string | undefined;
+      try {
+        code = (JSON.parse(errText) as { code?: string }).code;
+      } catch {
+        // raw text fallback
+      }
+      throw new ApiError(res.status, errText, code);
+    }
+    return res;
+  }
+
+  async get<TRes>(path: string, opts?: RequestOptions): Promise<TRes> {
+    const res = await this.request(path, { method: "GET" }, opts);
+    return (await res.json()) as TRes;
+  }
 
   async mutate<TReq, TRes>(
     path: string,
     body: TReq,
     idempotencyKey: string,
-    method: "POST" | "PUT" | "PATCH" = "POST"
+    method: "POST" | "PUT" | "PATCH" = "POST",
+    opts?: Omit<RequestOptions, "idempotencyKey">
   ): Promise<TRes> {
-    const token = this.cfg.getToken();
-    const res = await fetch(`${this.cfg.baseUrl}${path}`, {
-      method,
-      headers: {
-        "Content-Type": "application/json",
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        "Idempotency-Key": idempotencyKey,
-        traceparent: createTraceparent()
-      },
-      body: JSON.stringify(body)
-    });
-    if (!res.ok) {
-      const errText = await res.text();
-      throw new Error(`API ${res.status}: ${errText}`);
-    }
+    const res = await this.request(
+      path,
+      { method, body: JSON.stringify(body) },
+      { ...opts, idempotencyKey }
+    );
+    if (res.status === 204) return undefined as TRes;
     return (await res.json()) as TRes;
+  }
+
+  async downloadBlob(path: string): Promise<Blob> {
+    const res = await this.request(path, { method: "GET" });
+    return await res.blob();
+  }
+
+  // Domain API wrappers matching Gateway BFF routes
+  resolveTenant(params: { domain?: string; code?: string }) {
+    const qs = new URLSearchParams();
+    if (params.domain) qs.set("domain", params.domain);
+    if (params.code) qs.set("code", params.code);
+    return this.get<Tenant>(`/api/v1/tenants/resolve?${qs.toString()}`, { skipAuthRefresh: true });
+  }
+
+  login(body: { identifier: string; password: string; tenant_code: string; totp_code?: string; device_id?: string }) {
+    return this.mutate<typeof body, AuthSession>("/api/v1/auth/login", body, `login-${Date.now()}`, "POST", {
+      skipAuthRefresh: true
+    });
+  }
+
+  switchWorkspace(tenantCode: string) {
+    return this.mutate<{ tenant_code: string }, AuthSession>(
+      "/api/v1/auth/switch-workspace",
+      { tenant_code: tenantCode },
+      `switch-${Date.now()}`
+    );
+  }
+
+  getBranding() {
+    return this.get<TenantBranding>("/api/v1/tenant/branding");
+  }
+
+  updateBranding(body: Partial<TenantBranding> & Record<string, unknown>, idempotencyKey: string) {
+    return this.mutate<typeof body, TenantBranding>("/api/v1/tenant/branding", body, idempotencyKey, "PUT");
+  }
+
+  updateTenantSettings(body: Record<string, unknown>, idempotencyKey: string) {
+    return this.mutate<typeof body, Tenant>("/api/v1/tenant/settings", body, idempotencyKey, "PATCH");
+  }
+
+  listBranches() {
+    return this.get<{ branches: Branch[] }>("/api/v1/tenant/branches");
+  }
+
+  createBranch(body: { name: string; state_code: string; address?: string }, idempotencyKey: string) {
+    return this.mutate<typeof body, Branch>("/api/v1/tenant/branches", body, idempotencyKey, "POST");
+  }
+
+  listMembers() {
+    return this.get<{ members: UserMember[]; next_cursor?: string; has_more?: boolean }>("/api/v1/iam/members");
+  }
+
+  inviteMember(body: { email?: string; user_id?: string; role_name: string; branch_ids: string[]; password?: string }, key: string) {
+    return this.mutate<typeof body, UserMember>("/api/v1/iam/members", body, key, "POST");
+  }
+
+  setMemberStatus(userId: string, status: "ACTIVE" | "SUSPENDED", key: string) {
+    return this.mutate<{ status: string }, UserMember>(`/api/v1/iam/members/${userId}/status`, { status }, key, "PATCH");
+  }
+
+  grantSupportConsent(body: { reason: string; duration_minutes: number }, key: string) {
+    return this.mutate<typeof body, SupportConsent>("/api/v1/iam/support-consents", body, key, "POST");
+  }
+
+  assumeSupportSession(body: { consent_id: string; target_tenant_id: string }, key: string) {
+    return this.mutate<typeof body, AuthSession>("/api/v1/iam/support-sessions", body, key, "POST");
+  }
+
+  listItems(params?: { q?: string; barcode?: string; cursor?: string; limit?: number }) {
+    const qs = new URLSearchParams();
+    if (params?.q) qs.set("q", params.q);
+    if (params?.barcode) qs.set("barcode", params.barcode);
+    if (params?.cursor) qs.set("cursor", params.cursor);
+    if (params?.limit) qs.set("limit", String(params.limit));
+    return this.get<{ items: InventoryItem[]; next_cursor?: string; has_more?: boolean }>(`/api/v1/inventory/items?${qs.toString()}`);
+  }
+
+  createItem(body: Partial<InventoryItem>, key: string) {
+    return this.mutate<typeof body, InventoryItem>("/api/v1/inventory/items", body, key, "POST");
+  }
+
+  updateItem(itemId: string, body: Partial<InventoryItem>, key: string) {
+    return this.mutate<typeof body, InventoryItem>(`/api/v1/inventory/items/${itemId}`, body, key, "PATCH");
+  }
+
+  adjustStock(body: { item_id: string; qty_delta_milli: number; movement_type: string; reason_code: string }, key: string) {
+    return this.mutate<typeof body, InventoryItem>("/api/v1/inventory/adjustments", body, key, "POST");
+  }
+
+  listSuppliers() {
+    return this.get<{ suppliers: Supplier[] }>("/api/v1/suppliers");
+  }
+
+  createSupplier(body: { name: string; phone?: string; gstin?: string }, key: string) {
+    return this.mutate<typeof body, Supplier>("/api/v1/suppliers", body, key, "POST");
+  }
+
+  listPurchases() {
+    return this.get<{ purchases: PurchaseBill[]; next_cursor?: string; has_more?: boolean }>("/api/v1/purchases");
+  }
+
+  createPurchase(body: { supplier_id: string; supplier_invoice_no: string; lines: { item_id: string; qty_milli: number; unit_cost_paise: number }[] }, key: string) {
+    return this.mutate<typeof body, PurchaseBill>("/api/v1/purchases", body, key, "POST");
+  }
+
+  listCustomers(q?: string) {
+    const qs = q ? `?q=${encodeURIComponent(q)}` : "";
+    return this.get<{ customers: Customer[]; next_cursor?: string; has_more?: boolean }>(`/api/v1/khatabook/customers${qs}`);
+  }
+
+  createCustomer(body: { name: string; phone: string; gstin?: string; state_code?: string; credit_limit_paise: number }, key: string) {
+    return this.mutate<typeof body, Customer>("/api/v1/khatabook/customers", body, key, "POST");
+  }
+
+  postKhataEntry(body: { customer_id: string; entry_type: string; amount_paise: number; note?: string }, key: string, offlineOrigin = false) {
+    return this.mutate<typeof body, KhataEntry>("/api/v1/khatabook/entries", body, key, "POST", { offlineOrigin });
+  }
+
+  getCustomerLedger(customerId: string, params?: { from?: string; to?: string }) {
+    const qs = new URLSearchParams();
+    if (params?.from) qs.set("from", params.from);
+    if (params?.to) qs.set("to", params.to);
+    return this.get<{ customer: Customer; entries: KhataEntry[]; current_balance_paise: number }>(
+      `/api/v1/khatabook/customers/${customerId}/ledger?${qs.toString()}`
+    );
+  }
+
+  listSales(businessDate?: string) {
+    const qs = businessDate ? `?business_date=${encodeURIComponent(businessDate)}` : "";
+    return this.get<{ sales: SaleInvoice[]; next_cursor?: string; has_more?: boolean }>(`/api/v1/sales${qs}`);
+  }
+
+  createSale(body: Record<string, unknown>, key: string, offlineOrigin = false) {
+    return this.mutate<typeof body, SaleInvoice>("/api/v1/sales", body, key, "POST", { offlineOrigin });
+  }
+
+  returnOrVoidSale(body: Record<string, unknown>, key: string) {
+    return this.mutate<typeof body, Record<string, unknown>>("/api/v1/sales/returns", body, key, "POST");
+  }
+
+  listShifts() {
+    return this.get<{ shifts: CashShift[] }>("/api/v1/sales/shifts");
+  }
+
+  openShift(openingFloatPaise: number, key: string) {
+    return this.mutate<{ opening_float_paise: number }, CashShift>("/api/v1/sales/shifts/open", { opening_float_paise: openingFloatPaise }, key, "POST");
+  }
+
+  closeShift(shiftId: string, countedCashPaise: number, key: string) {
+    return this.mutate<{ shift_id: string; counted_cash_paise: number }, CashShift>(
+      "/api/v1/sales/shifts/close",
+      { shift_id: shiftId, counted_cash_paise: countedCashPaise },
+      key,
+      "POST"
+    );
+  }
+
+  listOfflineConflicts() {
+    return this.get<{ conflicts: OfflineConflict[] }>("/api/v1/sales/offline-conflicts");
+  }
+
+  listExpenses(businessDate?: string) {
+    const qs = businessDate ? `?business_date=${encodeURIComponent(businessDate)}` : "";
+    return this.get<{ expenses: Expense[] }>(`/api/v1/expenses${qs}`);
+  }
+
+  recordExpense(body: { business_date?: string; category: string; description: string; amount_paise: number; payment_mode: string }, key: string) {
+    return this.mutate<typeof body, Expense>("/api/v1/expenses", body, key, "POST");
+  }
+
+  closeDayEod(body: Record<string, unknown>, key: string) {
+    return this.mutate<typeof body, Record<string, unknown>>("/api/v1/reports/eod/close", body, key, "POST");
+  }
+
+  getGstrSummary(businessDate: string) {
+    return this.get<GSTRSummary>(`/api/v1/reports/gstr?business_date=${encodeURIComponent(businessDate)}`);
+  }
+
+  getProfitBreakdown(businessDate: string) {
+    return this.get<ProfitBreakdownReport>(`/api/v1/reports/profit?business_date=${encodeURIComponent(businessDate)}`);
+  }
+
+  listAuditEvents(params?: { entity_type?: string; txn_id?: string }) {
+    const qs = new URLSearchParams();
+    if (params?.entity_type) qs.set("entity_type", params.entity_type);
+    if (params?.txn_id) qs.set("txn_id", params.txn_id);
+    return this.get<{ events: AuditEvent[]; count: number }>(`/api/v1/audit/events?${qs.toString()}`);
+  }
+
+  verifyAuditChain() {
+    return this.get<{ valid: boolean; checked: number; error?: string }>("/api/v1/audit/verify");
+  }
+
+  sendReminder(body: { channel: "WHATSAPP" | "SMS" | "EMAIL"; recipient: string; customer_id: string; message: string }, key: string) {
+    return this.mutate<typeof body, NotificationReceipt>("/api/v1/notifications/reminders", body, key, "POST");
+  }
+
+  listNotifications() {
+    return this.get<{ notifications: NotificationReceipt[] }>("/api/v1/notifications");
+  }
+
+  listPlatformTenants() {
+    return this.get<{ tenants: Tenant[] }>("/api/v1/platform/tenants");
+  }
+
+  updatePlatformTenantStatus(tenantId: string, status: "ACTIVE" | "SUSPENDED", key: string) {
+    return this.mutate<{ status: string }, Tenant>(`/api/v1/platform/tenants/${tenantId}/status`, { status }, key, "PATCH");
   }
 }

@@ -26,6 +26,8 @@ node_modules/
 frontend/.next/
 frontend/apps/web/.next/
 frontend/apps/mobile/.expo/
+*.tsbuildinfo
+next-env.d.ts
 dist/
 build/
 
