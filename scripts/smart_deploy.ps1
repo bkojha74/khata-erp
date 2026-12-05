@@ -1,4 +1,4 @@
-﻿param(
+param(
   [ValidateSet("local", "docker")]
   [string]$Mode = "local",
   [switch]$BuildLocal
@@ -40,21 +40,21 @@ function Test-DockerImageExists([string]$ImageRef) {
 function Ensure-ContainerOrCompose([string]$ServiceName, [string]$ComposeFile, [string]$ProfileArg, [string]$MatchPattern) {
   $running = docker ps --format "{{.Names}}" | Where-Object { $_ -match $MatchPattern }
   if ($running) {
-    Write-Host "[OK] $ServiceName already running ($($running -join ', ')) — reusing."
+    Write-Host "[OK] $ServiceName already running ($($running -join ', ')) - reusing."
     return
   }
   $stopped = docker ps -a --format "{{.Names}}" | Where-Object { $_ -match $MatchPattern }
   if ($stopped) {
     $first = $stopped | Select-Object -First 1
-    Write-Host "[RESTART] Starting existing stopped container $first..."
+    Write-Host "[RESTART] Starting existing stopped container ${first}..."
     docker start $first | Out-Null
     return
   }
-  $args = @("compose", "-f", $ComposeFile)
-  if ($ProfileArg) { $args += @("--profile", $ProfileArg) }
-  $args += @("up", "-d", "--pull", "missing", $ServiceName)
+  $composeArgs = @("compose", "-f", $ComposeFile)
+  if ($ProfileArg) { $composeArgs += @("--profile", $ProfileArg) }
+  $composeArgs += @("up", "-d", "--pull", "missing", $ServiceName)
   Write-Host "[DEPLOY] Bringing up $ServiceName via $ComposeFile (pull only if missing)..."
-  & docker @args
+  & docker @composeArgs
 }
 
 Import-DotEnv $envFile
@@ -65,17 +65,17 @@ $deployCompose = Join-Path $repoRoot "infra\docker-compose.deploy.yml"
 # 1. MongoDB inspection
 $mongoUri = [Environment]::GetEnvironmentVariable("MONGODB_URI", "Process")
 if ($mongoUri -match '^mongodb\+srv://') {
-  Write-Host "[OK] MongoDB Atlas URI detected — skipping local MongoDB container."
+  Write-Host "[OK] MongoDB Atlas URI detected - skipping local MongoDB container."
 } elseif ($mongoUri -match 'mongodb://([^:/,]+):(\d+)') {
   $mHost = $matches[1]
   $mPort = [int]$matches[2]
   if ((Test-TcpPort $mHost $mPort) -or (Test-TcpPort "127.0.0.1" $mPort)) {
-    Write-Host "[OK] MongoDB already reachable at ${mHost}:${mPort} — skipping download/start."
+    Write-Host "[OK] MongoDB already reachable at ${mHost}:${mPort} - skipping download/start."
   } else {
     Ensure-ContainerOrCompose "mongodb" $devCompose "mongo" "mongo"
   }
 } elseif ((Test-TcpPort "127.0.0.1" 27017) -or (Test-TcpPort "127.0.0.1" 27018)) {
-  Write-Host "[OK] Local MongoDB port already active — skipping MongoDB container."
+  Write-Host "[OK] Local MongoDB port already active - skipping MongoDB container."
 } else {
   Ensure-ContainerOrCompose "mongodb" $devCompose "mongo" "mongo"
 }
@@ -87,27 +87,27 @@ if ($redisAddr -match '^([^:]+):(\d+)$') {
   $rHost = $matches[1]; $rPort = [int]$matches[2]
 }
 if (Test-TcpPort "127.0.0.1" $rPort) {
-  Write-Host "[OK] Redis already reachable on 127.0.0.1:$rPort — reusing."
+  Write-Host "[OK] Redis already reachable on 127.0.0.1:${rPort} - reusing."
 } elseif ($Mode -eq "local" -or -not (docker ps --format "{{.Names}}" | Where-Object { $_ -match "redis" })) {
   Ensure-ContainerOrCompose "redis" $devCompose "" "redis"
 } else {
-  Write-Host "[OK] Redis container already running — reusing."
+  Write-Host "[OK] Redis container already running - reusing."
 }
 if ($Mode -eq "local" -and $rHost -eq "redis") {
-  [Environment]::SetEnvironmentVariable("REDIS_ADDR", "127.0.0.1:$rPort", "Process")
+  [Environment]::SetEnvironmentVariable("REDIS_ADDR", "127.0.0.1:${rPort}", "Process")
 }
 
 # 3. Optional Pub/Sub Emulator & OTel Collector
 if ([Environment]::GetEnvironmentVariable("PUBSUB_EMULATOR_HOST", "Process")) {
   if (Test-TcpPort "127.0.0.1" 8085) {
-    Write-Host "[OK] Pub/Sub emulator already reachable on :8085 — reusing."
+    Write-Host "[OK] Pub/Sub emulator already reachable on :8085 - reusing."
   } else {
     Ensure-ContainerOrCompose "pubsub-emulator" $devCompose "pubsub" "pubsub"
   }
 }
 if ([Environment]::GetEnvironmentVariable("OTEL_EXPORTER_OTLP_ENDPOINT", "Process")) {
   if (Test-TcpPort "127.0.0.1" 4317) {
-    Write-Host "[OK] OTel collector already reachable on :4317 — reusing."
+    Write-Host "[OK] OTel collector already reachable on :4317 - reusing."
   } else {
     Ensure-ContainerOrCompose "otel-collector" $devCompose "otel" "otel"
   }
@@ -129,12 +129,12 @@ $services = @("tenant-service", "iam-service", "inventory-service", "khatabook-s
 foreach ($svc in $services) {
   $img = "${dockerUser}/khata-erp-${svc}:${tag}"
   if ($BuildLocal) {
-    Write-Host "[BUILD] Building $img from ./backend..."
+    Write-Host "[BUILD] Building ${img} from ./backend..."
     docker build -f (Join-Path $repoRoot "backend\Dockerfile") --build-arg "SERVICE=$svc" -t $img (Join-Path $repoRoot "backend")
   } elseif (Test-DockerImageExists $img) {
-    Write-Host "[OK] Image $img already present locally — will restart/reuse without pulling."
+    Write-Host "[OK] Image ${img} already present locally - will restart/reuse without pulling."
   } else {
-    Write-Host "[PULL] Missing $img locally — pulling from registry..."
+    Write-Host "[PULL] Missing ${img} locally - pulling from registry..."
     docker pull $img
   }
 }
