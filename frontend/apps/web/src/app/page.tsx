@@ -9,8 +9,8 @@ import { useAuth } from "../context/AuthContext";
 export default function DashboardPage() {
   const { api, session } = useAuth();
   const [profit, setProfit] = useState<ProfitBreakdownReport | null>(null);
-  const [receivablesPaise, setReceivablesPaise] = useState<number>(4820000);
-  const [lowStockCount, setLowStockCount] = useState<number>(4);
+  const [receivablesPaise, setReceivablesPaise] = useState<number | null>(null);
+  const [lowStockCount, setLowStockCount] = useState<number | null>(null);
   const [conflictsCount, setConflictsCount] = useState<number>(0);
 
   useEffect(() => {
@@ -44,8 +44,11 @@ export default function DashboardPage() {
     })();
   }, [api, session]);
 
-  const dailySales = profit ? profit.summary.net_taxable_revenue_paise : 1180000;
-  const dailyProfit = profit ? profit.summary.net_profit_paise : 250000;
+  const isSignedIn = Boolean(session?.access_token);
+  const dailySales = isSignedIn ? (profit?.summary.net_taxable_revenue_paise ?? 0) : 1180000;
+  const dailyProfit = isSignedIn ? (profit?.summary.net_profit_paise ?? 0) : 250000;
+  const shownReceivables = isSignedIn ? (receivablesPaise ?? 0) : 4820000;
+  const shownLowStock = isSignedIn ? (lowStockCount ?? 0) : 4;
 
   return (
     <ErpAppShell todayProfitPaise={dailyProfit}>
@@ -62,12 +65,12 @@ export default function DashboardPage() {
         </div>
         <div className="kh-card">
           <div style={{ fontSize: 12, color: "var(--brand-muted)" }}>Khatabook Receivables</div>
-          <div style={{ fontSize: 24, fontWeight: 700, marginTop: 6 }}>{formatPaiseINR(receivablesPaise)}</div>
+          <div style={{ fontSize: 24, fontWeight: 700, marginTop: 6 }}>{formatPaiseINR(shownReceivables)}</div>
         </div>
         <div className="kh-card">
           <div style={{ fontSize: 12, color: "var(--brand-muted)" }}>Low Stock SKUs / Sync Alerts</div>
           <div style={{ fontSize: 24, fontWeight: 700, marginTop: 6 }}>
-            {lowStockCount} <span style={{ fontSize: 13, color: "var(--brand-muted)" }}>({conflictsCount} offline)</span>
+            {shownLowStock} <span style={{ fontSize: 13, color: "var(--brand-muted)" }}>({conflictsCount} offline)</span>
           </div>
         </div>
       </section>

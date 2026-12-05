@@ -1,23 +1,26 @@
-import type {
-  AuditEvent,
-  AuthSession,
-  Branch,
-  CashShift,
-  Customer,
-  Expense,
-  GSTRSummary,
-  InventoryItem,
-  KhataEntry,
-  NotificationReceipt,
-  OfflineConflict,
-  ProfitBreakdownReport,
-  PurchaseBill,
-  SaleInvoice,
-  Supplier,
-  SupportConsent,
-  Tenant,
-  TenantBranding,
-  UserMember
+import {
+  normalizeAuthSession,
+  normalizeTenantBranding,
+  type AuditEvent,
+  type AuthSession,
+  type Branch,
+  type CashShift,
+  type Customer,
+  type Expense,
+  type GSTRSummary,
+  type InventoryItem,
+  type KhataEntry,
+  type LoginResponse,
+  type NotificationReceipt,
+  type OfflineConflict,
+  type ProfitBreakdownReport,
+  type PurchaseBill,
+  type SaleInvoice,
+  type Supplier,
+  type SupportConsent,
+  type Tenant,
+  type TenantBranding,
+  type UserMember
 } from "@khata/shared-types";
 
 export interface ApiClientConfig {
@@ -103,8 +106,8 @@ export class ErpApiClient {
             body: JSON.stringify({ refresh_token: refreshTok })
           });
           if (!res.ok) return false;
-          const data = (await res.json()) as AuthSession;
-          this.cfg.onTokensRefreshed?.(data);
+          const raw = (await res.json()) as LoginResponse;
+          this.cfg.onTokensRefreshed?.(normalizeAuthSession(raw));
           return true;
         } catch {
           return false;
@@ -180,26 +183,30 @@ export class ErpApiClient {
     return this.get<Tenant>(`/api/v1/tenants/resolve?${qs.toString()}`, { skipAuthRefresh: true });
   }
 
-  login(body: { identifier: string; password: string; tenant_code: string; totp_code?: string; device_id?: string }) {
-    return this.mutate<typeof body, AuthSession>("/api/v1/auth/login", body, `login-${Date.now()}`, "POST", {
+  async login(body: { identifier: string; password: string; tenant_code?: string; mfa_code?: string; device_id?: string }) {
+    const raw = await this.mutate<typeof body, LoginResponse>("/api/v1/auth/login", body, `login-${Date.now()}`, "POST", {
       skipAuthRefresh: true
     });
+    return normalizeAuthSession(raw);
   }
 
-  switchWorkspace(tenantCode: string) {
-    return this.mutate<{ tenant_code: string }, AuthSession>(
+  async switchWorkspace(targetTenantId: string) {
+    const raw = await this.mutate<{ target_tenant_id: string; device_id: string }, LoginResponse>(
       "/api/v1/auth/switch-workspace",
-      { tenant_code: tenantCode },
+      { target_tenant_id: targetTenantId, device_id: "web-browser" },
       `switch-${Date.now()}`
     );
+    return normalizeAuthSession(raw);
   }
 
-  getBranding() {
-    return this.get<TenantBranding>("/api/v1/tenant/branding");
+  async getBranding(): Promise<TenantBranding> {
+    const t = await this.get<Tenant>("/api/v1/tenant/branding");
+    return normalizeTenantBranding(t);
   }
 
-  updateBranding(body: Partial<TenantBranding> & Record<string, unknown>, idempotencyKey: string) {
-    return this.mutate<typeof body, TenantBranding>("/api/v1/tenant/branding", body, idempotencyKey, "PUT");
+  async updateBranding(body: Partial<TenantBranding> & Record<string, unknown>, idempotencyKey: string): Promise<TenantBranding> {
+    const t = await this.mutate<typeof body, Tenant>("/api/v1/tenant/branding", body, idempotencyKey, "PUT");
+    return normalizeTenantBranding(t);
   }
 
   updateTenantSettings(body: Record<string, unknown>, idempotencyKey: string) {
@@ -230,8 +237,9 @@ export class ErpApiClient {
     return this.mutate<typeof body, SupportConsent>("/api/v1/iam/support-consents", body, key, "POST");
   }
 
-  assumeSupportSession(body: { consent_id: string; target_tenant_id: string }, key: string) {
-    return this.mutate<typeof body, AuthSession>("/api/v1/iam/support-sessions", body, key, "POST");
+  async assumeSupportSession(body: { consent_id: string; target_tenant_id: string }, key: string) {
+    const raw = await this.mutate<typeof body, LoginResponse>("/api/v1/iam/support-sessions", body, key, "POST");
+    return normalizeAuthSession(raw);
   }
 
   listItems(params?: { q?: string; barcode?: string; cursor?: string; limit?: number }) {

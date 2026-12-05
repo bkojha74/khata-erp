@@ -38,10 +38,14 @@ export default function LoginPage() {
       const sess = await client.login({
         identifier,
         password,
-        tenant_code: tenantCode,
-        totp_code: totpCode || undefined,
+        tenant_code: tenantCode || undefined,
+        mfa_code: totpCode || undefined,
         device_id: "web-browser"
       });
+      if (sess.needs_workspace_selection && sess.workspaces && sess.workspaces.length > 0) {
+        setStatusMsg(`Multiple workspaces found (${sess.workspaces.map((w) => w.tenant_code).join(", ")}). Enter one in Workspace Tenant Code.`);
+        return;
+      }
       setSession(sess);
       router.push("/");
     } catch (err) {
@@ -104,10 +108,9 @@ export default function LoginPage() {
               <label style={{ fontSize: 12, fontWeight: 600 }}>Workspace Tenant Code</label>
               <input
                 className="kh-input"
-                placeholder="e.g. sharma-traders-01j9a1"
+                placeholder="e.g. sharma-traders-01j9a1 (optional if 1 workspace)"
                 value={tenantCode}
                 onChange={(e) => setTenantCode(e.target.value)}
-                required
               />
             </div>
           ) : (

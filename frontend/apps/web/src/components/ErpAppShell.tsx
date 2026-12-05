@@ -19,7 +19,7 @@ export function ErpAppShell({
   branding: propBranding,
   userPermissions: propPerms,
   isPlatformManager: propPlatform,
-  todayProfitPaise = 250000,
+  todayProfitPaise,
   children
 }: AppShellProps) {
   const auth = useAuth();
@@ -28,7 +28,12 @@ export function ErpAppShell({
   const branding = propBranding ?? auth.branding;
   const userPermissions = propPerms ?? auth.session?.permissions ?? ["*"];
   const isPlatformManager =
-    propPlatform ?? Boolean(auth.session?.is_platform_manager || auth.session?.role_name === "PLATFORM_MANAGER");
+    propPlatform ??
+    Boolean(
+      auth.session?.is_platform_manager ||
+        auth.session?.role_name === "SOFTWARE_MANAGER" ||
+        auth.session?.role_name === "PLATFORM_MANAGER"
+    );
 
   const tokens = buildThemeTokens(branding);
   const cssVars = toWebCssVariables(tokens) as React.CSSProperties;
@@ -127,9 +132,16 @@ export function ErpAppShell({
         )}
 
         <header style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 20 }}>
-          <h1 style={{ margin: 0, fontSize: 22, color: "var(--brand-text)" }}>Daily Pulse &amp; Khatabook ERP</h1>
+          <div>
+            <h1 style={{ margin: 0, fontSize: 22, color: "var(--brand-text)" }}>Daily Pulse &amp; Khatabook ERP</h1>
+            <div style={{ fontSize: 11, color: auth.session ? "var(--brand-success)" : "var(--brand-muted)", marginTop: 2 }}>
+              {auth.session
+                ? `Connected to Gateway (${process.env.NEXT_PUBLIC_GATEWAY_URL || "http://localhost:8080"})`
+                : "Not signed in — showing preview layout (Sign In for live backend data)"}
+            </div>
+          </div>
           <span style={{ color: "var(--brand-primary)", fontWeight: 700, fontSize: 14 }}>
-            Today Profit: {formatPaiseINR(todayProfitPaise)}
+            Today Profit: {todayProfitPaise !== undefined ? formatPaiseINR(todayProfitPaise) : auth.session ? formatPaiseINR(0) : "Sample ₹2,500.00"}
           </span>
         </header>
         {children}

@@ -69,6 +69,34 @@ export interface Branch {
   created_at: string;
 }
 
+export interface WorkspaceMembership {
+  tenant_id: string;
+  tenant_code: string;
+  company_name: string;
+  user_id: string;
+  branch_ids: string[];
+  role_name: string;
+  status?: string;
+}
+
+export interface LoginResponse {
+  access_token?: string;
+  refresh_token?: string;
+  expires_in_seconds?: number;
+  expires_in?: number;
+  needs_workspace_selection?: boolean;
+  workspaces?: WorkspaceMembership[];
+  active_workspace?: WorkspaceMembership;
+  user_id?: string;
+  tenant_id?: string;
+  tenant_code?: string;
+  branch_id?: string;
+  role_name?: string;
+  permissions?: string[];
+  is_platform_manager?: boolean;
+  impersonator_id?: string;
+}
+
 export interface AuthSession {
   access_token: string;
   refresh_token: string;
@@ -81,7 +109,8 @@ export interface AuthSession {
   permissions: string[];
   is_platform_manager?: boolean;
   impersonator_id?: string;
-  mfa_required?: boolean;
+  needs_workspace_selection?: boolean;
+  workspaces?: WorkspaceMembership[];
 }
 
 export interface UserMember {
@@ -380,6 +409,63 @@ export function normalizeTenantBranding(t: Partial<Tenant> & { branding?: ApiTen
     accentHex: t.branding?.accent_hex || "#F59E0B",
     invoiceHeader: t.branding?.invoice_header,
     invoiceFooter: t.branding?.invoice_footer
+  };
+}
+
+/** Decodes JWT payload claims safely (for UI state only; verification happens server-side). */
+export function decodeJwtClaims(token: string): Record<string, unknown> {
+  try {
+    const parts = token.split(".");
+    if (parts.length < 2) return {};
+    const b64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
+    const padded = b64 + "=".repeat((4 - (b64.length % 4)) % 4);
+    const jsonStr =
+      typeof atob === "function"
+        ? atob(padded)
+        : Buffer.from(padded, "base64").toString("utf8");
+    return JSON.parse(jsonStr) as Record<string, unknown>;
+  } catch {
+    return {};
+  }
+}
+
+/** Normalizes iam-service LoginResult + JWT claims into AuthSession. */
+export function normalizeAuthSession(raw: LoginResponse): AuthSession {
+  const token = raw.access_token || "";
+  const claims = token ? decodeJwtClaims(token) : {};
+  const ws = raw.active_workspace;
+  const roleName =
+    raw.role_name ||
+    ws?.role_name ||
+    (typeof claims.role === "string" ? claims.role : "") ||
+    "CASHIER";
+  const prole = typeof claims.prole === "string" ? claims.prole : "";
+  const perms = Array.isArray(raw.permissions)
+    ? raw.permissions
+    : Array.isArray(claims.perms)
+      ? (claims.perms as string[])
+      : ["*"];
+
+  return {
+    access_token: token,
+    refresh_token: raw.refresh_token || "",
+    expires_in: raw.expires_in_seconds ?? raw.expires_in ?? 900,
+    user_id: raw.user_id || ws?.user_id || (typeof claims.sub === "string" ? claims.sub : ""),
+    tenant_id: raw.tenant_id || ws?.tenant_id || (typeof claims.tid === "string" ? claims.tid : ""),
+    tenant_code: raw.tenant_code || ws?.tenant_code || (typeof claims.tcode === "string" ? claims.tcode : ""),
+    branch_id:
+      raw.branch_id ||
+      ws?.branch_ids?.[0] ||
+      (typeof claims.bid === "string" ? claims.bid : "") ||
+      "default",
+    role_name: roleName,
+    permissions: perms,
+    is_platform_manager:
+      raw.is_platform_manager ??
+      (prole === "SOFTWARE_MANAGER" || roleName === "SOFTWARE_MANAGER" || roleName === "PLATFORM_MANAGER"),
+    impersonator_id: raw.impersonator_id || (typeof claims.imp === "string" ? claims.imp : undefined),
+    needs_workspace_selection: raw.needs_workspace_selection,
+    workspaces: raw.workspaces
   };
 }
 

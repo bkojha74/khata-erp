@@ -97,12 +97,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       ]);
       if (brRes.status === "fulfilled" && brRes.value.branches) {
         setBranches(brRes.value.branches);
+        const def = brRes.value.branches.find((b) => b.is_default) ?? brRes.value.branches[0];
+        if (def && (!activeBranchId || activeBranchId === "default")) {
+          setActiveBranchId(def.branch_id);
+        }
       }
       if (tenantInfo.status === "fulfilled") {
         setBranding(normalizeTenantBranding(tenantInfo.value));
       } else {
         const b = await api.getBranding();
-        setBranding((prev) => ({ ...prev, ...b, tenantCode: session.tenant_code }));
+        setBranding(b);
       }
     } catch {
       // stay resilient if offline
