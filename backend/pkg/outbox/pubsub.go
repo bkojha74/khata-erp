@@ -6,10 +6,12 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -19,6 +21,10 @@ type PubSubHTTPPublisher struct {
 	ProjectID string
 	AuthToken string
 	Client    *http.Client
+
+	tokMu     sync.Mutex
+	cachedTok string
+	tokExpiry time.Time
 }
 
 func NewPubSubHTTPPublisher(projectID, emulatorHost, authToken string) *PubSubHTTPPublisher {
@@ -76,6 +82,7 @@ func (p *PubSubHTTPPublisher) Publish(ctx context.Context, evt Event) error {
 				"data": base64.StdEncoding.EncodeToString(evt.Payload),
 				"attributes": map[string]string{
 					"event_id":     evt.EventID,
+					"topic":        evt.Topic,
 					"tenant_id":    evt.TenantID,
 					"event_type":   evt.EventType,
 					"aggregate_id": evt.AggregateID,
@@ -95,8 +102,8 @@ func (p *PubSubHTTPPublisher) Publish(ctx context.Context, evt Event) error {
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	if p.AuthToken != "" {
-		req.Header.Set("Authorization", "Bearer "+p.AuthToken)
+	if tok := p.bearerToken(ctx); tok != "" {
+		req.Header.Set("Authorization", "Bearer "+tok)
 	}
 	resp, err := p.Client.Do(req)
 	if err != nil {
@@ -107,6 +114,113 @@ func (p *PubSubHTTPPublisher) Publish(ctx context.Context, evt Event) error {
 		return fmt.Errorf("pubsub publish %s returned %d", evt.Topic, resp.StatusCode)
 	}
 	return nil
+}
+
+func (p *PubSubHTTPPublisher) bearerToken(ctx context.Context) string {
+	if p.AuthToken != "" {
+		return p.AuthToken
+	}
+	if !strings.HasPrefix(p.BaseURL, "https://pubsub.googleapis.com") {
+		return ""
+	}
+	p.tokMu.Lock()
+	defer p.tokMu.Unlock()
+	if p.cachedTok != "" && time.Now().Add(30*time.Second).Before(p.tokExpiry) {
+		return p.cachedTok
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token", nil)
+	if err != nil {
+		return ""
+	}
+	req.Header.Set("Metadata-Flavor", "Google")
+	resp, err := p.Client.Do(req)
+	if err != nil {
+		return ""
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return ""
+	}
+	var res struct {
+		AccessToken string `json:"access_token"`
+		ExpiresIn   int    `json:"expires_in"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&res); err != nil || res.AccessToken == "" {
+		return ""
+	}
+	p.cachedTok = res.AccessToken
+	if res.ExpiresIn <= 60 {
+		res.ExpiresIn = 300
+	}
+	p.tokExpiry = time.Now().Add(time.Duration(res.ExpiresIn) * time.Second)
+	return p.cachedTok
+}
+
+// PubSubPushEnvelope mirrors the HTTP push payload delivered by GCP Pub/Sub subscriptions.
+type PubSubPushEnvelope struct {
+	Subscription string `json:"subscription"`
+	Message      struct {
+		MessageID  string            `json:"messageId"`
+		Data       string            `json:"data"`
+		Attributes map[string]string `json:"attributes"`
+	} `json:"message"`
+}
+
+// DecodePubSubPush parses a Pub/Sub push request body into a normalized Event.
+func DecodePubSubPush(r io.Reader) (Event, error) {
+	var env PubSubPushEnvelope
+	if err := json.NewDecoder(r).Decode(&env); err != nil {
+		return Event{}, err
+	}
+	var payload []byte
+	if env.Message.Data != "" {
+		dec, err := base64.StdEncoding.DecodeString(env.Message.Data)
+		if err != nil {
+			return Event{}, err
+		}
+		payload = dec
+	}
+	attrs := env.Message.Attributes
+	evt := Event{
+		EventID:     attrs["event_id"],
+		Topic:       attrs["topic"],
+		TenantID:    attrs["tenant_id"],
+		EventType:   attrs["event_type"],
+		AggregateID: attrs["aggregate_id"],
+		TxnID:       attrs["txn_id"],
+		TraceID:     attrs["trace_id"],
+		Payload:     payload,
+	}
+	if (evt.EventType == "" || evt.TenantID == "") && len(payload) > 0 {
+		var embedded Event
+		if json.Unmarshal(payload, &embedded) == nil && embedded.EventType != "" {
+			if evt.EventID == "" {
+				evt.EventID = embedded.EventID
+			}
+			if evt.Topic == "" {
+				evt.Topic = embedded.Topic
+			}
+			if evt.TenantID == "" {
+				evt.TenantID = embedded.TenantID
+			}
+			if evt.EventType == "" {
+				evt.EventType = embedded.EventType
+			}
+			if evt.AggregateID == "" {
+				evt.AggregateID = embedded.AggregateID
+			}
+			if evt.TxnID == "" {
+				evt.TxnID = embedded.TxnID
+			}
+			if evt.TraceID == "" {
+				evt.TraceID = embedded.TraceID
+			}
+			if len(embedded.Payload) > 0 {
+				evt.Payload = embedded.Payload
+			}
+		}
+	}
+	return evt, nil
 }
 
 // LogBrokerPublisher logs events locally when no Pub/Sub emulator/cloud endpoint is configured.

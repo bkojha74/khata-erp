@@ -1,13 +1,20 @@
 package application
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
+	"net/http"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/khata-erp/backend/pkg/audit"
+	"github.com/khata-erp/backend/pkg/db"
+	"github.com/khata-erp/backend/pkg/outbox"
 	"github.com/khata-erp/backend/pkg/tenant"
 	"github.com/khata-erp/backend/pkg/ulid"
 )
@@ -30,6 +37,11 @@ type Repository interface {
 	Query(ctx context.Context, filter AuditFilter) ([]audit.Event, error)
 }
 
+type NotificationRepository interface {
+	SaveNotification(ctx context.Context, rec NotificationReceipt) error
+	ListNotifications(ctx context.Context, tenantID, channel string, limit int) ([]NotificationReceipt, error)
+}
+
 type NotificationChannel string
 
 const (
@@ -46,15 +58,16 @@ type ReminderInput struct {
 }
 
 type NotificationReceipt struct {
-	NotificationID string              `json:"notification_id"`
-	TenantID       string              `json:"tenant_id"`
-	Channel        NotificationChannel `json:"channel"`
-	Recipient      string              `json:"recipient"`
-	CustomerID     string              `json:"customer_id"`
-	Message        string              `json:"message"`
-	Status         string              `json:"status"`
-	TraceID        string              `json:"trace_id"`
-	SentAt         time.Time           `json:"sent_at"`
+	NotificationID string              `json:"notification_id" bson:"_id"`
+	TenantID       string              `json:"tenant_id" bson:"tenant_id"`
+	Channel        NotificationChannel `json:"channel" bson:"channel"`
+	Recipient      string              `json:"recipient" bson:"recipient"`
+	CustomerID     string              `json:"customer_id" bson:"customer_id"`
+	Message        string              `json:"message" bson:"message"`
+	Status         string              `json:"status" bson:"status"`
+	ErrorMessage   string              `json:"error_message,omitempty" bson:"error_message,omitempty"`
+	TraceID        string              `json:"trace_id" bson:"trace_id"`
+	SentAt         time.Time           `json:"sent_at" bson:"sent_at"`
 }
 
 type NotificationSender interface {
@@ -77,13 +90,85 @@ func (m *MemoryNotificationSender) Send(_ context.Context, rec NotificationRecei
 	return nil
 }
 
+// WebhookNotificationSender dispatches notifications to configured HTTP webhook providers
+// and falls back to structured logging for unconfigured channels.
+type WebhookNotificationSender struct {
+	ChannelURLs map[NotificationChannel]string
+	BearerToken string
+	Client      *http.Client
+	Logger      *slog.Logger
+}
+
+func (w *WebhookNotificationSender) Send(ctx context.Context, rec NotificationReceipt) error {
+	endpoint := strings.TrimSpace(w.ChannelURLs[rec.Channel])
+	if endpoint == "" {
+		if w.Logger != nil {
+			w.Logger.Info("notification dispatched (log fallback)",
+				"channel", rec.Channel,
+				"tenant_id", rec.TenantID,
+				"notification_id", rec.NotificationID,
+			)
+		}
+		return nil
+	}
+	payload, err := json.Marshal(rec)
+	if err != nil {
+		return err
+	}
+	client := w.Client
+	if client == nil {
+		client = &http.Client{Timeout: 5 * time.Second}
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if w.BearerToken != "" {
+		req.Header.Set("Authorization", "Bearer "+w.BearerToken)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode >= 300 {
+		return fmt.Errorf("notification provider %s returned status %d", rec.Channel, resp.StatusCode)
+	}
+	return nil
+}
+
 type Service struct {
-	repo   Repository
-	sender NotificationSender
+	repo        Repository
+	sender      NotificationSender
+	txRunner    db.TxRunner
+	chainMu     sync.Mutex
+	tenantLocks map[string]*sync.Mutex
 }
 
 func NewService(repo Repository, sender NotificationSender) *Service {
-	return &Service{repo: repo, sender: sender}
+	return &Service{
+		repo:        repo,
+		sender:      sender,
+		tenantLocks: make(map[string]*sync.Mutex),
+	}
+}
+
+func (s *Service) WithTxRunner(runner db.TxRunner) *Service {
+	s.txRunner = runner
+	return s
+}
+
+func (s *Service) lockTenantChain(tenantID string) func() {
+	s.chainMu.Lock()
+	mu, ok := s.tenantLocks[tenantID]
+	if !ok {
+		mu = &sync.Mutex{}
+		s.tenantLocks[tenantID] = mu
+	}
+	s.chainMu.Unlock()
+	mu.Lock()
+	return mu.Unlock
 }
 
 // RecordEvent seals an audit event into the tenant's append-only hash chain.
@@ -110,16 +195,29 @@ func (s *Service) RecordEvent(ctx context.Context, evt audit.Event) (audit.Event
 	if evt.TimestampUTC.IsZero() {
 		evt.TimestampUTC = time.Now().UTC()
 	}
-	lastHash, err := s.repo.LastHash(ctx, evt.TenantID)
-	if err != nil {
-		return audit.Event{}, err
+
+	unlock := s.lockTenantChain(evt.TenantID)
+	defer unlock()
+
+	run := func(opCtx context.Context) error {
+		lastHash, err := s.repo.LastHash(opCtx, evt.TenantID)
+		if err != nil {
+			return err
+		}
+		if evt.PrevAuditHash == "" && lastHash != "" {
+			evt.PrevAuditHash = lastHash
+		}
+		evt.IntegrityHash = audit.ComputeHash(evt)
+		return s.repo.Append(opCtx, evt)
 	}
-	if evt.PrevAuditHash == "" && lastHash != "" {
-		evt.PrevAuditHash = lastHash
-	}
-	evt.IntegrityHash = audit.ComputeHash(evt)
-	if err := s.repo.Append(ctx, evt); err != nil {
-		return audit.Event{}, err
+	if s.txRunner != nil {
+		if err := s.txRunner.WithTransaction(ctx, run); err != nil {
+			return audit.Event{}, err
+		}
+	} else {
+		if err := run(ctx); err != nil {
+			return audit.Event{}, err
+		}
 	}
 	return evt, nil
 }
@@ -138,11 +236,15 @@ func (s *Service) ListEvents(ctx context.Context, entityType, txnID string, limi
 }
 
 func (s *Service) VerifyTenantChain(ctx context.Context) (int, error) {
+	return s.VerifyTenantChainWindow(ctx, 0)
+}
+
+func (s *Service) VerifyTenantChainWindow(ctx context.Context, limit int) (int, error) {
 	tenantID, err := tenant.MustTenantID(ctx)
 	if err != nil {
 		return 0, err
 	}
-	events, err := s.repo.Query(ctx, AuditFilter{TenantID: tenantID})
+	events, err := s.repo.Query(ctx, AuditFilter{TenantID: tenantID, Limit: limit})
 	if err != nil {
 		return 0, err
 	}
@@ -178,7 +280,17 @@ func (s *Service) SendReminder(ctx context.Context, in ReminderInput) (Notificat
 		SentAt:         time.Now().UTC(),
 	}
 	if err := s.sender.Send(ctx, rec); err != nil {
-		return NotificationReceipt{}, err
+		rec.Status = "FAILED"
+		rec.ErrorMessage = err.Error()
+		if nr, ok := s.repo.(NotificationRepository); ok {
+			_ = nr.SaveNotification(ctx, rec)
+		}
+		return rec, err
+	}
+	if nr, ok := s.repo.(NotificationRepository); ok {
+		if err := nr.SaveNotification(ctx, rec); err != nil {
+			return NotificationReceipt{}, err
+		}
 	}
 
 	evt, err := audit.BuildEvent(ctx, "REMINDER_SENT", "notification", rec.NotificationID, rec.NotificationID, nil, map[string]any{
@@ -189,4 +301,48 @@ func (s *Service) SendReminder(ctx context.Context, in ReminderInput) (Notificat
 		_, _ = s.RecordEvent(ctx, evt)
 	}
 	return rec, nil
+}
+
+func (s *Service) ListNotifications(ctx context.Context, channel string, limit int) ([]NotificationReceipt, error) {
+	tenantID, err := tenant.MustTenantID(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if nr, ok := s.repo.(NotificationRepository); ok {
+		return nr.ListNotifications(ctx, tenantID, channel, limit)
+	}
+	if mem, ok := s.sender.(*MemoryNotificationSender); ok {
+		mem.mu.RLock()
+		defer mem.mu.RUnlock()
+		var out []NotificationReceipt
+		for _, rec := range mem.Receipts {
+			if rec.TenantID == tenantID && (channel == "" || string(rec.Channel) == channel) {
+				out = append(out, rec)
+			}
+		}
+		return out, nil
+	}
+	return nil, nil
+}
+
+// HandlePubSubEvent seals an outbox audit or domain event delivered via Pub/Sub push.
+func (s *Service) HandlePubSubEvent(ctx context.Context, evt outbox.Event) (audit.Event, error) {
+	if len(evt.Payload) > 0 {
+		var ae audit.Event
+		if json.Unmarshal(evt.Payload, &ae) == nil && ae.Action != "" && ae.TenantID != "" {
+			return s.RecordEvent(ctx, ae)
+		}
+	}
+	ae := audit.Event{
+		AuditID:      ulid.New(),
+		TenantID:     evt.TenantID,
+		TraceID:      evt.TraceID,
+		TxnID:        evt.TxnID,
+		Action:       evt.EventType,
+		EntityType:   evt.Topic,
+		EntityID:     evt.AggregateID,
+		AfterState:   evt.Payload,
+		TimestampUTC: time.Now().UTC(),
+	}
+	return s.RecordEvent(ctx, ae)
 }

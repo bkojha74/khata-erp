@@ -9,8 +9,10 @@ import (
 
 	"github.com/khata-erp/backend/pkg/audit"
 	"github.com/khata-erp/backend/pkg/auth"
+	"github.com/khata-erp/backend/pkg/cache"
 	"github.com/khata-erp/backend/pkg/db"
 	"github.com/khata-erp/backend/pkg/httpx"
+	"github.com/khata-erp/backend/pkg/idempotency"
 	"github.com/khata-erp/backend/pkg/outbox"
 	"github.com/khata-erp/backend/pkg/telemetry"
 	grpcadapter "github.com/khata-erp/backend/services/khatabook-service/internal/adapters/grpc"
@@ -32,6 +34,8 @@ func main() {
 	var repo application.Repository = memory.NewRepo()
 	var seq db.SequenceGenerator = db.NewMemorySequenceGenerator()
 	var obStore outbox.Store = outbox.NewMemoryStore()
+	var idemStore idempotency.Store = idempotency.NewMemoryStore()
+	var txRunner db.TxRunner = db.NoopTxRunner{}
 
 	if mongoURI := os.Getenv("MONGODB_URI"); mongoURI != "" {
 		client, database, err := db.ConnectMongo(context.Background(), db.AtlasPSCConfig{
@@ -44,15 +48,28 @@ func main() {
 		}
 		defer func() { _ = client.Disconnect(context.Background()) }()
 		_ = db.EnsureCoreIndexes(context.Background(), database)
-		repo = mongoadapter.NewRepo(database)
+		repo = mongoadapter.NewRepoWithKey(database, secrets.BlindIndexKey)
 		seq = db.NewMongoSequenceGenerator(database)
 		obStore = db.NewMongoOutboxStore(database)
+		idemStore = db.NewMongoIdempotencyStore(database)
+		txRunner = db.NewMongoTxRunner(client)
 		logger.Info("using mongodb repository")
+	}
+
+	if redisAddr := os.Getenv("REDIS_ADDR"); redisAddr != "" {
+		rs := cache.NewRedisStore(cache.RedisConfig{
+			Addr:     redisAddr,
+			Password: os.Getenv("REDIS_PASSWORD"),
+			UseTLS:   os.Getenv("REDIS_TLS") == "true",
+		})
+		if err := rs.Ping(context.Background()); err == nil {
+			idemStore = idempotency.NewCacheStore(rs, 0)
+		}
 	}
 
 	var audPub audit.Publisher = audit.NewMemoryPublisher()
 	if audURL := os.Getenv("AUDIT_SERVICE_URL"); audURL != "" {
-		audPub = &audit.HTTPPublisher{BaseURL: audURL}
+		audPub = &audit.HTTPPublisher{BaseURL: audURL, InternalSecret: secrets.InternalAuthSecret}
 	}
 
 	var broker outbox.BrokerPublisher = outbox.LogBrokerPublisher{Logger: logger}
@@ -63,7 +80,7 @@ func main() {
 	defer cancelRelay()
 	outbox.StartRelayLoop(relayCtx, 2*time.Second, 50, outbox.NewRelay(obStore, broker), logger)
 
-	svc := application.NewService(repo, seq, audPub, obStore)
+	svc := application.NewService(repo, seq, audPub, obStore).WithTxRunner(txRunner).WithBlindIndexKey(secrets.BlindIndexKey)
 
 	grpcPort := os.Getenv("GRPC_PORT")
 	if grpcPort == "" {
@@ -86,7 +103,7 @@ func main() {
 	}
 
 	mux := http.NewServeMux()
-	httpadapter.RegisterRoutesWithSecret(mux, svc, tm, secrets.InternalAuthSecret)
+	httpadapter.RegisterRoutesWithIdempotency(mux, svc, tm, idemStore, secrets.InternalAuthSecret)
 
 	addr := ":8085"
 	if p := os.Getenv("PORT"); p != "" {

@@ -3,9 +3,11 @@ package application
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/khata-erp/backend/pkg/audit"
+	"github.com/khata-erp/backend/pkg/auth"
 	"github.com/khata-erp/backend/pkg/db"
 	"github.com/khata-erp/backend/pkg/gst"
 	"github.com/khata-erp/backend/pkg/outbox"
@@ -31,12 +33,27 @@ type Repository interface {
 
 	SaveReservation(ctx context.Context, res domain.StockReservation) error
 	GetReservationByTxn(ctx context.Context, tenantID, txnID string) (domain.StockReservation, error)
+	ListExpiredReservations(ctx context.Context, before time.Time) ([]domain.StockReservation, error)
 
 	SaveSupplier(ctx context.Context, s domain.Supplier) error
 	GetSupplier(ctx context.Context, tenantID, supplierID string) (domain.Supplier, error)
 	ListSuppliers(ctx context.Context, tenantID string) ([]domain.Supplier, error)
 
 	SavePurchaseBill(ctx context.Context, bill domain.PurchaseBill) error
+	ListPurchaseBills(ctx context.Context, tenantID, businessDate string) ([]domain.PurchaseBill, error)
+}
+
+type QuotaChecker interface {
+	CheckQuota(ctx context.Context, tenantID, resource string, currentCount int) error
+}
+
+type UpdateItemInput struct {
+	Name              *string `json:"name,omitempty"`
+	Barcode           *string `json:"barcode,omitempty"`
+	Category          *string `json:"category,omitempty"`
+	SellingPricePaise *int64  `json:"selling_price_paise,omitempty"`
+	ReorderLevelMilli *int64  `json:"reorder_level_milli,omitempty"`
+	Active            *bool   `json:"active,omitempty"`
 }
 
 type CreateItemInput struct {
@@ -106,20 +123,53 @@ type ReturnRestoreLine struct {
 }
 
 type Service struct {
-	repo   Repository
-	seq    db.SequenceGenerator
-	audit  audit.Publisher
-	outbox outbox.Store
+	repo     Repository
+	seq      db.SequenceGenerator
+	audit    audit.Publisher
+	outbox   outbox.Store
+	tx       db.TxRunner
+	quota    QuotaChecker
+	blindKey []byte
 }
 
 func NewService(repo Repository, seq db.SequenceGenerator, aud audit.Publisher, ob outbox.Store) *Service {
-	return &Service{repo: repo, seq: seq, audit: aud, outbox: ob}
+	return &Service{repo: repo, seq: seq, audit: aud, outbox: ob, tx: db.NoopTxRunner{}}
+}
+
+func (s *Service) WithTxRunner(tx db.TxRunner) *Service {
+	if tx != nil {
+		s.tx = tx
+	}
+	return s
+}
+
+func (s *Service) WithQuotaChecker(q QuotaChecker) *Service {
+	s.quota = q
+	return s
+}
+
+func (s *Service) WithBlindIndexKey(key []byte) *Service {
+	s.blindKey = key
+	return s
+}
+
+func (s *Service) txRunner() db.TxRunner {
+	if s.tx == nil {
+		return db.NoopTxRunner{}
+	}
+	return s.tx
 }
 
 func (s *Service) CreateItem(ctx context.Context, in CreateItemInput) (domain.Item, error) {
 	sc, err := tenant.FromContext(ctx)
 	if err != nil {
 		return domain.Item{}, err
+	}
+	if s.quota != nil {
+		existing, _ := s.repo.ListItems(ctx, sc.TenantID, sc.BranchID)
+		if err := s.quota.CheckQuota(ctx, sc.TenantID, "skus", len(existing)); err != nil {
+			return domain.Item{}, err
+		}
 	}
 	if in.TaxCategory == "" {
 		in.TaxCategory = string(gst.CatTaxable)
@@ -185,6 +235,65 @@ func (s *Service) ListItems(ctx context.Context) ([]domain.Item, error) {
 	return s.repo.ListItems(ctx, sc.TenantID, sc.BranchID)
 }
 
+func (s *Service) SearchItems(ctx context.Context, query, barcode string) ([]domain.Item, error) {
+	items, err := s.ListItems(ctx)
+	if err != nil {
+		return nil, err
+	}
+	q := strings.ToLower(strings.TrimSpace(query))
+	bc := strings.TrimSpace(barcode)
+	if q == "" && bc == "" {
+		return items, nil
+	}
+	out := make([]domain.Item, 0, len(items))
+	for _, it := range items {
+		if bc != "" && it.Barcode == bc {
+			out = append(out, it)
+			continue
+		}
+		if q != "" && (strings.Contains(strings.ToLower(it.Name), q) || strings.Contains(strings.ToLower(it.SKU), q) || strings.Contains(strings.ToLower(it.Barcode), q)) {
+			out = append(out, it)
+		}
+	}
+	return out, nil
+}
+
+func (s *Service) UpdateItem(ctx context.Context, itemID string, in UpdateItemInput) (domain.Item, error) {
+	sc, err := tenant.FromContext(ctx)
+	if err != nil {
+		return domain.Item{}, err
+	}
+	it, err := s.repo.GetItem(ctx, sc.TenantID, itemID)
+	if err != nil {
+		return domain.Item{}, err
+	}
+	before := it
+	if in.Name != nil {
+		it.Name = strings.TrimSpace(*in.Name)
+	}
+	if in.Barcode != nil {
+		it.Barcode = strings.TrimSpace(*in.Barcode)
+	}
+	if in.Category != nil {
+		it.Category = strings.TrimSpace(*in.Category)
+	}
+	if in.SellingPricePaise != nil {
+		it.SellingPricePaise = *in.SellingPricePaise
+	}
+	if in.ReorderLevelMilli != nil {
+		it.ReorderLevelMilli = *in.ReorderLevelMilli
+	}
+	if in.Active != nil {
+		it.Active = *in.Active
+	}
+	it.UpdatedAt = time.Now().UTC()
+	if err := s.repo.SaveItem(ctx, it); err != nil {
+		return domain.Item{}, err
+	}
+	s.emitAudit(ctx, "ITEM_UPDATED", "item", it.ItemID, it.ItemID, before, it)
+	return it, nil
+}
+
 func (s *Service) LowStockItems(ctx context.Context) ([]domain.Item, error) {
 	items, err := s.ListItems(ctx)
 	if err != nil {
@@ -214,6 +323,9 @@ func (s *Service) CreateSupplier(ctx context.Context, in CreateSupplierInput) (d
 		StateCode:  in.StateCode,
 		Active:     true,
 		CreatedAt:  time.Now().UTC(),
+	}
+	if len(s.blindKey) > 0 {
+		sup.PhoneHash = auth.BlindIndexHMAC(s.blindKey, in.Phone)
 	}
 	if err := s.repo.SaveSupplier(ctx, sup); err != nil {
 		return domain.Supplier{}, err
@@ -263,62 +375,68 @@ func (s *Service) RecordPurchaseBill(ctx context.Context, in RecordPurchaseInput
 		CreatedAt:         time.Now().UTC(),
 	}
 
-	for _, lineIn := range in.Lines {
-		item, err := s.repo.GetItem(ctx, sc.TenantID, lineIn.ItemID)
-		if err != nil {
-			return domain.PurchaseBill{}, err
+	if err := s.txRunner().WithTransaction(ctx, func(txCtx context.Context) error {
+		for _, lineIn := range in.Lines {
+			item, err := s.repo.GetItem(txCtx, sc.TenantID, lineIn.ItemID)
+			if err != nil {
+				return err
+			}
+			taxRes, err := gst.CalculateLineWithRegime(gst.LineInput{
+				ItemID:         item.ItemID,
+				HSNCode:        item.HSNCode,
+				TaxCategory:    gst.TaxCategory(item.TaxCategory),
+				QtyMilli:       lineIn.QtyMilli,
+				UnitPricePaise: lineIn.UnitCostPaise,
+				GSTRateBps:     item.GSTRateBps,
+				CessBps:        item.CessBps,
+			}, sup.StateCode, in.BuyerStateCode, gst.RegimeRegular)
+			if err != nil {
+				return err
+			}
+			item.ApplyPurchaseIn(lineIn.QtyMilli, lineIn.UnitCostPaise)
+			if err := s.repo.SaveItem(txCtx, item); err != nil {
+				return err
+			}
+			if err := s.repo.AppendMovement(txCtx, domain.StockMovement{
+				MovementID:        ulid.New(),
+				TenantID:          sc.TenantID,
+				BranchID:          sc.BranchID,
+				ItemID:            item.ItemID,
+				TxnID:             in.TxnID,
+				Type:              domain.MovePurchaseIn,
+				QtyDeltaMilli:     lineIn.QtyMilli,
+				BalanceAfterMilli: item.CurrentStockMilli,
+				UnitCostPaise:     lineIn.UnitCostPaise,
+				ReasonCode:        "PURCHASE_BILL:" + docNo,
+				ActorID:           sc.ActorID,
+				CreatedAt:         bill.CreatedAt,
+			}); err != nil {
+				return err
+			}
+			bill.Lines = append(bill.Lines, domain.PurchaseLine{
+				ItemID:         item.ItemID,
+				QtyMilli:       lineIn.QtyMilli,
+				UnitCostPaise:  lineIn.UnitCostPaise,
+				TaxablePaise:   taxRes.TaxablePaise,
+				CGSTPaise:      taxRes.CGSTPaise,
+				SGSTPaise:      taxRes.SGSTPaise,
+				IGSTPaise:      taxRes.IGSTPaise,
+				CessPaise:      taxRes.CessPaise,
+				LineTotalPaise: taxRes.LineTotalPaise,
+			})
+			bill.TaxableTotalPaise += taxRes.TaxablePaise
+			bill.ITCTaxTotalPaise += taxRes.TotalTaxPaise + taxRes.CessPaise
+			bill.GrandTotalPaise += taxRes.LineTotalPaise
 		}
-		taxRes, err := gst.CalculateLineWithRegime(gst.LineInput{
-			ItemID:         item.ItemID,
-			HSNCode:        item.HSNCode,
-			TaxCategory:    gst.TaxCategory(item.TaxCategory),
-			QtyMilli:       lineIn.QtyMilli,
-			UnitPricePaise: lineIn.UnitCostPaise,
-			GSTRateBps:     item.GSTRateBps,
-			CessBps:        item.CessBps,
-		}, sup.StateCode, in.BuyerStateCode, gst.RegimeRegular)
-		if err != nil {
-			return domain.PurchaseBill{}, err
-		}
-		item.ApplyPurchaseIn(lineIn.QtyMilli, lineIn.UnitCostPaise)
-		if err := s.repo.SaveItem(ctx, item); err != nil {
-			return domain.PurchaseBill{}, err
-		}
-		_ = s.repo.AppendMovement(ctx, domain.StockMovement{
-			MovementID:        ulid.New(),
-			TenantID:          sc.TenantID,
-			BranchID:          sc.BranchID,
-			ItemID:            item.ItemID,
-			TxnID:             in.TxnID,
-			Type:              domain.MovePurchaseIn,
-			QtyDeltaMilli:     lineIn.QtyMilli,
-			BalanceAfterMilli: item.CurrentStockMilli,
-			UnitCostPaise:     lineIn.UnitCostPaise,
-			ReasonCode:        "PURCHASE_BILL:" + docNo,
-			ActorID:           sc.ActorID,
-			CreatedAt:         bill.CreatedAt,
-		})
-		bill.Lines = append(bill.Lines, domain.PurchaseLine{
-			ItemID:         item.ItemID,
-			QtyMilli:       lineIn.QtyMilli,
-			UnitCostPaise:  lineIn.UnitCostPaise,
-			TaxablePaise:   taxRes.TaxablePaise,
-			CGSTPaise:      taxRes.CGSTPaise,
-			SGSTPaise:      taxRes.SGSTPaise,
-			IGSTPaise:      taxRes.IGSTPaise,
-			CessPaise:      taxRes.CessPaise,
-			LineTotalPaise: taxRes.LineTotalPaise,
-		})
-		bill.TaxableTotalPaise += taxRes.TaxablePaise
-		bill.ITCTaxTotalPaise += taxRes.TotalTaxPaise + taxRes.CessPaise
-		bill.GrandTotalPaise += taxRes.LineTotalPaise
-	}
 
-	if in.PaymentMode == "CREDIT_PAYABLE" {
-		sup.PayableBalancePaise += bill.GrandTotalPaise
-		_ = s.repo.SaveSupplier(ctx, sup)
-	}
-	if err := s.repo.SavePurchaseBill(ctx, bill); err != nil {
+		if in.PaymentMode == "CREDIT_PAYABLE" {
+			sup.PayableBalancePaise += bill.GrandTotalPaise
+			if err := s.repo.SaveSupplier(txCtx, sup); err != nil {
+				return err
+			}
+		}
+		return s.repo.SavePurchaseBill(txCtx, bill)
+	}); err != nil {
 		return domain.PurchaseBill{}, err
 	}
 	s.emitAudit(ctx, "PURCHASE_RECORDED", "purchase_bill", bill.PurchaseID, bill.TxnID, nil, bill)
@@ -543,6 +661,34 @@ func (s *Service) ListMovements(ctx context.Context, itemID string) ([]domain.St
 		return nil, err
 	}
 	return s.repo.ListMovements(ctx, tid, itemID)
+}
+
+func (s *Service) ListPurchaseBills(ctx context.Context, businessDate string) ([]domain.PurchaseBill, error) {
+	tid, err := tenant.MustTenantID(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return s.repo.ListPurchaseBills(ctx, tid, businessDate)
+}
+
+// ReleaseExpiredReservations releases timed-out stock reservations whose Saga never completed.
+func (s *Service) ReleaseExpiredReservations(ctx context.Context) (int, error) {
+	expired, err := s.repo.ListExpiredReservations(ctx, time.Now().UTC())
+	if err != nil {
+		return 0, err
+	}
+	released := 0
+	for _, res := range expired {
+		tCtx := tenant.WithContext(ctx, tenant.SecurityContext{
+			TenantID: res.TenantID,
+			BranchID: res.BranchID,
+			ActorID:  "reservation-sweeper",
+		})
+		if _, err := s.ReleaseReservation(tCtx, res.TxnID); err == nil {
+			released++
+		}
+	}
+	return released, nil
 }
 
 func (s *Service) emitAudit(ctx context.Context, action, entityType, entityID, txnID string, before, after any) {

@@ -1,7 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"os"
@@ -9,16 +12,44 @@ import (
 
 	"github.com/khata-erp/backend/pkg/audit"
 	"github.com/khata-erp/backend/pkg/auth"
+	"github.com/khata-erp/backend/pkg/cache"
 	"github.com/khata-erp/backend/pkg/db"
 	"github.com/khata-erp/backend/pkg/httpx"
+	"github.com/khata-erp/backend/pkg/idempotency"
 	"github.com/khata-erp/backend/pkg/outbox"
 	"github.com/khata-erp/backend/pkg/telemetry"
+	"github.com/khata-erp/backend/pkg/tenant"
 	grpcadapter "github.com/khata-erp/backend/services/inventory-service/internal/adapters/grpc"
 	httpadapter "github.com/khata-erp/backend/services/inventory-service/internal/adapters/http"
 	"github.com/khata-erp/backend/services/inventory-service/internal/adapters/memory"
 	mongoadapter "github.com/khata-erp/backend/services/inventory-service/internal/adapters/mongo"
 	"github.com/khata-erp/backend/services/inventory-service/internal/application"
 )
+
+type httpQuotaChecker struct {
+	baseURL        string
+	internalSecret []byte
+	client         *http.Client
+}
+
+func (q *httpQuotaChecker) CheckQuota(ctx context.Context, tenantID, resource string, currentCount int) error {
+	raw, _ := json.Marshal(map[string]any{"resource": resource, "current_count": currentCount})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, q.baseURL+"/internal/v1/tenants/quota/check", bytes.NewReader(raw))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	auth.InjectSignedSecurityHeaders(req.Header, tenant.SecurityContext{TenantID: tenantID, ActorID: "inventory-service"}, q.internalSecret)
+	resp, err := q.client.Do(req)
+	if err != nil {
+		return nil
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode == http.StatusConflict {
+		return fmt.Errorf("tenant %s quota exceeded for %s", tenantID, resource)
+	}
+	return nil
+}
 
 func main() {
 	logger := telemetry.NewLogger("inventory-service")
@@ -32,6 +63,8 @@ func main() {
 	var repo application.Repository = memory.NewRepo()
 	var seq db.SequenceGenerator = db.NewMemorySequenceGenerator()
 	var obStore outbox.Store = outbox.NewMemoryStore()
+	var idemStore idempotency.Store = idempotency.NewMemoryStore()
+	var txRunner db.TxRunner = db.NoopTxRunner{}
 
 	if mongoURI := os.Getenv("MONGODB_URI"); mongoURI != "" {
 		client, database, err := db.ConnectMongo(context.Background(), db.AtlasPSCConfig{
@@ -47,12 +80,25 @@ func main() {
 		repo = mongoadapter.NewRepo(database)
 		seq = db.NewMongoSequenceGenerator(database)
 		obStore = db.NewMongoOutboxStore(database)
+		idemStore = db.NewMongoIdempotencyStore(database)
+		txRunner = db.NewMongoTxRunner(client)
 		logger.Info("using mongodb repository")
+	}
+
+	if redisAddr := os.Getenv("REDIS_ADDR"); redisAddr != "" {
+		rs := cache.NewRedisStore(cache.RedisConfig{
+			Addr:     redisAddr,
+			Password: os.Getenv("REDIS_PASSWORD"),
+			UseTLS:   os.Getenv("REDIS_TLS") == "true",
+		})
+		if err := rs.Ping(context.Background()); err == nil {
+			idemStore = idempotency.NewCacheStore(rs, 0)
+		}
 	}
 
 	var audPub audit.Publisher = audit.NewMemoryPublisher()
 	if audURL := os.Getenv("AUDIT_SERVICE_URL"); audURL != "" {
-		audPub = &audit.HTTPPublisher{BaseURL: audURL}
+		audPub = &audit.HTTPPublisher{BaseURL: audURL, InternalSecret: secrets.InternalAuthSecret}
 	}
 
 	var broker outbox.BrokerPublisher = outbox.LogBrokerPublisher{Logger: logger}
@@ -63,7 +109,31 @@ func main() {
 	defer cancelRelay()
 	outbox.StartRelayLoop(relayCtx, 2*time.Second, 50, outbox.NewRelay(obStore, broker), logger)
 
-	svc := application.NewService(repo, seq, audPub, obStore)
+	svc := application.NewService(repo, seq, audPub, obStore).WithTxRunner(txRunner).WithBlindIndexKey(secrets.BlindIndexKey)
+	if tenURL := os.Getenv("TENANT_SERVICE_URL"); tenURL != "" {
+		svc.WithQuotaChecker(&httpQuotaChecker{
+			baseURL:        tenURL,
+			internalSecret: secrets.InternalAuthSecret,
+			client:         &http.Client{Timeout: 3 * time.Second},
+		})
+	}
+
+	go func() {
+		ticker := time.NewTicker(60 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-relayCtx.Done():
+				return
+			case <-ticker.C:
+				if n, err := svc.ReleaseExpiredReservations(relayCtx); err != nil {
+					logger.Warn("reservation sweeper error", "error", err)
+				} else if n > 0 {
+					logger.Info("released expired stock reservations", "count", n)
+				}
+			}
+		}
+	}()
 
 	grpcPort := os.Getenv("GRPC_PORT")
 	if grpcPort == "" {
@@ -86,7 +156,7 @@ func main() {
 	}
 
 	mux := http.NewServeMux()
-	httpadapter.RegisterRoutesWithSecret(mux, svc, tm, secrets.InternalAuthSecret)
+	httpadapter.RegisterRoutesWithIdempotency(mux, svc, tm, idemStore, secrets.InternalAuthSecret)
 
 	addr := ":8083"
 	if p := os.Getenv("PORT"); p != "" {

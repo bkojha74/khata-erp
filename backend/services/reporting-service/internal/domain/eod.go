@@ -1,6 +1,7 @@
 package domain
 
 import (
+	"sort"
 	"time"
 
 	"github.com/khata-erp/backend/pkg/ulid"
@@ -129,5 +130,224 @@ func GenerateEODSnapshot(
 			CashCollectedPaise:     cashCollected,
 		},
 		InventorySnapshot: invLines,
+	}
+}
+
+type ProfitDimension struct {
+	Key              string `json:"key"`
+	Label            string `json:"label"`
+	RevenuePaise     int64  `json:"revenue_paise"`
+	COGSPaise        int64  `json:"cogs_paise"`
+	GrossProfitPaise int64  `json:"gross_profit_paise"`
+	MarginBps        int64  `json:"margin_bps"`
+	InvoiceCount     int64  `json:"invoice_count,omitempty"`
+}
+
+type ProfitBreakdownReport struct {
+	TenantID           string             `json:"tenant_id"`
+	BranchID           string             `json:"branch_id"`
+	BusinessDate       string             `json:"business_date"`
+	Summary            DailyProfitSummary `json:"summary"`
+	ByItem             []ProfitDimension  `json:"by_item"`
+	ByCategory         []ProfitDimension  `json:"by_category"`
+	ByCashier          []ProfitDimension  `json:"by_cashier"`
+	ByPaymentMode      []ProfitDimension  `json:"by_payment_mode"`
+	CashCollectedPaise int64              `json:"cash_collected_paise"`
+	CreditIssuedPaise  int64              `json:"credit_issued_paise"`
+}
+
+type ProjectedSaleLine struct {
+	ItemID               string `json:"item_id" bson:"item_id"`
+	SKU                  string `json:"sku" bson:"sku"`
+	Name                 string `json:"name" bson:"name"`
+	TaxCategory          string `json:"tax_category,omitempty" bson:"tax_category,omitempty"`
+	QtyMilli             int64  `json:"qty_milli" bson:"qty_milli"`
+	TaxablePaise         int64  `json:"taxable_paise" bson:"taxable_paise"`
+	GSTRateBps           int64  `json:"gst_rate_bps" bson:"gst_rate_bps"`
+	CGSTPaise            int64  `json:"cgst_paise" bson:"cgst_paise"`
+	SGSTPaise            int64  `json:"sgst_paise" bson:"sgst_paise"`
+	IGSTPaise            int64  `json:"igst_paise" bson:"igst_paise"`
+	CessPaise            int64  `json:"cess_paise,omitempty" bson:"cess_paise,omitempty"`
+	LineTotalPaise       int64  `json:"line_total_paise" bson:"line_total_paise"`
+	LineCOGSPaise        int64  `json:"line_cogs_paise" bson:"line_cogs_paise"`
+	LineGrossProfitPaise int64  `json:"line_gross_profit_paise" bson:"line_gross_profit_paise"`
+}
+
+type ProjectedPayment struct {
+	CashPaise          int64 `json:"cash_paise" bson:"cash_paise"`
+	DigitalPaise       int64 `json:"digital_paise" bson:"digital_paise"`
+	CreditToKhataPaise int64 `json:"credit_to_khata_paise" bson:"credit_to_khata_paise"`
+}
+
+// ProjectedSale stores an invoice or return projection for real-time GSTR & profit reporting.
+type ProjectedSale struct {
+	InvoiceID         string              `json:"invoice_id" bson:"_id"`
+	TenantID          string              `json:"tenant_id" bson:"tenant_id"`
+	BranchID          string              `json:"branch_id" bson:"branch_id"`
+	BusinessDate      string              `json:"business_date" bson:"business_date"`
+	CustomerGSTIN     string              `json:"customer_gstin,omitempty" bson:"customer_gstin,omitempty"`
+	CashierID         string              `json:"cashier_id" bson:"cashier_id"`
+	Status            string              `json:"status" bson:"status"`
+	TaxableTotalPaise int64               `json:"taxable_total_paise" bson:"taxable_total_paise"`
+	TaxTotalPaise     int64               `json:"tax_total_paise" bson:"tax_total_paise"`
+	RoundOffPaise     int64               `json:"round_off_paise,omitempty" bson:"round_off_paise,omitempty"`
+	GrandTotalPaise   int64               `json:"grand_total_paise" bson:"grand_total_paise"`
+	COGSTotalPaise    int64               `json:"cogs_total_paise" bson:"cogs_total_paise"`
+	Payments          ProjectedPayment    `json:"payments" bson:"payments"`
+	Lines             []ProjectedSaleLine `json:"lines" bson:"lines"`
+}
+
+// ComputeGSTRSummary aggregates GST rate buckets and B2B/B2C counts from sales.
+func ComputeGSTRSummary(tenantID, businessDate string, sales []ProjectedSale) GSTRSummary {
+	out := GSTRSummary{
+		TenantID:     tenantID,
+		BusinessDate: businessDate,
+	}
+	buckets := make(map[int64]*GSTRRateBucket)
+	for _, s := range sales {
+		if s.Status == "VOIDED" {
+			continue
+		}
+		if s.GrandTotalPaise > 0 {
+			if s.CustomerGSTIN != "" {
+				out.B2BCount++
+			} else {
+				out.B2CCount++
+			}
+		}
+		out.TotalTaxable += s.TaxableTotalPaise
+		out.TotalTax += s.TaxTotalPaise
+		for _, ln := range s.Lines {
+			b, ok := buckets[ln.GSTRateBps]
+			if !ok {
+				b = &GSTRRateBucket{GSTRateBps: ln.GSTRateBps}
+				buckets[ln.GSTRateBps] = b
+			}
+			b.TaxablePaise += ln.TaxablePaise
+			b.CGSTPaise += ln.CGSTPaise
+			b.SGSTPaise += ln.SGSTPaise
+			b.IGSTPaise += ln.IGSTPaise
+			b.CessPaise += ln.CessPaise
+		}
+	}
+	rates := make([]int64, 0, len(buckets))
+	for rate := range buckets {
+		rates = append(rates, rate)
+	}
+	sort.Slice(rates, func(i, j int) bool { return rates[i] < rates[j] })
+	out.RateBreakdown = make([]GSTRRateBucket, 0, len(rates))
+	for _, rate := range rates {
+		out.RateBreakdown = append(out.RateBreakdown, *buckets[rate])
+	}
+	return out
+}
+
+// ComputeProfitBreakdown builds multi-dimensional profit analytics and accrual vs cash summaries.
+func ComputeProfitBreakdown(tenantID, branchID, businessDate string, sales []ProjectedSale, opexPaise int64) ProfitBreakdownReport {
+	byItem := make(map[string]*ProfitDimension)
+	byCat := make(map[string]*ProfitDimension)
+	byCashier := make(map[string]*ProfitDimension)
+	payMap := map[string]*ProfitDimension{
+		"CASH":         {Key: "CASH", Label: "Cash"},
+		"DIGITAL":      {Key: "DIGITAL", Label: "Digital / UPI / Card"},
+		"CREDIT_KHATA": {Key: "CREDIT_KHATA", Label: "Credit to Khata"},
+	}
+
+	var totalRev, totalCOGS, cashCollected, creditIssued int64
+	addDim := func(m map[string]*ProfitDimension, key, label string, rev, cogs int64, count int64) {
+		if key == "" {
+			key = "UNKNOWN"
+			label = "Unknown"
+		}
+		d, ok := m[key]
+		if !ok {
+			d = &ProfitDimension{Key: key, Label: label}
+			m[key] = d
+		}
+		d.RevenuePaise += rev
+		d.COGSPaise += cogs
+		d.GrossProfitPaise = d.RevenuePaise - d.COGSPaise
+		if d.RevenuePaise > 0 {
+			d.MarginBps = (d.GrossProfitPaise * 10000) / d.RevenuePaise
+		}
+		d.InvoiceCount += count
+	}
+
+	for _, s := range sales {
+		if s.Status == "VOIDED" {
+			continue
+		}
+		totalRev += s.TaxableTotalPaise
+		totalCOGS += s.COGSTotalPaise
+		cashCollected += s.Payments.CashPaise + s.Payments.DigitalPaise
+		creditIssued += s.Payments.CreditToKhataPaise
+
+		addDim(byCashier, s.CashierID, s.CashierID, s.TaxableTotalPaise, s.COGSTotalPaise, 1)
+
+		payMap["CASH"].RevenuePaise += s.Payments.CashPaise
+		payMap["DIGITAL"].RevenuePaise += s.Payments.DigitalPaise
+		payMap["CREDIT_KHATA"].RevenuePaise += s.Payments.CreditToKhataPaise
+		if s.Payments.CashPaise > 0 {
+			payMap["CASH"].InvoiceCount++
+		}
+		if s.Payments.DigitalPaise > 0 {
+			payMap["DIGITAL"].InvoiceCount++
+		}
+		if s.Payments.CreditToKhataPaise > 0 {
+			payMap["CREDIT_KHATA"].InvoiceCount++
+		}
+
+		for _, ln := range s.Lines {
+			label := ln.Name
+			if label == "" {
+				label = ln.SKU
+			}
+			addDim(byItem, ln.ItemID, label, ln.TaxablePaise, ln.LineCOGSPaise, 1)
+			cat := ln.TaxCategory
+			if cat == "" {
+				cat = "GENERAL"
+			}
+			addDim(byCat, cat, cat, ln.TaxablePaise, ln.LineCOGSPaise, 1)
+		}
+	}
+
+	toSorted := func(m map[string]*ProfitDimension) []ProfitDimension {
+		out := make([]ProfitDimension, 0, len(m))
+		for _, v := range m {
+			out = append(out, *v)
+		}
+		sort.Slice(out, func(i, j int) bool {
+			if out[i].GrossProfitPaise == out[j].GrossProfitPaise {
+				return out[i].Key < out[j].Key
+			}
+			return out[i].GrossProfitPaise > out[j].GrossProfitPaise
+		})
+		return out
+	}
+
+	grossProfit := totalRev - totalCOGS
+	var marginBps int64
+	if totalRev > 0 {
+		marginBps = (grossProfit * 10000) / totalRev
+	}
+	return ProfitBreakdownReport{
+		TenantID:     tenantID,
+		BranchID:     branchID,
+		BusinessDate: businessDate,
+		Summary: DailyProfitSummary{
+			NetTaxableRevenuePaise: totalRev,
+			COGS_Paise:             totalCOGS,
+			GrossProfitPaise:       grossProfit,
+			OperatingExpensePaise:  opexPaise,
+			NetProfitPaise:         grossProfit - opexPaise,
+			GrossMarginBps:         marginBps,
+			CashCollectedPaise:     cashCollected,
+		},
+		ByItem:             toSorted(byItem),
+		ByCategory:         toSorted(byCat),
+		ByCashier:          toSorted(byCashier),
+		ByPaymentMode:      []ProfitDimension{*payMap["CASH"], *payMap["DIGITAL"], *payMap["CREDIT_KHATA"]},
+		CashCollectedPaise: cashCollected,
+		CreditIssuedPaise:  creditIssued,
 	}
 }

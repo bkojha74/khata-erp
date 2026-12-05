@@ -1,12 +1,15 @@
 package application
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
 	"github.com/khata-erp/backend/pkg/audit"
+	"github.com/khata-erp/backend/pkg/auth"
 	"github.com/khata-erp/backend/pkg/db"
 	"github.com/khata-erp/backend/pkg/outbox"
 	"github.com/khata-erp/backend/pkg/tenant"
@@ -51,15 +54,44 @@ type PostEntryInput struct {
 	EnforceCreditLimit bool              `json:"enforce_credit_limit"`
 }
 
+type UpdateCustomerInput struct {
+	Name             *string `json:"name,omitempty"`
+	Phone            *string `json:"phone,omitempty"`
+	GSTIN            *string `json:"gstin,omitempty"`
+	StateCode        *string `json:"state_code,omitempty"`
+	CreditLimitPaise *int64  `json:"credit_limit_paise,omitempty"`
+}
+
 type Service struct {
-	repo   Repository
-	seq    db.SequenceGenerator
-	audit  audit.Publisher
-	outbox outbox.Store
+	repo     Repository
+	seq      db.SequenceGenerator
+	audit    audit.Publisher
+	outbox   outbox.Store
+	tx       db.TxRunner
+	blindKey []byte
 }
 
 func NewService(repo Repository, seq db.SequenceGenerator, aud audit.Publisher, ob outbox.Store) *Service {
-	return &Service{repo: repo, seq: seq, audit: aud, outbox: ob}
+	return &Service{repo: repo, seq: seq, audit: aud, outbox: ob, tx: db.NoopTxRunner{}}
+}
+
+func (s *Service) WithTxRunner(tx db.TxRunner) *Service {
+	if tx != nil {
+		s.tx = tx
+	}
+	return s
+}
+
+func (s *Service) WithBlindIndexKey(key []byte) *Service {
+	s.blindKey = key
+	return s
+}
+
+func (s *Service) txRunner() db.TxRunner {
+	if s.tx == nil {
+		return db.NoopTxRunner{}
+	}
+	return s.tx
 }
 
 func (s *Service) CreateCustomer(ctx context.Context, in CreateCustomerInput) (domain.Customer, error) {
@@ -71,16 +103,21 @@ func (s *Service) CreateCustomer(ctx context.Context, in CreateCustomerInput) (d
 	if branchID == "" {
 		branchID = "default"
 	}
+	phone := strings.TrimSpace(in.Phone)
 	c := domain.Customer{
 		CustomerID:       ulid.New(),
 		TenantID:         sc.TenantID,
 		BranchID:         branchID,
 		Name:             strings.TrimSpace(in.Name),
-		Phone:            strings.TrimSpace(in.Phone),
+		Phone:            phone,
 		GSTIN:            in.GSTIN,
 		StateCode:        in.StateCode,
 		CreditLimitPaise: in.CreditLimitPaise,
 		LastActivityAt:   time.Now().UTC(),
+	}
+	if len(s.blindKey) > 0 && phone != "" {
+		c.PhoneHash = auth.BlindIndexHMAC(s.blindKey, phone)
+		c.PhoneSearchTokens = auth.PhoneSearchTokens(s.blindKey, phone)
 	}
 	if err := s.repo.SaveCustomer(ctx, c); err != nil {
 		return domain.Customer{}, err
@@ -94,6 +131,46 @@ func (s *Service) CreateCustomer(ctx context.Context, in CreateCustomerInput) (d
 			Notes:       "Opening Balance",
 		})
 		c, _ = s.repo.GetCustomer(ctx, sc.TenantID, c.CustomerID)
+	}
+	return c, nil
+}
+
+func (s *Service) UpdateCustomer(ctx context.Context, customerID string, in UpdateCustomerInput) (domain.Customer, error) {
+	tid, err := tenant.MustTenantID(ctx)
+	if err != nil {
+		return domain.Customer{}, err
+	}
+	c, err := s.repo.GetCustomer(ctx, tid, customerID)
+	if err != nil {
+		return domain.Customer{}, err
+	}
+	before := c
+	if in.Name != nil {
+		c.Name = strings.TrimSpace(*in.Name)
+	}
+	if in.Phone != nil {
+		c.Phone = strings.TrimSpace(*in.Phone)
+		if len(s.blindKey) > 0 && c.Phone != "" {
+			c.PhoneHash = auth.BlindIndexHMAC(s.blindKey, c.Phone)
+			c.PhoneSearchTokens = auth.PhoneSearchTokens(s.blindKey, c.Phone)
+		}
+	}
+	if in.GSTIN != nil {
+		c.GSTIN = strings.TrimSpace(*in.GSTIN)
+	}
+	if in.StateCode != nil {
+		c.StateCode = strings.TrimSpace(*in.StateCode)
+	}
+	if in.CreditLimitPaise != nil {
+		c.CreditLimitPaise = *in.CreditLimitPaise
+	}
+	if err := s.repo.SaveCustomer(ctx, c); err != nil {
+		return domain.Customer{}, err
+	}
+	if s.audit != nil {
+		if evt, err := audit.BuildEvent(ctx, "CUSTOMER_UPDATED", "customer", c.CustomerID, c.CustomerID, before, c); err == nil {
+			_ = s.audit.Publish(ctx, evt)
+		}
 	}
 	return c, nil
 }
@@ -146,20 +223,25 @@ func (s *Service) PostEntry(ctx context.Context, in PostEntryInput) (domain.Khat
 		entry.DocNumber, _ = s.seq.NextDocNumber(ctx, sc.TenantID, "KHT", db.FiscalYearIndia(time.Now().UTC()))
 	}
 
-	if err := s.repo.SaveCustomer(ctx, cust); err != nil {
-		return domain.KhataEntry{}, err
-	}
-	if err := s.repo.AppendEntry(ctx, entry); err != nil {
+	if err := s.txRunner().WithTransaction(ctx, func(txCtx context.Context) error {
+		if err := s.repo.SaveCustomer(txCtx, cust); err != nil {
+			return err
+		}
+		if err := s.repo.AppendEntry(txCtx, entry); err != nil {
+			return err
+		}
+		if s.outbox != nil {
+			if obEvt, err := outbox.NewEvent(txCtx, "khatabook.entry.posted", "KhataEntryPosted", entry.EntryID, entry.TxnID, entry); err == nil {
+				return s.outbox.Append(txCtx, obEvt)
+			}
+		}
+		return nil
+	}); err != nil {
 		return domain.KhataEntry{}, err
 	}
 	if s.audit != nil {
 		if evt, err := audit.BuildEvent(ctx, "KHATA_ENTRY_POSTED", "khata_entry", entry.EntryID, entry.TxnID, nil, entry); err == nil {
 			_ = s.audit.Publish(ctx, evt)
-		}
-	}
-	if s.outbox != nil {
-		if obEvt, err := outbox.NewEvent(ctx, "khatabook.entry.posted", "KhataEntryPosted", entry.EntryID, entry.TxnID, entry); err == nil {
-			_ = s.outbox.Append(ctx, obEvt)
 		}
 	}
 	return entry, nil
@@ -204,10 +286,12 @@ func (s *Service) ReverseEntry(ctx context.Context, entryID, reversalTxnID, reas
 	if s.seq != nil {
 		rev.DocNumber, _ = s.seq.NextDocNumber(ctx, sc.TenantID, "KHT", db.FiscalYearIndia(time.Now().UTC()))
 	}
-	if err := s.repo.SaveCustomer(ctx, cust); err != nil {
-		return domain.KhataEntry{}, err
-	}
-	if err := s.repo.AppendEntry(ctx, rev); err != nil {
+	if err := s.txRunner().WithTransaction(ctx, func(txCtx context.Context) error {
+		if err := s.repo.SaveCustomer(txCtx, cust); err != nil {
+			return err
+		}
+		return s.repo.AppendEntry(txCtx, rev)
+	}); err != nil {
 		return domain.KhataEntry{}, err
 	}
 	if s.audit != nil {
@@ -226,10 +310,86 @@ func (s *Service) GetCustomerLedger(ctx context.Context, customerID string) ([]d
 	return s.repo.ListEntriesByCustomer(ctx, tid, customerID)
 }
 
+func (s *Service) GetCustomerLedgerRange(ctx context.Context, customerID, fromDate, toDate string) ([]domain.KhataEntry, error) {
+	entries, err := s.GetCustomerLedger(ctx, customerID)
+	if err != nil {
+		return nil, err
+	}
+	if fromDate == "" && toDate == "" {
+		return entries, nil
+	}
+	out := make([]domain.KhataEntry, 0, len(entries))
+	for _, e := range entries {
+		d := e.CreatedAt.UTC().Format("2006-01-02")
+		if fromDate != "" && d < fromDate {
+			continue
+		}
+		if toDate != "" && d > toDate {
+			continue
+		}
+		out = append(out, e)
+	}
+	return out, nil
+}
+
 func (s *Service) GetCustomerAging(ctx context.Context, customerID string) (domain.AgingSummary, error) {
 	entries, err := s.GetCustomerLedger(ctx, customerID)
 	if err != nil {
 		return domain.AgingSummary{}, err
 	}
 	return domain.ComputeFIFOaging(customerID, entries, time.Now().UTC()), nil
+}
+
+// ExportStatementPDF builds a minimal valid PDF 1.4 statement for the customer's Khatabook ledger.
+func (s *Service) ExportStatementPDF(ctx context.Context, customerID, fromDate, toDate string) ([]byte, error) {
+	cust, err := s.GetCustomer(ctx, customerID)
+	if err != nil {
+		return nil, err
+	}
+	entries, err := s.GetCustomerLedgerRange(ctx, customerID, fromDate, toDate)
+	if err != nil {
+		return nil, err
+	}
+	lines := []string{
+		fmt.Sprintf("Khata-ERP Customer Statement: %s (%s)", cust.Name, cust.Phone),
+		fmt.Sprintf("Current Balance (Paise): %d | Credit Limit (Paise): %d", cust.CurrentBalancePaise, cust.CreditLimitPaise),
+		"------------------------------------------------------------",
+	}
+	for _, e := range entries {
+		lines = append(lines, fmt.Sprintf("%s | %s | %s | %d paise | bal=%d",
+			e.CreatedAt.UTC().Format("2006-01-02"), e.DocNumber, e.Direction, e.AmountPaise, e.RunningBalancePaise))
+	}
+	return buildSimplePDF(lines), nil
+}
+
+func buildSimplePDF(lines []string) []byte {
+	var stream bytes.Buffer
+	stream.WriteString("BT\n/F1 10 Tf\n40 760 Td\n14 TL\n")
+	for _, ln := range lines {
+		esc := strings.NewReplacer(`\`, `\\`, `(`, `\(`, `)`, `\)`).Replace(ln)
+		fmt.Fprintf(&stream, "(%s) Tj T*\n", esc)
+	}
+	stream.WriteString("ET\n")
+
+	objs := []string{
+		"1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n",
+		"2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n",
+		"3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >> endobj\n",
+		"4 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Courier >> endobj\n",
+		fmt.Sprintf("5 0 obj << /Length %d >> stream\n%sendstream\nendobj\n", stream.Len(), stream.String()),
+	}
+	var out bytes.Buffer
+	out.WriteString("%PDF-1.4\n")
+	offsets := make([]int, 0, len(objs))
+	for _, o := range objs {
+		offsets = append(offsets, out.Len())
+		out.WriteString(o)
+	}
+	xrefStart := out.Len()
+	fmt.Fprintf(&out, "xref\n0 %d\n0000000000 65535 f \n", len(objs)+1)
+	for _, off := range offsets {
+		fmt.Fprintf(&out, "%010d 00000 n \n", off)
+	}
+	fmt.Fprintf(&out, "trailer << /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n", len(objs)+1, xrefStart)
+	return out.Bytes()
 }

@@ -26,16 +26,19 @@ var BuiltInRoles = map[string][]string{
 }
 
 type User struct {
-	UserID       string    `json:"user_id" bson:"_id"`
-	Email        string    `json:"email" bson:"email"`
-	Phone        string    `json:"phone" bson:"phone"`
-	PasswordHash string    `json:"-" bson:"password_hash"`
-	MFAEnabled   bool      `json:"mfa_enabled" bson:"mfa_enabled"`
-	MFASecretEnc string    `json:"-" bson:"mfa_secret_enc,omitempty"`
-	PlatformRole string    `json:"platform_role" bson:"platform_role"` // NONE | SOFTWARE_MANAGER | PLATFORM_AUDITOR
-	TokenVersion int64     `json:"token_version" bson:"token_version"`
-	Active       bool      `json:"active" bson:"active"`
-	CreatedAt    time.Time `json:"created_at" bson:"created_at"`
+	UserID            string    `json:"user_id" bson:"_id"`
+	Email             string    `json:"email" bson:"email"`
+	Phone             string    `json:"phone" bson:"phone"`
+	EmailHash         string    `json:"-" bson:"email_hash,omitempty"`
+	PhoneHash         string    `json:"-" bson:"phone_hash,omitempty"`
+	PhoneSearchTokens []string  `json:"-" bson:"phone_search_tokens,omitempty"`
+	PasswordHash      string    `json:"-" bson:"password_hash"`
+	MFAEnabled        bool      `json:"mfa_enabled" bson:"mfa_enabled"`
+	MFASecretEnc      string    `json:"-" bson:"mfa_secret_enc,omitempty"`
+	PlatformRole      string    `json:"platform_role" bson:"platform_role"` // NONE | SOFTWARE_MANAGER | PLATFORM_AUDITOR
+	TokenVersion      int64     `json:"token_version" bson:"token_version"`
+	Active            bool      `json:"active" bson:"active"`
+	CreatedAt         time.Time `json:"created_at" bson:"created_at"`
 }
 
 type TenantMembership struct {
@@ -70,9 +73,9 @@ type RefreshTokenRecord struct {
 }
 
 type SupportConsent struct {
-	ConsentID       string    `json:"consent_id"`
-	TenantID        string    `json:"tenant_id"`
-	GrantedByUserID string    `json:"granted_by_user_id"`
-	Reason          string    `json:"reason"`
-	ExpiresAt       time.Time `json:"expires_at"`
+	ConsentID       string    `json:"consent_id" bson:"_id"`
+	TenantID        string    `json:"tenant_id" bson:"tenant_id"`
+	GrantedByUserID string    `json:"granted_by_user_id" bson:"granted_by_user_id"`
+	Reason          string    `json:"reason" bson:"reason"`
+	ExpiresAt       time.Time `json:"expires_at" bson:"expires_at"`
 }

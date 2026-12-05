@@ -100,6 +100,7 @@ type Supplier struct {
 	BranchID            string    `json:"branch_id" bson:"branch_id"`
 	Name                string    `json:"name" bson:"name"`
 	Phone               string    `json:"phone" bson:"phone"`
+	PhoneHash           string    `json:"-" bson:"phone_hash,omitempty"`
 	GSTIN               string    `json:"gstin,omitempty" bson:"gstin,omitempty"`
 	StateCode           string    `json:"state_code" bson:"state_code"`
 	PayableBalancePaise int64     `json:"payable_balance_paise" bson:"payable_balance_paise"`

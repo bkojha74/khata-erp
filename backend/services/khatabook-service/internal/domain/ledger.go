@@ -35,6 +35,8 @@ type Customer struct {
 	BranchID            string    `json:"branch_id" bson:"branch_id"`
 	Name                string    `json:"name" bson:"name"`
 	Phone               string    `json:"phone" bson:"phone"`
+	PhoneHash           string    `json:"-" bson:"phone_hash,omitempty"`
+	PhoneSearchTokens   []string  `json:"-" bson:"phone_search_tokens,omitempty"`
 	GSTIN               string    `json:"gstin,omitempty" bson:"gstin,omitempty"`
 	StateCode           string    `json:"state_code" bson:"state_code"`
 	CreditLimitPaise    int64     `json:"credit_limit_paise" bson:"credit_limit_paise"`

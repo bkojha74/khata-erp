@@ -46,7 +46,7 @@ func main() {
 
 	var audPub audit.Publisher = audit.NewMemoryPublisher()
 	if audURL := os.Getenv("AUDIT_SERVICE_URL"); audURL != "" {
-		audPub = &audit.HTTPPublisher{BaseURL: audURL}
+		audPub = &audit.HTTPPublisher{BaseURL: audURL, InternalSecret: secrets.InternalAuthSecret}
 	}
 
 	var broker outbox.BrokerPublisher = outbox.LogBrokerPublisher{Logger: logger}

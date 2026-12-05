@@ -1,6 +1,8 @@
 package router
 
 import (
+	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httputil"
@@ -10,10 +12,16 @@ import (
 	"github.com/khata-erp/backend/pkg/cache"
 	"github.com/khata-erp/backend/pkg/httpx"
 	"github.com/khata-erp/backend/pkg/idempotency"
+	"github.com/khata-erp/backend/pkg/outbox"
 	"github.com/khata-erp/backend/pkg/ratelimit"
 	"github.com/khata-erp/backend/pkg/telemetry"
 	"github.com/khata-erp/backend/pkg/tenant"
 )
+
+type RevocationMutator interface {
+	SuspendTenant(ctx context.Context, tenantID string, suspended bool) error
+	RevokeUserTokens(ctx context.Context, userID string, minVersion int64) error
+}
 
 type Config struct {
 	TenantURL      string
@@ -41,6 +49,57 @@ func NewGatewayHandler(cfg Config, tm *auth.TokenManager, rev auth.RevocationChe
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(`{"status":"ok","service":"gateway-bff"}`))
+	})
+
+	mux.HandleFunc("POST /internal/v1/events/pubsub", func(w http.ResponseWriter, r *http.Request) {
+		evt, err := outbox.DecodePubSubPush(r.Body)
+		if err != nil {
+			http.Error(w, `{"code":"BAD_REQUEST"}`, http.StatusBadRequest)
+			return
+		}
+		mut, ok := rev.(RevocationMutator)
+		if !ok {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		switch {
+		case evt.EventType == "TENANT_STATUS_CHANGED" || evt.Topic == "tenant.lifecycle":
+			var p struct {
+				TenantID string `json:"tenant_id"`
+				Status   string `json:"status"`
+			}
+			_ = json.Unmarshal(evt.Payload, &p)
+			tid := p.TenantID
+			if tid == "" {
+				tid = evt.TenantID
+			}
+			if tid == "" {
+				tid = evt.AggregateID
+			}
+			if tid != "" && p.Status != "" {
+				if err := mut.SuspendTenant(r.Context(), tid, p.Status == "SUSPENDED"); err != nil {
+					http.Error(w, `{"code":"INTERNAL_ERROR"}`, http.StatusInternalServerError)
+					return
+				}
+			}
+		case evt.EventType == "UserSessionsRevoked" || evt.Topic == "iam.session.revoked":
+			var p struct {
+				UserID       string `json:"user_id"`
+				TokenVersion int64  `json:"token_version"`
+			}
+			_ = json.Unmarshal(evt.Payload, &p)
+			uid := p.UserID
+			if uid == "" {
+				uid = evt.AggregateID
+			}
+			if uid != "" && p.TokenVersion > 0 {
+				if err := mut.RevokeUserTokens(r.Context(), uid, p.TokenVersion); err != nil {
+					http.Error(w, `{"code":"INTERNAL_ERROR"}`, http.StatusInternalServerError)
+					return
+				}
+			}
+		}
+		w.WriteHeader(http.StatusNoContent)
 	})
 
 	proxyTo := func(rawURL string) (http.Handler, error) {
@@ -151,6 +210,7 @@ func NewGatewayHandler(cfg Config, tm *auth.TokenManager, rev auth.RevocationChe
 
 	// Audit & Notifications
 	mux.Handle("/api/v1/audit/", protect(audProxy))
+	mux.Handle("/api/v1/notifications", protect(audProxy))
 	mux.Handle("/api/v1/notifications/", protect(audProxy))
 
 	// Edge defense stack: Security Headers -> CORS -> Body Limit -> Trace -> Global IP Flood Limiter

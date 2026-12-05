@@ -7,6 +7,8 @@ import (
 
 	"github.com/khata-erp/backend/pkg/audit"
 	"github.com/khata-erp/backend/pkg/auth"
+	"github.com/khata-erp/backend/pkg/db"
+	"github.com/khata-erp/backend/pkg/outbox"
 	"github.com/khata-erp/backend/services/audit-service/internal/application"
 )
 
@@ -25,7 +27,7 @@ func RegisterRoutesWithSecret(mux *http.ServeMux, svc *application.Service, tm *
 	})
 
 	// Internal ingestion endpoint for sibling microservices
-	mux.HandleFunc("POST /internal/v1/audit/events", func(w http.ResponseWriter, r *http.Request) {
+	ingestHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var evt audit.Event
 		if err := json.NewDecoder(r.Body).Decode(&evt); err != nil {
 			http.Error(w, `{"code":"BAD_REQUEST"}`, http.StatusBadRequest)
@@ -40,21 +42,33 @@ func RegisterRoutesWithSecret(mux *http.ServeMux, svc *application.Service, tm *
 		w.WriteHeader(http.StatusCreated)
 		_ = json.NewEncoder(w).Encode(saved)
 	})
+	if len(internalSecret) > 0 {
+		mux.Handle("POST /internal/v1/audit/events", withCtx(ingestHandler))
+	} else {
+		mux.Handle("POST /internal/v1/audit/events", ingestHandler)
+	}
 
 	mux.Handle("GET /api/v1/audit/events", withCtx(auth.RequirePermission("audit:log:read", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
-		limit, _ := strconv.Atoi(q.Get("limit"))
-		events, err := svc.ListEvents(r.Context(), q.Get("entity_type"), q.Get("txn_id"), limit)
+		page := db.ParsePageParams(q.Get("limit"), q.Get("cursor"))
+		events, err := svc.ListEvents(r.Context(), q.Get("entity_type"), q.Get("txn_id"), 0)
 		if err != nil {
 			http.Error(w, `{"code":"INTERNAL_ERROR","message":"`+err.Error()+`"}`, http.StatusInternalServerError)
 			return
 		}
+		sliced, nextCursor := db.SlicePage(events, page, func(e audit.Event) string { return e.AuditID })
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{"events": events, "count": len(events)})
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"events":      sliced,
+			"count":       len(sliced),
+			"next_cursor": nextCursor,
+			"has_more":    nextCursor != "",
+		})
 	}))))
 
 	mux.Handle("GET /api/v1/audit/verify", withCtx(auth.RequirePermission("audit:log:read", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		count, err := svc.VerifyTenantChain(r.Context())
+		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+		count, err := svc.VerifyTenantChainWindow(r.Context(), limit)
 		if err != nil {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusConflict)
@@ -80,4 +94,34 @@ func RegisterRoutesWithSecret(mux *http.ServeMux, svc *application.Service, tm *
 		w.WriteHeader(http.StatusAccepted)
 		_ = json.NewEncoder(w).Encode(rec)
 	}))))
+
+	mux.Handle("GET /api/v1/notifications", withCtx(auth.RequirePermission("khatabook:entry:read", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		page := db.ParsePageParams(q.Get("limit"), q.Get("cursor"))
+		list, err := svc.ListNotifications(r.Context(), q.Get("channel"), 0)
+		if err != nil {
+			http.Error(w, `{"code":"INTERNAL_ERROR","message":"`+err.Error()+`"}`, http.StatusInternalServerError)
+			return
+		}
+		sliced, nextCursor := db.SlicePage(list, page, func(rec application.NotificationReceipt) string { return rec.NotificationID })
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"notifications": sliced,
+			"next_cursor":   nextCursor,
+			"has_more":      nextCursor != "",
+		})
+	}))))
+
+	mux.HandleFunc("POST /internal/v1/events/pubsub", func(w http.ResponseWriter, r *http.Request) {
+		evt, err := outbox.DecodePubSubPush(r.Body)
+		if err != nil {
+			http.Error(w, `{"code":"BAD_REQUEST","message":"`+err.Error()+`"}`, http.StatusBadRequest)
+			return
+		}
+		if _, err := svc.HandlePubSubEvent(r.Context(), evt); err != nil {
+			http.Error(w, `{"code":"BAD_REQUEST","message":"`+err.Error()+`"}`, http.StatusBadRequest)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
 }

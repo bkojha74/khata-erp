@@ -5,7 +5,10 @@ import (
 	"net/http"
 
 	"github.com/khata-erp/backend/pkg/auth"
+	"github.com/khata-erp/backend/pkg/db"
+	"github.com/khata-erp/backend/pkg/idempotency"
 	"github.com/khata-erp/backend/services/khatabook-service/internal/application"
+	"github.com/khata-erp/backend/services/khatabook-service/internal/domain"
 )
 
 func RegisterRoutes(mux *http.ServeMux, svc *application.Service, tm *auth.TokenManager) {
@@ -13,8 +16,18 @@ func RegisterRoutes(mux *http.ServeMux, svc *application.Service, tm *auth.Token
 }
 
 func RegisterRoutesWithSecret(mux *http.ServeMux, svc *application.Service, tm *auth.TokenManager, internalSecret []byte) {
+	RegisterRoutesWithIdempotency(mux, svc, tm, nil, internalSecret)
+}
+
+func RegisterRoutesWithIdempotency(mux *http.ServeMux, svc *application.Service, tm *auth.TokenManager, idemStore idempotency.Store, internalSecret []byte) {
 	withCtx := func(next http.Handler) http.Handler {
 		return auth.InternalContextMiddlewareWithSigning(tm, internalSecret, next)
+	}
+	withIdem := func(next http.Handler) http.Handler {
+		if idemStore == nil {
+			return withCtx(next)
+		}
+		return withCtx(idempotency.Middleware(idemStore, next))
 	}
 
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
@@ -23,13 +36,36 @@ func RegisterRoutesWithSecret(mux *http.ServeMux, svc *application.Service, tm *
 	})
 
 	mux.Handle("GET /api/v1/khatabook/customers", withCtx(auth.RequirePermission("khatabook:customer:read", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		list, err := svc.ListCustomers(r.Context(), r.URL.Query().Get("q"))
+		q := r.URL.Query()
+		list, err := svc.ListCustomers(r.Context(), q.Get("q"))
 		if err != nil {
 			http.Error(w, `{"code":"INTERNAL_ERROR"}`, http.StatusInternalServerError)
 			return
 		}
+		page, nextCursor := db.SlicePage(list, db.ParsePageParams(q.Get("limit"), q.Get("cursor")), func(c domain.Customer) string {
+			return c.CustomerID
+		})
+		resp := map[string]any{"customers": page}
+		if nextCursor != "" {
+			resp["next_cursor"] = nextCursor
+		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{"customers": list})
+		_ = json.NewEncoder(w).Encode(resp)
+	}))))
+
+	mux.Handle("PATCH /api/v1/khatabook/customers/{customerID}", withCtx(auth.RequirePermission("khatabook:entry:create", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var in application.UpdateCustomerInput
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			http.Error(w, `{"code":"BAD_REQUEST"}`, http.StatusBadRequest)
+			return
+		}
+		c, err := svc.UpdateCustomer(r.Context(), r.PathValue("customerID"), in)
+		if err != nil {
+			http.Error(w, `{"code":"NOT_FOUND","message":"`+err.Error()+`"}`, http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(c)
 	}))))
 
 	mux.Handle("POST /api/v1/khatabook/customers", withCtx(auth.RequirePermission("khatabook:entry:create", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -48,7 +84,7 @@ func RegisterRoutesWithSecret(mux *http.ServeMux, svc *application.Service, tm *
 		_ = json.NewEncoder(w).Encode(c)
 	}))))
 
-	mux.Handle("POST /api/v1/khatabook/entries", withCtx(auth.RequirePermission("khatabook:entry:create", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	mux.Handle("POST /api/v1/khatabook/entries", withIdem(auth.RequirePermission("khatabook:entry:create", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var in application.PostEntryInput
 		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 			http.Error(w, `{"code":"BAD_REQUEST"}`, http.StatusBadRequest)
@@ -66,19 +102,38 @@ func RegisterRoutesWithSecret(mux *http.ServeMux, svc *application.Service, tm *
 
 	mux.Handle("GET /api/v1/khatabook/customers/{customerID}/ledger", withCtx(auth.RequirePermission("khatabook:customer:read", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		cid := r.PathValue("customerID")
+		q := r.URL.Query()
 		cust, err := svc.GetCustomer(r.Context(), cid)
 		if err != nil {
 			http.Error(w, `{"code":"NOT_FOUND"}`, http.StatusNotFound)
 			return
 		}
-		entries, _ := svc.GetCustomerLedger(r.Context(), cid)
-		aging, _ := svc.GetCustomerAging(r.Context(), cid)
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"customer": cust,
-			"entries":  entries,
-			"aging":    aging,
+		entries, _ := svc.GetCustomerLedgerRange(r.Context(), cid, q.Get("from"), q.Get("to"))
+		page, nextCursor := db.SlicePage(entries, db.ParsePageParams(q.Get("limit"), q.Get("cursor")), func(e domain.KhataEntry) string {
+			return e.EntryID
 		})
+		aging, _ := svc.GetCustomerAging(r.Context(), cid)
+		resp := map[string]any{
+			"customer": cust,
+			"entries":  page,
+			"aging":    aging,
+		}
+		if nextCursor != "" {
+			resp["next_cursor"] = nextCursor
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(resp)
+	}))))
+
+	mux.Handle("GET /api/v1/khatabook/customers/{customerID}/statement.pdf", withCtx(auth.RequirePermission("khatabook:customer:read", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		pdfBytes, err := svc.ExportStatementPDF(r.Context(), r.PathValue("customerID"), q.Get("from"), q.Get("to"))
+		if err != nil {
+			http.Error(w, `{"code":"NOT_FOUND"}`, http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/pdf")
+		_, _ = w.Write(pdfBytes)
 	}))))
 
 	mux.Handle("POST /api/v1/khatabook/entries/{entryID}/reverse", withCtx(auth.RequirePermission("khatabook:entry:create", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

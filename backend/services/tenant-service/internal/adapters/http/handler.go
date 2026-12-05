@@ -114,4 +114,99 @@ func RegisterRoutesWithSecret(mux *http.ServeMux, svc *application.Service, tm *
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(t)
 	}))))
+
+	mux.Handle("PATCH /api/v1/tenant/settings", withCtx(auth.RequirePermission("tenant:admin:manage", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tid, err := tenant.MustTenantID(r.Context())
+		if err != nil {
+			http.Error(w, `{"code":"UNAUTHORIZED"}`, http.StatusUnauthorized)
+			return
+		}
+		var body struct {
+			TaxProfile domain.TaxProfile `json:"tax_profile"`
+			Settings   domain.Settings   `json:"settings"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			http.Error(w, `{"code":"BAD_REQUEST"}`, http.StatusBadRequest)
+			return
+		}
+		t, err := svc.UpdateSettings(r.Context(), tid, body.TaxProfile, body.Settings)
+		if err != nil {
+			http.Error(w, `{"code":"NOT_FOUND","message":"`+err.Error()+`"}`, http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(t)
+	}))))
+
+	mux.Handle("GET /api/v1/tenant/branches", withCtx(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tid, err := tenant.MustTenantID(r.Context())
+		if err != nil {
+			http.Error(w, `{"code":"UNAUTHORIZED"}`, http.StatusUnauthorized)
+			return
+		}
+		list, err := svc.ListBranches(r.Context(), tid)
+		if err != nil {
+			http.Error(w, `{"code":"INTERNAL_ERROR"}`, http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"branches": list})
+	})))
+
+	mux.Handle("POST /api/v1/tenant/branches", withCtx(auth.RequirePermission("tenant:admin:manage", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tid, err := tenant.MustTenantID(r.Context())
+		if err != nil {
+			http.Error(w, `{"code":"UNAUTHORIZED"}`, http.StatusUnauthorized)
+			return
+		}
+		var in application.CreateBranchInput
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			http.Error(w, `{"code":"BAD_REQUEST"}`, http.StatusBadRequest)
+			return
+		}
+		b, err := svc.CreateBranch(r.Context(), tid, in)
+		if err != nil {
+			http.Error(w, `{"code":"CONFLICT","message":"`+err.Error()+`"}`, http.StatusConflict)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(b)
+	}))))
+
+	mux.Handle("GET /internal/v1/tenants/active", withCtx(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tid, err := tenant.MustTenantID(r.Context())
+		if err != nil {
+			http.Error(w, `{"code":"UNAUTHORIZED"}`, http.StatusUnauthorized)
+			return
+		}
+		t, err := svc.GetByID(r.Context(), tid)
+		if err != nil {
+			http.Error(w, `{"code":"NOT_FOUND"}`, http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(t)
+	})))
+
+	mux.Handle("POST /internal/v1/tenants/quota/check", withCtx(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tid, err := tenant.MustTenantID(r.Context())
+		if err != nil {
+			http.Error(w, `{"code":"UNAUTHORIZED"}`, http.StatusUnauthorized)
+			return
+		}
+		var body struct {
+			Resource     string `json:"resource"`
+			CurrentCount int    `json:"current_count"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			http.Error(w, `{"code":"BAD_REQUEST"}`, http.StatusBadRequest)
+			return
+		}
+		if err := svc.CheckQuota(r.Context(), tid, body.Resource, body.CurrentCount); err != nil {
+			http.Error(w, `{"code":"QUOTA_EXCEEDED","message":"`+err.Error()+`"}`, http.StatusConflict)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})))
 }

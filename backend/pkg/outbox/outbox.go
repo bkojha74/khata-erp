@@ -12,10 +12,23 @@ import (
 )
 
 const (
-	StatusPending   = "PENDING"
-	StatusPublished = "PUBLISHED"
-	StatusFailed    = "FAILED"
+	StatusPending       = "PENDING"
+	StatusPublished     = "PUBLISHED"
+	StatusFailed        = "FAILED"
+	MaxDeliveryAttempts = 5
 )
+
+// RetryBackoff computes bounded exponential backoff between outbox retries.
+func RetryBackoff(attempt int) time.Duration {
+	if attempt < 1 {
+		attempt = 1
+	}
+	secs := 1 << uint(attempt)
+	if secs > 60 {
+		secs = 60
+	}
+	return time.Duration(secs) * time.Second
+}
 
 var ErrNotFound = errors.New("outbox event not found")
 
@@ -33,6 +46,7 @@ type Event struct {
 	Status      string          `json:"status" bson:"status"` // PENDING | PUBLISHED | FAILED
 	Attempts    int             `json:"attempts" bson:"attempts"`
 	LastError   string          `json:"last_error,omitempty" bson:"last_error,omitempty"`
+	NextRetryAt *time.Time      `json:"next_retry_at,omitempty" bson:"next_retry_at,omitempty"`
 	CreatedAt   time.Time       `json:"created_at" bson:"created_at"`
 	PublishedAt *time.Time      `json:"published_at,omitempty" bson:"published_at,omitempty"`
 }
@@ -98,9 +112,10 @@ func (m *MemoryStore) Append(_ context.Context, evt Event) error {
 func (m *MemoryStore) ListPending(_ context.Context, limit int) ([]Event, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
+	now := time.Now().UTC()
 	var out []Event
 	for _, evt := range m.events {
-		if evt.Status == StatusPending {
+		if evt.Status == StatusPending && (evt.NextRetryAt == nil || !evt.NextRetryAt.After(now)) {
 			out = append(out, evt)
 			if limit > 0 && len(out) >= limit {
 				break
@@ -130,9 +145,14 @@ func (m *MemoryStore) MarkFailed(_ context.Context, eventID, errMsg string) erro
 	defer m.mu.Unlock()
 	for i := range m.events {
 		if m.events[i].EventID == eventID {
-			m.events[i].Status = StatusFailed
-			m.events[i].LastError = errMsg
 			m.events[i].Attempts++
+			m.events[i].LastError = errMsg
+			if m.events[i].Attempts >= MaxDeliveryAttempts {
+				m.events[i].Status = StatusFailed
+			} else {
+				next := time.Now().UTC().Add(RetryBackoff(m.events[i].Attempts))
+				m.events[i].NextRetryAt = &next
+			}
 			return nil
 		}
 	}

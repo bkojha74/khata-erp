@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 
+	"github.com/khata-erp/backend/pkg/auth"
 	"github.com/khata-erp/backend/services/khatabook-service/internal/application"
 	"github.com/khata-erp/backend/services/khatabook-service/internal/domain"
 	"go.mongodb.org/mongo-driver/bson"
@@ -16,6 +17,7 @@ import (
 type Repo struct {
 	customers *mongo.Collection
 	entries   *mongo.Collection
+	blindKey  []byte
 }
 
 func NewRepo(database *mongo.Database) *Repo {
@@ -23,6 +25,12 @@ func NewRepo(database *mongo.Database) *Repo {
 		customers: database.Collection("customers"),
 		entries:   database.Collection("khata_entries"),
 	}
+}
+
+func NewRepoWithKey(database *mongo.Database, blindKey []byte) *Repo {
+	r := NewRepo(database)
+	r.blindKey = blindKey
+	return r
 }
 
 func (r *Repo) SaveCustomer(ctx context.Context, c domain.Customer) error {
@@ -43,10 +51,14 @@ func (r *Repo) ListCustomers(ctx context.Context, tenantID, query string) ([]dom
 	filter := bson.M{"tenant_id": tenantID}
 	if q := strings.TrimSpace(query); q != "" {
 		re := primitive.Regex{Pattern: q, Options: "i"}
-		filter["$or"] = []bson.M{
+		orClauses := []bson.M{
 			{"name": re},
 			{"phone": re},
 		}
+		if len(r.blindKey) > 0 {
+			orClauses = append(orClauses, bson.M{"phone_search_tokens": auth.BlindIndexHMAC(r.blindKey, q)})
+		}
+		filter["$or"] = orClauses
 	}
 	cur, err := r.customers.Find(ctx, filter)
 	if err != nil {
