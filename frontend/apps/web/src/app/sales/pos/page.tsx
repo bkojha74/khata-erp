@@ -39,6 +39,16 @@ export default function PosPage() {
   const [countedCash, setCountedCash] = useState("0");
   const [notice, setNotice] = useState("");
 
+  // Quick New Customer modal state
+  const [showAddCustomer, setShowAddCustomer] = useState(false);
+  const [custName, setCustName] = useState("");
+  const [custPhone, setCustPhone] = useState("");
+  const [custLimitRs, setCustLimitRs] = useState("5000");
+  const [custGstin, setCustGstin] = useState("");
+  const [custStateCode, setCustStateCode] = useState("27");
+  const [custBusy, setCustBusy] = useState(false);
+  const [custErr, setCustErr] = useState("");
+
   const loadData = useCallback(async () => {
     if (!session?.access_token) return;
     try {
@@ -154,6 +164,37 @@ export default function PosPage() {
     if (!q) return true;
     return i.name.toLowerCase().includes(q) || i.sku.toLowerCase().includes(q) || (i.barcode || "").includes(q);
   });
+
+  async function handleQuickCreateCustomer(e: React.FormEvent) {
+    e.preventDefault();
+    setCustBusy(true);
+    setCustErr("");
+    try {
+      const created = await api.createCustomer(
+        {
+          name: custName.trim(),
+          phone: custPhone.trim(),
+          gstin: custGstin.trim() || undefined,
+          state_code: custStateCode.trim() || "27",
+          credit_limit_paise: Math.round(Number(custLimitRs || 0) * 100)
+        },
+        generateIdempotencyKey("qcust")
+      );
+      setCustomers((prev) => [created, ...prev]);
+      setCustomerId(created.customer_id);
+      if (created.gstin) setCustomerGstin(created.gstin);
+      setShowAddCustomer(false);
+      setCustName("");
+      setCustPhone("");
+      setCustGstin("");
+      setCustLimitRs("5000");
+      setNotice(`Customer "${created.name}" created and selected for this bill.`);
+    } catch (err) {
+      setCustErr(err instanceof Error ? err.message : "Failed to create customer");
+    } finally {
+      setCustBusy(false);
+    }
+  }
 
   const openShift = shifts.find((s) => s.status === "OPEN");
 
@@ -291,8 +332,17 @@ export default function PosPage() {
             </div>
           </div>
 
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginBottom: 12 }}>
-            <select className="kh-select" value={customerId} onChange={(e) => setCustomerId(e.target.value)}>
+          <div style={{ display: "grid", gridTemplateColumns: "1fr auto 1fr", gap: 8, marginBottom: 12 }}>
+            <select
+              className="kh-select"
+              value={customerId}
+              onChange={(e) => {
+                const nextId = e.target.value;
+                setCustomerId(nextId);
+                const found = customers.find((c) => c.customer_id === nextId);
+                if (found?.gstin) setCustomerGstin(found.gstin);
+              }}
+            >
               <option value="">Walk-in Customer (Cash/UPI)</option>
               {customers.map((c) => (
                 <option key={c.customer_id} value={c.customer_id}>
@@ -300,6 +350,17 @@ export default function PosPage() {
                 </option>
               ))}
             </select>
+            <button
+              type="button"
+              className="kh-btn kh-btn-secondary"
+              title="Add new customer without leaving POS"
+              onClick={() => {
+                setCustErr("");
+                setShowAddCustomer(true);
+              }}
+            >
+              + New
+            </button>
             <input
               className="kh-input"
               placeholder="Customer GSTIN (optional B2B)"
@@ -377,6 +438,42 @@ export default function PosPage() {
               <span>{formatPaiseINR(totals.grand)}</span>
             </div>
 
+            <div style={{ display: "flex", gap: 6, marginBottom: 10 }}>
+              <button
+                type="button"
+                className="kh-btn kh-btn-secondary"
+                onClick={() => {
+                  setCashPaise(totals.grand);
+                  setDigitalPaise(0);
+                  setCreditPaise(0);
+                }}
+              >
+                Full Cash
+              </button>
+              <button
+                type="button"
+                className="kh-btn kh-btn-secondary"
+                onClick={() => {
+                  setCashPaise(0);
+                  setDigitalPaise(totals.grand);
+                  setCreditPaise(0);
+                }}
+              >
+                Full UPI
+              </button>
+              <button
+                type="button"
+                className="kh-btn kh-btn-secondary"
+                onClick={() => {
+                  setCashPaise(0);
+                  setDigitalPaise(0);
+                  setCreditPaise(totals.grand);
+                }}
+              >
+                Full Khata Credit
+              </button>
+            </div>
+
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 8, marginBottom: 10 }}>
               <div>
                 <label style={{ fontSize: 11 }}>Cash (paise)</label>
@@ -403,6 +500,102 @@ export default function PosPage() {
           </div>
         </div>
       </div>
+
+      {showAddCustomer && (
+        <div
+          style={{
+            position: "fixed",
+            inset: 0,
+            background: "rgba(15, 23, 42, 0.45)",
+            display: "grid",
+            placeItems: "center",
+            padding: 16,
+            zIndex: 50
+          }}
+        >
+          <form
+            onSubmit={handleQuickCreateCustomer}
+            className="kh-card"
+            style={{ width: "100%", maxWidth: 420, padding: 20, boxShadow: "0 20px 40px rgba(0,0,0,0.2)" }}
+          >
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
+              <h3 style={{ margin: 0 }}>Quick Add Customer</h3>
+              <button type="button" className="kh-btn kh-btn-secondary" onClick={() => setShowAddCustomer(false)}>
+                ×
+              </button>
+            </div>
+
+            <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+              <div>
+                <label style={{ fontSize: 12, fontWeight: 600 }}>Customer Name *</label>
+                <input
+                  className="kh-input"
+                  placeholder="e.g. Suresh Kirana"
+                  value={custName}
+                  onChange={(e) => setCustName(e.target.value)}
+                  autoFocus
+                  required
+                />
+              </div>
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 120px", gap: 8 }}>
+                <div>
+                  <label style={{ fontSize: 12, fontWeight: 600 }}>Phone *</label>
+                  <input
+                    className="kh-input"
+                    placeholder="9876543210"
+                    value={custPhone}
+                    onChange={(e) => setCustPhone(e.target.value)}
+                    required
+                  />
+                </div>
+                <div>
+                  <label style={{ fontSize: 12, fontWeight: 600 }}>Credit Limit (Rs)</label>
+                  <input
+                    type="number"
+                    className="kh-input"
+                    value={custLimitRs}
+                    onChange={(e) => setCustLimitRs(e.target.value)}
+                  />
+                </div>
+              </div>
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 90px", gap: 8 }}>
+                <div>
+                  <label style={{ fontSize: 12, fontWeight: 600 }}>GSTIN (optional)</label>
+                  <input
+                    className="kh-input"
+                    placeholder="27AABCU9603R1ZM"
+                    value={custGstin}
+                    onChange={(e) => setCustGstin(e.target.value)}
+                  />
+                </div>
+                <div>
+                  <label style={{ fontSize: 12, fontWeight: 600 }}>State Code</label>
+                  <input
+                    className="kh-input"
+                    value={custStateCode}
+                    onChange={(e) => setCustStateCode(e.target.value)}
+                  />
+                </div>
+              </div>
+
+              {custErr && (
+                <div style={{ fontSize: 12, color: "var(--brand-danger)", background: "#FEF2F2", padding: 8, borderRadius: 6 }}>
+                  {custErr}
+                </div>
+              )}
+
+              <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 6 }}>
+                <button type="button" className="kh-btn kh-btn-secondary" onClick={() => setShowAddCustomer(false)}>
+                  Cancel
+                </button>
+                <button type="submit" className="kh-btn" disabled={custBusy}>
+                  {custBusy ? "Saving..." : "Save & Select Customer"}
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>
+      )}
     </ErpAppShell>
   );
 }
