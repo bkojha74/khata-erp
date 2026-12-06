@@ -21,13 +21,20 @@ export default function SalesPage() {
   const [statusMsg, setStatusMsg] = useState("");
 
   const load = useCallback(async () => {
-    if (!session?.access_token) return;
+    if (!session?.access_token) {
+      setStatusMsg("Sign in at /login to load sales invoices.");
+      return;
+    }
     try {
       const [sRes, cRes] = await Promise.allSettled([api.listSales(), api.listOfflineConflicts()]);
-      if (sRes.status === "fulfilled") setSales(sRes.value.sales || []);
+      if (sRes.status === "fulfilled") {
+        setSales(sRes.value.sales || []);
+      } else {
+        setStatusMsg(sRes.reason instanceof Error ? sRes.reason.message : "Failed to load invoices");
+      }
       if (cRes.status === "fulfilled") setConflicts(cRes.value.conflicts || []);
-    } catch {
-      // ignore
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? err.message : "Failed to load sales data");
     }
   }, [api, session]);
 

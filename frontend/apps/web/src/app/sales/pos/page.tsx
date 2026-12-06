@@ -178,8 +178,9 @@ export default function PosPage() {
               <button
                 className="kh-btn kh-btn-secondary"
                 onClick={async () => {
-                  await api.closeShift(openShift.shift_id, Math.round(Number(countedCash) * 100), generateIdempotencyKey("shc"));
-                  void loadData();
+                  const closed = await api.closeShift(openShift.shift_id, Math.round(Number(countedCash) * 100), generateIdempotencyKey("shc"));
+                  setShifts((prev) => prev.map((s) => (s.shift_id === closed.shift_id ? closed : s)));
+                  setNotice(`Shift closed. Expected ${formatPaiseINR(closed.expected_cash_paise)}, Variance ${formatPaiseINR(closed.variance_paise)}`);
                 }}
               >
                 Close Shift
@@ -197,8 +198,9 @@ export default function PosPage() {
               <button
                 className="kh-btn kh-btn-secondary"
                 onClick={async () => {
-                  await api.openShift(Math.round(Number(openingFloat) * 100), generateIdempotencyKey("sho"));
-                  void loadData();
+                  const opened = await api.openShift(Math.round(Number(openingFloat) * 100), generateIdempotencyKey("sho"));
+                  setShifts([opened]);
+                  setNotice(`Opened shift ${opened.shift_id}`);
                 }}
               >
                 Open Cash Shift

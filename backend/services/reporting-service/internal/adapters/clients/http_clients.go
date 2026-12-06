@@ -55,16 +55,21 @@ func (c *HTTPSalesClient) ListSalesByDate(ctx context.Context, businessDate stri
 		return nil, fmt.Errorf("sales-service returned %d", resp.StatusCode)
 	}
 	var payload struct {
-		Sales []domain.ProjectedSale `json:"sales"`
+		Invoices []domain.ProjectedSale `json:"invoices"`
+		Sales    []domain.ProjectedSale `json:"sales"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
 		return nil, err
 	}
+	list := payload.Invoices
+	if len(list) == 0 {
+		list = payload.Sales
+	}
 	if businessDate == "" {
-		return payload.Sales, nil
+		return list, nil
 	}
 	var filtered []domain.ProjectedSale
-	for _, s := range payload.Sales {
+	for _, s := range list {
 		if s.BusinessDate == businessDate {
 			filtered = append(filtered, s)
 		}

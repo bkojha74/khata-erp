@@ -339,9 +339,16 @@ export class ErpApiClient {
     );
   }
 
-  listSales(businessDate?: string) {
+  async listSales(businessDate?: string) {
     const qs = businessDate ? `?business_date=${encodeURIComponent(businessDate)}` : "";
-    return this.get<{ sales: SaleInvoice[]; next_cursor?: string; has_more?: boolean }>(`/api/v1/sales${qs}`);
+    const res = await this.get<{ invoices?: SaleInvoice[]; sales?: SaleInvoice[]; next_cursor?: string; has_more?: boolean }>(
+      `/api/v1/sales${qs}`
+    );
+    return {
+      sales: res.invoices ?? res.sales ?? [],
+      next_cursor: res.next_cursor,
+      has_more: res.has_more
+    };
   }
 
   createSale(body: Record<string, unknown>, key: string, offlineOrigin = false) {
@@ -361,9 +368,9 @@ export class ErpApiClient {
   }
 
   closeShift(shiftId: string, countedCashPaise: number, key: string) {
-    return this.mutate<{ shift_id: string; counted_cash_paise: number }, CashShift>(
-      "/api/v1/sales/shifts/close",
-      { shift_id: shiftId, counted_cash_paise: countedCashPaise },
+    return this.mutate<{ counted_cash_paise: number }, CashShift>(
+      `/api/v1/sales/shifts/${shiftId}/close`,
+      { counted_cash_paise: countedCashPaise },
       key,
       "POST"
     );
