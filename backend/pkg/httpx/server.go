@@ -78,23 +78,27 @@ func SecurityHeadersMiddleware(next http.Handler) http.Handler {
 	})
 }
 
-// TrustedCORSMiddleware enforces an origin allowlist when configured (falls back to * only if empty in dev).
+// TrustedCORSMiddleware enforces an origin allowlist when configured (falls back to * only if empty or "*" in dev).
 func TrustedCORSMiddleware(allowedOriginsCSV string, next http.Handler) http.Handler {
 	allowed := make(map[string]struct{})
+	allowAll := false
 	for _, o := range strings.Split(allowedOriginsCSV, ",") {
 		if o = strings.TrimSpace(o); o != "" {
+			if o == "*" {
+				allowAll = true
+			}
 			allowed[o] = struct{}{}
 		}
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		origin := r.Header.Get("Origin")
-		if len(allowed) == 0 {
+		if len(allowed) == 0 || allowAll {
 			w.Header().Set("Access-Control-Allow-Origin", "*")
 		} else if _, ok := allowed[origin]; ok {
 			w.Header().Set("Access-Control-Allow-Origin", origin)
 			w.Header().Set("Vary", "Origin")
 		}
-		w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, Idempotency-Key, X-Offline-Origin, traceparent")
+		w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, Idempotency-Key, X-Offline-Origin, X-Tenant-Code, X-Branch-ID, traceparent")
 		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)

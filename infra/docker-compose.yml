@@ -1,17 +1,7 @@
 services:
-  mongodb:
-    image: mongo:8.0
-    command: ["--replSet", "rs0", "--bind_ip_all"]
-    ports:
-      - "27017:27017"
-    healthcheck:
-      test: ["CMD", "mongosh", "--eval", "try { rs.status().ok } catch (e) { rs.initiate({_id:'rs0',members:[{_id:0,host:'localhost:27017'}]}).ok }"]
-      interval: 5s
-      timeout: 5s
-      retries: 10
-
   redis:
     image: redis:7-alpine
+    pull_policy: if_not_present
     command: ["redis-server", "--appendonly", "yes"]
     ports:
       - "6379:6379"
@@ -21,14 +11,31 @@ services:
       timeout: 3s
       retries: 10
 
+  mongodb:
+    image: mongo:8.0
+    pull_policy: if_not_present
+    profiles: ["mongo"]
+    command: ["--replSet", "rs0", "--bind_ip_all"]
+    ports:
+      - "27017:27017"
+    healthcheck:
+      test: ["CMD", "mongosh", "--eval", "try { rs.status().ok } catch (e) { rs.initiate({_id:'rs0',members:[{_id:0,host:'localhost:27017'}]}).ok }"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
   pubsub-emulator:
     image: gcr.io/google.com/cloudsdktool/google-cloud-cli:emulators
+    pull_policy: if_not_present
+    profiles: ["pubsub"]
     command: ["gcloud", "beta", "emulators", "pubsub", "start", "--host-port=0.0.0.0:8085"]
     ports:
       - "8085:8085"
 
   otel-collector:
     image: otel/opentelemetry-collector-contrib:latest
+    pull_policy: if_not_present
+    profiles: ["otel"]
     ports:
       - "4317:4317"
       - "4318:4318"

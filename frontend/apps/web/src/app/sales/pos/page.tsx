@@ -1,0 +1,601 @@
+"use client";
+
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  computeLinePreviewPaise,
+  formatMilliQty,
+  formatPaiseINR,
+  generateIdempotencyKey,
+  type CashShift,
+  type Customer,
+  type InventoryItem
+} from "@khata/shared-types";
+import { ErpAppShell } from "../../../components/ErpAppShell";
+import { useAuth } from "../../../context/AuthContext";
+
+interface CartLine {
+  item: InventoryItem;
+  qtyMilli: number;
+  discountPaise: number;
+}
+
+export default function PosPage() {
+  const { api, session } = useAuth();
+  const searchRef = useRef<HTMLInputElement>(null);
+
+  const [query, setQuery] = useState("");
+  const [items, setItems] = useState<InventoryItem[]>([]);
+  const [customers, setCustomers] = useState<Customer[]>([]);
+  const [shifts, setShifts] = useState<CashShift[]>([]);
+  const [cart, setCart] = useState<CartLine[]>([]);
+  const [parkedCart, setParkedCart] = useState<CartLine[] | null>(null);
+  const [customerId, setCustomerId] = useState("");
+  const [customerGstin, setCustomerGstin] = useState("");
+  const [cashPaise, setCashPaise] = useState(0);
+  const [digitalPaise, setDigitalPaise] = useState(0);
+  const [creditPaise, setCreditPaise] = useState(0);
+  const [enforceCredit, setEnforceCredit] = useState(true);
+  const [openingFloat, setOpeningFloat] = useState("1000");
+  const [countedCash, setCountedCash] = useState("0");
+  const [notice, setNotice] = useState("");
+
+  // Quick New Customer modal state
+  const [showAddCustomer, setShowAddCustomer] = useState(false);
+  const [custName, setCustName] = useState("");
+  const [custPhone, setCustPhone] = useState("");
+  const [custLimitRs, setCustLimitRs] = useState("5000");
+  const [custGstin, setCustGstin] = useState("");
+  const [custStateCode, setCustStateCode] = useState("27");
+  const [custBusy, setCustBusy] = useState(false);
+  const [custErr, setCustErr] = useState("");
+
+  const loadData = useCallback(async () => {
+    if (!session?.access_token) return;
+    try {
+      const [itRes, cuRes, shRes] = await Promise.allSettled([
+        api.listItems({ limit: 100 }),
+        api.listCustomers(),
+        api.listShifts()
+      ]);
+      if (itRes.status === "fulfilled") setItems(itRes.value.items || []);
+      if (cuRes.status === "fulfilled") setCustomers(cuRes.value.customers || []);
+      if (shRes.status === "fulfilled") setShifts(shRes.value.shifts || []);
+    } catch {
+      // ignore offline
+    }
+  }, [api, session]);
+
+  useEffect(() => {
+    void loadData();
+  }, [loadData]);
+
+  const totals = useMemo(() => {
+    let taxable = 0;
+    let tax = 0;
+    let grand = 0;
+    for (const ln of cart) {
+      const p = computeLinePreviewPaise({
+        qtyMilli: ln.qtyMilli,
+        unitPricePaise: ln.item.selling_price_paise,
+        discountPaise: ln.discountPaise,
+        gstRateBps: ln.item.gst_rate_bps,
+        taxInclusive: ln.item.tax_inclusive
+      });
+      taxable += p.taxablePaise;
+      tax += p.taxPaise;
+      grand += p.totalPaise;
+    }
+    return { taxable, tax, grand };
+  }, [cart]);
+
+  useEffect(() => {
+    setCashPaise(totals.grand);
+    setDigitalPaise(0);
+    setCreditPaise(0);
+  }, [totals.grand]);
+
+  const addItemToCart = useCallback((item: InventoryItem) => {
+    setCart((prev) => {
+      const idx = prev.findIndex((c) => c.item.item_id === item.item_id);
+      if (idx >= 0) {
+        const copy = [...prev];
+        copy[idx] = { ...copy[idx], qtyMilli: copy[idx].qtyMilli + 1000 };
+        return copy;
+      }
+      return [...prev, { item, qtyMilli: 1000, discountPaise: 0 }];
+    });
+  }, []);
+
+  const handleCheckout = useCallback(async () => {
+    if (cart.length === 0) return;
+    setNotice("");
+    const activeShift = shifts.find((s) => s.status === "OPEN");
+    try {
+      const inv = await api.createSale(
+        {
+          customer_id: customerId || undefined,
+          customer_gstin: customerGstin || undefined,
+          seller_state_code: "27",
+          shift_id: activeShift?.shift_id,
+          enforce_credit_limit: enforceCredit,
+          lines: cart.map((c) => ({
+            item_id: c.item.item_id,
+            sku: c.item.sku,
+            name: c.item.name,
+            hsn_code: c.item.hsn_code || "1006",
+            qty_milli: c.qtyMilli,
+            unit_price_paise: c.item.selling_price_paise,
+            discount_paise: c.discountPaise,
+            gst_rate_bps: c.item.gst_rate_bps,
+            tax_inclusive: c.item.tax_inclusive
+          })),
+          payments: {
+            cash_paise: cashPaise,
+            digital_paise: digitalPaise,
+            credit_to_khata_paise: creditPaise
+          }
+        },
+        generateIdempotencyKey("pos")
+      );
+      setCart([]);
+      setNotice(`Invoice finalized: ${inv.invoice_number} (${formatPaiseINR(inv.grand_total_paise)})`);
+      void loadData();
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : "Checkout failed");
+    }
+  }, [api, cart, cashPaise, digitalPaise, creditPaise, customerId, customerGstin, enforceCredit, shifts, loadData]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "F2") {
+        e.preventDefault();
+        searchRef.current?.focus();
+      } else if (e.key === "F9") {
+        e.preventDefault();
+        void handleCheckout();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [handleCheckout]);
+
+  const filteredItems = items.filter((i) => {
+    const q = query.trim().toLowerCase();
+    if (!q) return true;
+    return i.name.toLowerCase().includes(q) || i.sku.toLowerCase().includes(q) || (i.barcode || "").includes(q);
+  });
+
+  async function handleQuickCreateCustomer(e: React.FormEvent) {
+    e.preventDefault();
+    setCustBusy(true);
+    setCustErr("");
+    try {
+      const created = await api.createCustomer(
+        {
+          name: custName.trim(),
+          phone: custPhone.trim(),
+          gstin: custGstin.trim() || undefined,
+          state_code: custStateCode.trim() || "27",
+          credit_limit_paise: Math.round(Number(custLimitRs || 0) * 100)
+        },
+        generateIdempotencyKey("qcust")
+      );
+      setCustomers((prev) => [created, ...prev]);
+      setCustomerId(created.customer_id);
+      if (created.gstin) setCustomerGstin(created.gstin);
+      setShowAddCustomer(false);
+      setCustName("");
+      setCustPhone("");
+      setCustGstin("");
+      setCustLimitRs("5000");
+      setNotice(`Customer "${created.name}" created and selected for this bill.`);
+    } catch (err) {
+      setCustErr(err instanceof Error ? err.message : "Failed to create customer");
+    } finally {
+      setCustBusy(false);
+    }
+  }
+
+  const openShift = shifts.find((s) => s.status === "OPEN");
+
+  return (
+    <ErpAppShell>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 14 }}>
+        <div>
+          <strong>POS Counter Terminal</strong>{" "}
+          <span className="kh-badge">F2: Search SKU</span> <span className="kh-badge">F9: Checkout</span>
+        </div>
+        <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+          {openShift ? (
+            <>
+              <span className="kh-badge">Shift Open: Expected {formatPaiseINR(openShift.expected_cash_paise)}</span>
+              <input
+                className="kh-input"
+                style={{ width: 110 }}
+                value={countedCash}
+                onChange={(e) => setCountedCash(e.target.value)}
+                placeholder="Counted Rs"
+              />
+              <button
+                className="kh-btn kh-btn-secondary"
+                onClick={async () => {
+                  const closed = await api.closeShift(openShift.shift_id, Math.round(Number(countedCash) * 100), generateIdempotencyKey("shc"));
+                  setShifts((prev) => prev.map((s) => (s.shift_id === closed.shift_id ? closed : s)));
+                  setNotice(`Shift closed. Expected ${formatPaiseINR(closed.expected_cash_paise)}, Variance ${formatPaiseINR(closed.variance_paise)}`);
+                }}
+              >
+                Close Shift
+              </button>
+            </>
+          ) : (
+            <>
+              <input
+                className="kh-input"
+                style={{ width: 110 }}
+                value={openingFloat}
+                onChange={(e) => setOpeningFloat(e.target.value)}
+                placeholder="Float Rs"
+              />
+              <button
+                className="kh-btn kh-btn-secondary"
+                onClick={async () => {
+                  const opened = await api.openShift(Math.round(Number(openingFloat) * 100), generateIdempotencyKey("sho"));
+                  setShifts([opened]);
+                  setNotice(`Opened shift ${opened.shift_id}`);
+                }}
+              >
+                Open Cash Shift
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+
+      {notice && (
+        <div className="kh-card" style={{ marginBottom: 14, borderColor: "var(--brand-primary)", fontSize: 13 }}>
+          {notice}
+        </div>
+      )}
+
+      <div className="kh-grid-2">
+        <div className="kh-card">
+          <h3 style={{ marginTop: 0 }}>Catalog Search (F2)</h3>
+          <input
+            ref={searchRef}
+            className="kh-input"
+            placeholder="Scan barcode or type SKU / name..."
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            style={{ marginBottom: 12 }}
+          />
+          <table className="kh-table">
+            <thead>
+              <tr>
+                <th>Item</th>
+                <th>Stock</th>
+                <th>Price</th>
+                <th />
+              </tr>
+            </thead>
+            <tbody>
+              {filteredItems.slice(0, 15).map((it) => (
+                <tr key={it.item_id}>
+                  <td>
+                    <div style={{ fontWeight: 600 }}>{it.name}</div>
+                    <div style={{ fontSize: 11, color: "var(--brand-muted)" }}>{it.sku} • {(it.gst_rate_bps / 100).toFixed(0)}% GST</div>
+                  </td>
+                  <td>{formatMilliQty(it.current_stock_milli, it.uom)}</td>
+                  <td>{formatPaiseINR(it.selling_price_paise)}</td>
+                  <td>
+                    <button className="kh-btn" onClick={() => addItemToCart(it)}>
+                      + Add
+                    </button>
+                  </td>
+                </tr>
+              ))}
+              {filteredItems.length === 0 && (
+                <tr>
+                  <td colSpan={4} style={{ color: "var(--brand-muted)" }}>
+                    No matching SKUs loaded.
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+
+        <div className="kh-card">
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
+            <h3 style={{ margin: 0 }}>Current Bill ({cart.length})</h3>
+            <div style={{ display: "flex", gap: 6 }}>
+              <button
+                className="kh-btn kh-btn-secondary"
+                disabled={cart.length === 0}
+                onClick={() => {
+                  setParkedCart(cart);
+                  setCart([]);
+                }}
+              >
+                Hold Cart
+              </button>
+              {parkedCart && (
+                <button
+                  className="kh-btn kh-btn-secondary"
+                  onClick={() => {
+                    setCart(parkedCart);
+                    setParkedCart(null);
+                  }}
+                >
+                  Resume Parked
+                </button>
+              )}
+            </div>
+          </div>
+
+          <div style={{ display: "grid", gridTemplateColumns: "1fr auto 1fr", gap: 8, marginBottom: 12 }}>
+            <select
+              className="kh-select"
+              value={customerId}
+              onChange={(e) => {
+                const nextId = e.target.value;
+                setCustomerId(nextId);
+                const found = customers.find((c) => c.customer_id === nextId);
+                if (found?.gstin) setCustomerGstin(found.gstin);
+              }}
+            >
+              <option value="">Walk-in Customer (Cash/UPI)</option>
+              {customers.map((c) => (
+                <option key={c.customer_id} value={c.customer_id}>
+                  {c.name} (Bal: {formatPaiseINR(c.current_balance_paise)})
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              className="kh-btn kh-btn-secondary"
+              title="Add new customer without leaving POS"
+              onClick={() => {
+                setCustErr("");
+                setShowAddCustomer(true);
+              }}
+            >
+              + New
+            </button>
+            <input
+              className="kh-input"
+              placeholder="Customer GSTIN (optional B2B)"
+              value={customerGstin}
+              onChange={(e) => setCustomerGstin(e.target.value)}
+            />
+          </div>
+
+          <table className="kh-table" style={{ marginBottom: 12 }}>
+            <thead>
+              <tr>
+                <th>Item</th>
+                <th>Qty (x1)</th>
+                <th>Total</th>
+                <th />
+              </tr>
+            </thead>
+            <tbody>
+              {cart.map((c, idx) => {
+                const line = computeLinePreviewPaise({
+                  qtyMilli: c.qtyMilli,
+                  unitPricePaise: c.item.selling_price_paise,
+                  discountPaise: c.discountPaise,
+                  gstRateBps: c.item.gst_rate_bps,
+                  taxInclusive: c.item.tax_inclusive
+                });
+                return (
+                  <tr key={c.item.item_id}>
+                    <td>{c.item.name}</td>
+                    <td>
+                      <button
+                        className="kh-btn kh-btn-secondary"
+                        onClick={() =>
+                          setCart((prev) =>
+                            prev.map((row, i) => (i === idx ? { ...row, qtyMilli: Math.max(1000, row.qtyMilli - 1000) } : row))
+                          )
+                        }
+                      >
+                        -
+                      </button>{" "}
+                      {formatMilliQty(c.qtyMilli)}{" "}
+                      <button
+                        className="kh-btn kh-btn-secondary"
+                        onClick={() =>
+                          setCart((prev) => prev.map((row, i) => (i === idx ? { ...row, qtyMilli: row.qtyMilli + 1000 } : row)))
+                        }
+                      >
+                        +
+                      </button>
+                    </td>
+                    <td>{formatPaiseINR(line.totalPaise)}</td>
+                    <td>
+                      <button
+                        className="kh-btn kh-btn-danger"
+                        onClick={() => setCart((prev) => prev.filter((_, i) => i !== idx))}
+                      >
+                        ×
+                      </button>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+
+          <div style={{ borderTop: "1px solid var(--brand-border)", paddingTop: 10, fontSize: 13 }}>
+            <div style={{ display: "flex", justifyContent: "space-between" }}>
+              <span>Taxable + GST:</span>
+              <span>
+                {formatPaiseINR(totals.taxable)} + {formatPaiseINR(totals.tax)}
+              </span>
+            </div>
+            <div style={{ display: "flex", justifyContent: "space-between", fontSize: 18, fontWeight: 700, margin: "6px 0 12px" }}>
+              <span>Grand Total:</span>
+              <span>{formatPaiseINR(totals.grand)}</span>
+            </div>
+
+            <div style={{ display: "flex", gap: 6, marginBottom: 10 }}>
+              <button
+                type="button"
+                className="kh-btn kh-btn-secondary"
+                onClick={() => {
+                  setCashPaise(totals.grand);
+                  setDigitalPaise(0);
+                  setCreditPaise(0);
+                }}
+              >
+                Full Cash
+              </button>
+              <button
+                type="button"
+                className="kh-btn kh-btn-secondary"
+                onClick={() => {
+                  setCashPaise(0);
+                  setDigitalPaise(totals.grand);
+                  setCreditPaise(0);
+                }}
+              >
+                Full UPI
+              </button>
+              <button
+                type="button"
+                className="kh-btn kh-btn-secondary"
+                onClick={() => {
+                  setCashPaise(0);
+                  setDigitalPaise(0);
+                  setCreditPaise(totals.grand);
+                }}
+              >
+                Full Khata Credit
+              </button>
+            </div>
+
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 8, marginBottom: 10 }}>
+              <div>
+                <label style={{ fontSize: 11 }}>Cash (paise)</label>
+                <input type="number" className="kh-input" value={cashPaise} onChange={(e) => setCashPaise(Number(e.target.value))} />
+              </div>
+              <div>
+                <label style={{ fontSize: 11 }}>Digital / UPI (paise)</label>
+                <input type="number" className="kh-input" value={digitalPaise} onChange={(e) => setDigitalPaise(Number(e.target.value))} />
+              </div>
+              <div>
+                <label style={{ fontSize: 11 }}>Khata Credit (paise)</label>
+                <input type="number" className="kh-input" value={creditPaise} onChange={(e) => setCreditPaise(Number(e.target.value))} />
+              </div>
+            </div>
+
+            <label style={{ display: "flex", gap: 6, alignItems: "center", fontSize: 12, marginBottom: 10 }}>
+              <input type="checkbox" checked={enforceCredit} onChange={(e) => setEnforceCredit(e.target.checked)} />
+              Enforce customer credit limit
+            </label>
+
+            <button className="kh-btn" style={{ width: "100%" }} disabled={cart.length === 0} onClick={() => void handleCheckout()}>
+              Finalize &amp; Issue GST Invoice (F9)
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {showAddCustomer && (
+        <div
+          style={{
+            position: "fixed",
+            inset: 0,
+            background: "rgba(15, 23, 42, 0.45)",
+            display: "grid",
+            placeItems: "center",
+            padding: 16,
+            zIndex: 50
+          }}
+        >
+          <form
+            onSubmit={handleQuickCreateCustomer}
+            className="kh-card"
+            style={{ width: "100%", maxWidth: 420, padding: 20, boxShadow: "0 20px 40px rgba(0,0,0,0.2)" }}
+          >
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
+              <h3 style={{ margin: 0 }}>Quick Add Customer</h3>
+              <button type="button" className="kh-btn kh-btn-secondary" onClick={() => setShowAddCustomer(false)}>
+                ×
+              </button>
+            </div>
+
+            <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+              <div>
+                <label style={{ fontSize: 12, fontWeight: 600 }}>Customer Name *</label>
+                <input
+                  className="kh-input"
+                  placeholder="e.g. Suresh Kirana"
+                  value={custName}
+                  onChange={(e) => setCustName(e.target.value)}
+                  autoFocus
+                  required
+                />
+              </div>
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 120px", gap: 8 }}>
+                <div>
+                  <label style={{ fontSize: 12, fontWeight: 600 }}>Phone *</label>
+                  <input
+                    className="kh-input"
+                    placeholder="9876543210"
+                    value={custPhone}
+                    onChange={(e) => setCustPhone(e.target.value)}
+                    required
+                  />
+                </div>
+                <div>
+                  <label style={{ fontSize: 12, fontWeight: 600 }}>Credit Limit (Rs)</label>
+                  <input
+                    type="number"
+                    className="kh-input"
+                    value={custLimitRs}
+                    onChange={(e) => setCustLimitRs(e.target.value)}
+                  />
+                </div>
+              </div>
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 90px", gap: 8 }}>
+                <div>
+                  <label style={{ fontSize: 12, fontWeight: 600 }}>GSTIN (optional)</label>
+                  <input
+                    className="kh-input"
+                    placeholder="27AABCU9603R1ZM"
+                    value={custGstin}
+                    onChange={(e) => setCustGstin(e.target.value)}
+                  />
+                </div>
+                <div>
+                  <label style={{ fontSize: 12, fontWeight: 600 }}>State Code</label>
+                  <input
+                    className="kh-input"
+                    value={custStateCode}
+                    onChange={(e) => setCustStateCode(e.target.value)}
+                  />
+                </div>
+              </div>
+
+              {custErr && (
+                <div style={{ fontSize: 12, color: "var(--brand-danger)", background: "#FEF2F2", padding: 8, borderRadius: 6 }}>
+                  {custErr}
+                </div>
+              )}
+
+              <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 6 }}>
+                <button type="button" className="kh-btn kh-btn-secondary" onClick={() => setShowAddCustomer(false)}>
+                  Cancel
+                </button>
+                <button type="submit" className="kh-btn" disabled={custBusy}>
+                  {custBusy ? "Saving..." : "Save & Select Customer"}
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>
+      )}
+    </ErpAppShell>
+  );
+}

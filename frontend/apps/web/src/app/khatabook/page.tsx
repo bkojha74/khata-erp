@@ -1,0 +1,237 @@
+"use client";
+
+import React, { useCallback, useEffect, useState } from "react";
+import {
+  formatPaiseINR,
+  generateIdempotencyKey,
+  type Customer,
+  type KhataEntry
+} from "@khata/shared-types";
+import { ErpAppShell } from "../../components/ErpAppShell";
+import { downloadBlob, useAuth } from "../../context/AuthContext";
+
+export default function KhatabookPage() {
+  const { api, session } = useAuth();
+  const [customers, setCustomers] = useState<Customer[]>([]);
+  const [selected, setSelected] = useState<Customer | null>(null);
+  const [entries, setEntries] = useState<KhataEntry[]>([]);
+  const [fromDate, setFromDate] = useState("");
+  const [toDate, setToDate] = useState("");
+
+  const [newName, setNewName] = useState("");
+  const [newPhone, setNewPhone] = useState("");
+  const [newLimitRs, setNewLimitRs] = useState("5000");
+
+  const [entryType, setEntryType] = useState("PAYMENT_IN");
+  const [amountRs, setAmountRs] = useState("");
+  const [note, setNote] = useState("");
+  const [channel, setChannel] = useState<"WHATSAPP" | "SMS" | "EMAIL">("WHATSAPP");
+  const [msg, setMsg] = useState("");
+
+  const loadCustomers = useCallback(async () => {
+    if (!session?.access_token) return;
+    try {
+      const res = await api.listCustomers();
+      setCustomers(res.customers || []);
+    } catch {
+      // ignore
+    }
+  }, [api, session]);
+
+  const loadLedger = useCallback(
+    async (c: Customer) => {
+      setSelected(c);
+      try {
+        const res = await api.getCustomerLedger(c.customer_id, { from: fromDate || undefined, to: toDate || undefined });
+        setEntries(res.entries || []);
+      } catch {
+        setEntries([]);
+      }
+    },
+    [api, fromDate, toDate]
+  );
+
+  useEffect(() => {
+    void loadCustomers();
+  }, [loadCustomers]);
+
+  async function handleCreateCustomer(e: React.FormEvent) {
+    e.preventDefault();
+    try {
+      const created = await api.createCustomer(
+        {
+          name: newName,
+          phone: newPhone,
+          credit_limit_paise: Math.round(Number(newLimitRs || 0) * 100)
+        },
+        generateIdempotencyKey("cust")
+      );
+      setNewName("");
+      setNewPhone("");
+      setMsg(`Created customer ${created.name}`);
+      void loadCustomers();
+    } catch (err) {
+      setMsg(err instanceof Error ? err.message : "Failed to create customer");
+    }
+  }
+
+  async function handlePostEntry(e: React.FormEvent) {
+    e.preventDefault();
+    if (!selected) return;
+    try {
+      const isDebit = entryType === "POS_SALE";
+      await api.postKhataEntry(
+        {
+          customer_id: selected.customer_id,
+          direction: isDebit ? "DEBIT" : "CREDIT",
+          source_type: entryType,
+          amount_paise: Math.round(Number(amountRs) * 100),
+          payment_mode: entryType === "PAYMENT_IN" ? "CASH" : undefined,
+          notes: note
+        },
+        generateIdempotencyKey("kha")
+      );
+      setAmountRs("");
+      setNote("");
+      setMsg("Ledger entry posted.");
+      await loadCustomers();
+      await loadLedger(selected);
+    } catch (err) {
+      setMsg(err instanceof Error ? err.message : "Failed to post entry");
+    }
+  }
+
+  async function handleDownloadStatement() {
+    if (!selected) return;
+    const qs = new URLSearchParams();
+    if (fromDate) qs.set("from", fromDate);
+    if (toDate) qs.set("to", toDate);
+    const blob = await api.downloadBlob(`/api/v1/khatabook/customers/${selected.customer_id}/statement.pdf?${qs.toString()}`);
+    downloadBlob(blob, `statement-${selected.name}.pdf`);
+  }
+
+  async function handleSendReminder() {
+    if (!selected) return;
+    try {
+      await api.sendReminder(
+        {
+          channel,
+          recipient: selected.phone,
+          customer_id: selected.customer_id,
+          message: `Reminder: Your outstanding Khata balance is ${formatPaiseINR(selected.current_balance_paise)}.`
+        },
+        generateIdempotencyKey("rem")
+      );
+      setMsg(`${channel} reminder queued for ${selected.name}`);
+    } catch (err) {
+      setMsg(err instanceof Error ? err.message : "Reminder failed");
+    }
+  }
+
+  return (
+    <ErpAppShell>
+      {msg && <div className="kh-card" style={{ marginBottom: 14 }}>{msg}</div>}
+
+      <div className="kh-grid-2">
+        <div className="kh-card">
+          <h3 style={{ marginTop: 0 }}>Customers</h3>
+          <form onSubmit={handleCreateCustomer} style={{ display: "grid", gridTemplateColumns: "1fr 1fr 100px auto", gap: 8, marginBottom: 12 }}>
+            <input className="kh-input" placeholder="Name" value={newName} onChange={(e) => setNewName(e.target.value)} required />
+            <input className="kh-input" placeholder="Phone" value={newPhone} onChange={(e) => setNewPhone(e.target.value)} required />
+            <input className="kh-input" placeholder="Limit Rs" value={newLimitRs} onChange={(e) => setNewLimitRs(e.target.value)} />
+            <button className="kh-btn" type="submit">
+              + Add
+            </button>
+          </form>
+
+          <table className="kh-table">
+            <thead>
+              <tr>
+                <th>Customer</th>
+                <th>Due Balance</th>
+                <th>Limit</th>
+              </tr>
+            </thead>
+            <tbody>
+              {customers.map((c) => (
+                <tr key={c.customer_id} style={{ cursor: "pointer" }} onClick={() => void loadLedger(c)}>
+                  <td>
+                    <div style={{ fontWeight: 600 }}>{c.name}</div>
+                    <div style={{ fontSize: 11, color: "var(--brand-muted)" }}>{c.phone}</div>
+                  </td>
+                  <td style={{ fontWeight: 600 }}>{formatPaiseINR(c.current_balance_paise)}</td>
+                  <td>{formatPaiseINR(c.credit_limit_paise)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+
+        <div className="kh-card">
+          <h3 style={{ marginTop: 0 }}>
+            {selected ? `Ledger: ${selected.name} (${formatPaiseINR(selected.current_balance_paise)})` : "Select a customer"}
+          </h3>
+
+          {selected && (
+            <>
+              <div style={{ display: "flex", gap: 8, marginBottom: 12, flexWrap: "wrap" }}>
+                <input type="date" className="kh-input" style={{ width: 145 }} value={fromDate} onChange={(e) => setFromDate(e.target.value)} />
+                <input type="date" className="kh-input" style={{ width: 145 }} value={toDate} onChange={(e) => setToDate(e.target.value)} />
+                <button className="kh-btn kh-btn-secondary" onClick={() => void loadLedger(selected)}>
+                  Filter
+                </button>
+                <button className="kh-btn kh-btn-secondary" onClick={() => void handleDownloadStatement()}>
+                  Statement PDF
+                </button>
+                <select className="kh-select" style={{ width: 120 }} value={channel} onChange={(e) => setChannel(e.target.value as "WHATSAPP" | "SMS" | "EMAIL")}>
+                  <option value="WHATSAPP">WhatsApp</option>
+                  <option value="SMS">SMS</option>
+                  <option value="EMAIL">Email</option>
+                </select>
+                <button className="kh-btn" onClick={() => void handleSendReminder()}>
+                  Remind
+                </button>
+              </div>
+
+              <form onSubmit={handlePostEntry} style={{ display: "grid", gridTemplateColumns: "140px 100px 1fr auto", gap: 8, marginBottom: 12 }}>
+                <select className="kh-select" value={entryType} onChange={(e) => setEntryType(e.target.value)}>
+                  <option value="PAYMENT_IN">PAYMENT_IN (Credit)</option>
+                  <option value="POS_SALE">POS_SALE (Debit)</option>
+                  <option value="DISCOUNT_ADJ">DISCOUNT_ADJ (Credit)</option>
+                </select>
+                <input className="kh-input" placeholder="Amount Rs" value={amountRs} onChange={(e) => setAmountRs(e.target.value)} required />
+                <input className="kh-input" placeholder="Note" value={note} onChange={(e) => setNote(e.target.value)} />
+                <button className="kh-btn" type="submit">
+                  Post
+                </button>
+              </form>
+
+              <table className="kh-table">
+                <thead>
+                  <tr>
+                    <th>Entry #</th>
+                    <th>Type</th>
+                    <th>Amount</th>
+                    <th>Balance After</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {entries.map((en) => (
+                    <tr key={en.entry_id}>
+                      <td>{en.doc_number || en.entry_id}</td>
+                      <td>
+                        <span className="kh-badge">{en.source_type} ({en.direction})</span>
+                      </td>
+                      <td>{formatPaiseINR(en.amount_paise)}</td>
+                      <td>{formatPaiseINR(en.running_balance_paise)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </>
+          )}
+        </div>
+      </div>
+    </ErpAppShell>
+  );
+}
