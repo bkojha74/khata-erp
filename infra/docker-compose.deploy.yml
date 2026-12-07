@@ -105,8 +105,12 @@ services:
       JWT_SECRET: ${JWT_SECRET}
       INTERNAL_AUTH_SECRET: ${INTERNAL_AUTH_SECRET}
       MONGODB_URI: ${MONGODB_URI:-}
+      SALES_SERVICE_URL: "http://sales-service:8084"
       AUDIT_SERVICE_URL: "http://audit-service:8087"
       GCP_PROJECT_ID: ${GCP_PROJECT_ID:-}
+    depends_on:
+      sales-service:
+        condition: service_started
     restart: unless-stopped
 
   audit-service:
