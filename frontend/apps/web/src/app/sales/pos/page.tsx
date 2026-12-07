@@ -49,6 +49,23 @@ export default function PosPage() {
   const [custBusy, setCustBusy] = useState(false);
   const [custErr, setCustErr] = useState("");
 
+  // Quick New Item modal state
+  const [showAddItem, setShowAddItem] = useState(false);
+  const [itemSku, setItemSku] = useState("");
+  const [itemName, setItemName] = useState("");
+  const [itemCategory, setItemCategory] = useState("General");
+  const [itemUom, setItemUom] = useState("pcs");
+  const [itemCustomUom, setItemCustomUom] = useState("");
+  const [itemPriceRs, setItemPriceRs] = useState("100");
+  const [itemCostRs, setItemCostRs] = useState("70");
+  const [itemStockQty, setItemStockQty] = useState("10");
+  const [itemHsn, setItemHsn] = useState("1006");
+  const [itemGstBps, setItemGstBps] = useState("500");
+  const [itemTaxCat, setItemTaxCat] = useState("TAXABLE");
+  const [itemTaxInc, setItemTaxInc] = useState(false);
+  const [itemBusy, setItemBusy] = useState(false);
+  const [itemErr, setItemErr] = useState("");
+
   const loadData = useCallback(async () => {
     if (!session?.access_token) return;
     try {
@@ -196,6 +213,42 @@ export default function PosPage() {
     }
   }
 
+  async function handleQuickCreateItem(e: React.FormEvent) {
+    e.preventDefault();
+    setItemBusy(true);
+    setItemErr("");
+    try {
+      const resolvedUom = itemUom === "custom" ? itemCustomUom.trim() || "pcs" : itemUom;
+      const created = await api.createItem(
+        {
+          sku: itemSku.trim(),
+          name: itemName.trim(),
+          category: itemCategory.trim() || "General",
+          uom: resolvedUom,
+          hsn_code: itemHsn.trim() || "1006",
+          tax_category: itemTaxCat,
+          gst_rate_bps: Number(itemGstBps),
+          opening_stock_milli: Math.round(Number(itemStockQty || 0) * 1000),
+          reorder_level_milli: 5000,
+          opening_cost_paise: Math.round(Number(itemCostRs || 0) * 100),
+          selling_price_paise: Math.round(Number(itemPriceRs || 0) * 100),
+          tax_inclusive: itemTaxInc
+        },
+        generateIdempotencyKey("qitm")
+      );
+      setItems((prev) => [created, ...prev]);
+      addItemToCart(created);
+      setShowAddItem(false);
+      setItemSku("");
+      setItemName("");
+      setNotice(`Added "${created.name}" (${created.sku}) to catalog and active bill.`);
+    } catch (err) {
+      setItemErr(err instanceof Error ? err.message : "Failed to create item");
+    } finally {
+      setItemBusy(false);
+    }
+  }
+
   const openShift = shifts.find((s) => s.status === "OPEN");
 
   return (
@@ -259,7 +312,21 @@ export default function PosPage() {
 
       <div className="kh-grid-2">
         <div className="kh-card">
-          <h3 style={{ marginTop: 0 }}>Catalog Search (F2)</h3>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
+            <h3 style={{ margin: 0 }}>Catalog Search (F2)</h3>
+            <button
+              type="button"
+              className="kh-btn kh-btn-secondary"
+              title="Add new SKU without leaving POS"
+              onClick={() => {
+                setItemErr("");
+                if (query.trim() && !itemName) setItemName(query.trim());
+                setShowAddItem(true);
+              }}
+            >
+              + New Item
+            </button>
+          </div>
           <input
             ref={searchRef}
             className="kh-input"
@@ -592,6 +659,140 @@ export default function PosPage() {
                   {custBusy ? "Saving..." : "Save & Select Customer"}
                 </button>
               </div>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {showAddItem && (
+        <div
+          style={{
+            position: "fixed",
+            inset: 0,
+            background: "rgba(15, 23, 42, 0.45)",
+            display: "grid",
+            placeItems: "center",
+            padding: 16,
+            zIndex: 50
+          }}
+        >
+          <form
+            onSubmit={handleQuickCreateItem}
+            className="kh-card"
+            style={{ width: "100%", maxWidth: 480, padding: 20, boxShadow: "0 20px 40px rgba(0,0,0,0.2)" }}
+          >
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
+              <h3 style={{ margin: 0 }}>Quick Add Item &amp; Add to Bill</h3>
+              <button type="button" className="kh-btn kh-btn-secondary" onClick={() => setShowAddItem(false)}>
+                ×
+              </button>
+            </div>
+
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+              <div>
+                <label style={{ fontSize: 11, fontWeight: 600 }}>SKU *</label>
+                <input
+                  className="kh-input"
+                  placeholder="e.g. ATTA-5KG"
+                  value={itemSku}
+                  onChange={(e) => setItemSku(e.target.value)}
+                  autoFocus
+                  required
+                />
+              </div>
+              <div>
+                <label style={{ fontSize: 11, fontWeight: 600 }}>Item Name *</label>
+                <input
+                  className="kh-input"
+                  placeholder="e.g. Wheat Flour 5kg"
+                  value={itemName}
+                  onChange={(e) => setItemName(e.target.value)}
+                  required
+                />
+              </div>
+              <div>
+                <label style={{ fontSize: 11, fontWeight: 600 }}>Stock Type / Unit (UOM) *</label>
+                <select className="kh-select" value={itemUom} onChange={(e) => setItemUom(e.target.value)}>
+                  <option value="pcs">PCS (Pieces)</option>
+                  <option value="bag">BAG (Bags)</option>
+                  <option value="kg">KG (Kilograms)</option>
+                  <option value="gm">GM (Grams)</option>
+                  <option value="ltr">LTR (Liters)</option>
+                  <option value="ml">ML (Milliliters)</option>
+                  <option value="box">BOX (Boxes)</option>
+                  <option value="pack">PACK (Packs)</option>
+                  <option value="dozen">DOZEN</option>
+                  <option value="meter">METER</option>
+                  <option value="custom">Custom Unit...</option>
+                </select>
+              </div>
+              {itemUom === "custom" ? (
+                <div>
+                  <label style={{ fontSize: 11, fontWeight: 600 }}>Custom UOM *</label>
+                  <input className="kh-input" value={itemCustomUom} onChange={(e) => setItemCustomUom(e.target.value)} required />
+                </div>
+              ) : (
+                <div>
+                  <label style={{ fontSize: 11, fontWeight: 600 }}>Category</label>
+                  <input className="kh-input" value={itemCategory} onChange={(e) => setItemCategory(e.target.value)} />
+                </div>
+              )}
+              <div>
+                <label style={{ fontSize: 11, fontWeight: 600 }}>Sale Price (INR) *</label>
+                <input type="number" step="0.01" className="kh-input" value={itemPriceRs} onChange={(e) => setItemPriceRs(e.target.value)} required />
+              </div>
+              <div>
+                <label style={{ fontSize: 11, fontWeight: 600 }}>Cost Price (INR)</label>
+                <input type="number" step="0.01" className="kh-input" value={itemCostRs} onChange={(e) => setItemCostRs(e.target.value)} />
+              </div>
+              <div>
+                <label style={{ fontSize: 11, fontWeight: 600 }}>Opening Stock</label>
+                <input type="number" step="0.001" className="kh-input" value={itemStockQty} onChange={(e) => setItemStockQty(e.target.value)} />
+              </div>
+              <div>
+                <label style={{ fontSize: 11, fontWeight: 600 }}>HSN Code</label>
+                <input className="kh-input" value={itemHsn} onChange={(e) => setItemHsn(e.target.value)} required />
+              </div>
+              <div>
+                <label style={{ fontSize: 11, fontWeight: 600 }}>GST Slab</label>
+                <select className="kh-select" value={itemGstBps} onChange={(e) => setItemGstBps(e.target.value)}>
+                  <option value="0">0% GST</option>
+                  <option value="500">5% GST</option>
+                  <option value="1200">12% GST</option>
+                  <option value="1800">18% GST</option>
+                  <option value="2800">28% GST</option>
+                </select>
+              </div>
+              <div>
+                <label style={{ fontSize: 11, fontWeight: 600 }}>Tax Category</label>
+                <select className="kh-select" value={itemTaxCat} onChange={(e) => setItemTaxCat(e.target.value)}>
+                  <option value="TAXABLE">TAXABLE</option>
+                  <option value="EXEMPT">EXEMPT</option>
+                  <option value="NIL_RATED">NIL_RATED</option>
+                  <option value="NON_GST">NON_GST</option>
+                </select>
+              </div>
+              <div style={{ display: "flex", alignItems: "center", gridColumn: "1 / -1", fontSize: 12 }}>
+                <label style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                  <input type="checkbox" checked={itemTaxInc} onChange={(e) => setItemTaxInc(e.target.checked)} />
+                  Tax-Inclusive Price
+                </label>
+              </div>
+            </div>
+
+            {itemErr && (
+              <div style={{ fontSize: 12, color: "var(--brand-danger)", background: "#FEF2F2", padding: 8, borderRadius: 6, marginTop: 10 }}>
+                {itemErr}
+              </div>
+            )}
+
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 12 }}>
+              <button type="button" className="kh-btn kh-btn-secondary" onClick={() => setShowAddItem(false)}>
+                Cancel
+              </button>
+              <button type="submit" className="kh-btn" disabled={itemBusy}>
+                {itemBusy ? "Saving..." : "Save & Add to Bill"}
+              </button>
             </div>
           </form>
         </div>
