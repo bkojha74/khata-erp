@@ -12,6 +12,8 @@ import {
 import { ErpAppShell } from "../../components/ErpAppShell";
 import { useAuth } from "../../context/AuthContext";
 
+const UOM_OPTIONS = ["pcs", "bag", "kg", "gm", "ltr", "ml", "box", "pack", "dozen", "meter"];
+
 export default function InventoryPage() {
   const { api, session } = useAuth();
   const [items, setItems] = useState<InventoryItem[]>([]);
@@ -23,11 +25,35 @@ export default function InventoryPage() {
   // Add item form
   const [sku, setSku] = useState("");
   const [name, setName] = useState("");
-  const [uom, setUom] = useState("PCS");
+  const [barcode, setBarcode] = useState("");
+  const [category, setCategory] = useState("General");
+  const [uom, setUom] = useState("pcs");
+  const [customUom, setCustomUom] = useState("");
   const [hsnCode, setHsnCode] = useState("1006");
+  const [taxCategory, setTaxCategory] = useState("TAXABLE");
   const [priceRs, setPriceRs] = useState("100");
+  const [costRs, setCostRs] = useState("70");
   const [openingStockQty, setOpeningStockQty] = useState("10");
+  const [reorderQty, setReorderQty] = useState("5");
   const [gstBps, setGstBps] = useState("500");
+  const [taxInclusive, setTaxInclusive] = useState(false);
+
+  // Edit item modal
+  const [editing, setEditing] = useState<InventoryItem | null>(null);
+  const [editName, setEditName] = useState("");
+  const [editBarcode, setEditBarcode] = useState("");
+  const [editCategory, setEditCategory] = useState("");
+  const [editUom, setEditUom] = useState("pcs");
+  const [editCustomUom, setEditCustomUom] = useState("");
+  const [editHsn, setEditHsn] = useState("");
+  const [editTaxCat, setEditTaxCat] = useState("TAXABLE");
+  const [editGstBps, setEditGstBps] = useState("500");
+  const [editPriceRs, setEditPriceRs] = useState("0");
+  const [editCostRs, setEditCostRs] = useState("0");
+  const [editReorderQty, setEditReorderQty] = useState("0");
+  const [editTaxInc, setEditTaxInc] = useState(false);
+  const [editActive, setEditActive] = useState(true);
+  const [editBusy, setEditBusy] = useState(false);
 
   // Stock adjustment
   const [adjItemId, setAdjItemId] = useState("");
@@ -69,6 +95,59 @@ export default function InventoryPage() {
     void load();
   }, [load]);
 
+  function openEditModal(it: InventoryItem) {
+    const rawUom = (it.uom || "pcs").toLowerCase();
+    const isStd = UOM_OPTIONS.includes(rawUom);
+    setEditing(it);
+    setEditName(it.name);
+    setEditBarcode(it.barcode || "");
+    setEditCategory(it.category || "");
+    setEditUom(isStd ? rawUom : "custom");
+    setEditCustomUom(isStd ? "" : it.uom || "");
+    setEditHsn(it.hsn_code || "");
+    setEditTaxCat(it.tax_category || "TAXABLE");
+    setEditGstBps(String(it.gst_rate_bps ?? 500));
+    setEditPriceRs(String((it.selling_price_paise || 0) / 100));
+    setEditCostRs(String((it.wac_cost_paise || 0) / 100));
+    setEditReorderQty(String((it.reorder_level_milli || 0) / 1000));
+    setEditTaxInc(Boolean(it.tax_inclusive));
+    setEditActive(it.active ?? true);
+  }
+
+  async function handleSaveEdit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!editing) return;
+    setEditBusy(true);
+    try {
+      const resolvedUom = editUom === "custom" ? editCustomUom.trim() || "pcs" : editUom;
+      const updated = await api.updateItem(
+        editing.item_id,
+        {
+          name: editName.trim(),
+          barcode: editBarcode.trim(),
+          category: editCategory.trim(),
+          uom: resolvedUom,
+          hsn_code: editHsn.trim(),
+          tax_category: editTaxCat,
+          gst_rate_bps: Number(editGstBps),
+          tax_inclusive: editTaxInc,
+          selling_price_paise: Math.round(Number(editPriceRs || 0) * 100),
+          wac_cost_paise: Math.round(Number(editCostRs || 0) * 100),
+          reorder_level_milli: Math.round(Number(editReorderQty || 0) * 1000),
+          active: editActive
+        },
+        generateIdempotencyKey("edtitm")
+      );
+      setMsg(`Updated ${updated.sku} (${updated.name}).`);
+      setEditing(null);
+      void load();
+    } catch (err) {
+      setMsg(err instanceof Error ? err.message : "Failed to update item");
+    } finally {
+      setEditBusy(false);
+    }
+  }
+
   return (
     <ErpAppShell>
       {msg && <div className="kh-card" style={{ marginBottom: 14 }}>{msg}</div>}
@@ -79,25 +158,28 @@ export default function InventoryPage() {
           onSubmit={async (e) => {
             e.preventDefault();
             try {
+              const resolvedUom = uom === "custom" ? customUom.trim() || "pcs" : uom;
               const created = await api.createItem(
                 {
-                  sku,
-                  name,
-                  hsn_code: hsnCode || "1006",
-                  uom: uom || "PCS",
-                  tax_category: "TAXABLE",
+                  sku: sku.trim(),
+                  name: name.trim(),
+                  category: category.trim() || "General",
+                  hsn_code: hsnCode.trim() || "1006",
+                  uom: resolvedUom,
+                  tax_category: taxCategory,
                   gst_rate_bps: Number(gstBps),
                   opening_stock_milli: Math.round(Number(openingStockQty || 0) * 1000),
-                  selling_price_paise: Math.round(Number(priceRs) * 100),
-                  opening_cost_paise: Math.round(Number(priceRs) * 70),
-                  reorder_level_milli: 5000,
-                  tax_inclusive: false
+                  selling_price_paise: Math.round(Number(priceRs || 0) * 100),
+                  opening_cost_paise: Math.round(Number(costRs || 0) * 100),
+                  reorder_level_milli: Math.round(Number(reorderQty || 0) * 1000),
+                  tax_inclusive: taxInclusive
                 },
                 generateIdempotencyKey("itm")
               );
               setSku("");
               setName("");
-              setMsg(`Added SKU ${created.sku}`);
+              setBarcode("");
+              setMsg(`Added SKU ${created.sku} (${created.uom})`);
               void load();
             } catch (err) {
               setMsg(err instanceof Error ? err.message : "Failed to add SKU");
@@ -106,19 +188,86 @@ export default function InventoryPage() {
         >
           <h3 style={{ marginTop: 0 }}>Add Inventory SKU</h3>
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginBottom: 10 }}>
-            <input className="kh-input" placeholder="SKU (e.g. RICE-5KG)" value={sku} onChange={(e) => setSku(e.target.value)} required />
-            <input className="kh-input" placeholder="Item Name" value={name} onChange={(e) => setName(e.target.value)} required />
-            <input className="kh-input" placeholder="Sale Price (INR)" value={priceRs} onChange={(e) => setPriceRs(e.target.value)} required />
-            <input className="kh-input" placeholder="UOM (bag, PCS)" value={uom} onChange={(e) => setUom(e.target.value)} required />
-            <input className="kh-input" placeholder="HSN Code" value={hsnCode} onChange={(e) => setHsnCode(e.target.value)} required />
-            <input className="kh-input" placeholder="Opening Stock Qty" value={openingStockQty} onChange={(e) => setOpeningStockQty(e.target.value)} />
-            <select className="kh-select" value={gstBps} onChange={(e) => setGstBps(e.target.value)}>
-              <option value="0">0% GST</option>
-              <option value="500">5% GST</option>
-              <option value="1200">12% GST</option>
-              <option value="1800">18% GST</option>
-              <option value="2800">28% GST</option>
-            </select>
+            <div>
+              <label style={{ fontSize: 11, fontWeight: 600 }}>SKU *</label>
+              <input className="kh-input" placeholder="e.g. RICE-5KG" value={sku} onChange={(e) => setSku(e.target.value)} required />
+            </div>
+            <div>
+              <label style={{ fontSize: 11, fontWeight: 600 }}>Item Name *</label>
+              <input className="kh-input" placeholder="e.g. Basmati Rice 5kg" value={name} onChange={(e) => setName(e.target.value)} required />
+            </div>
+            <div>
+              <label style={{ fontSize: 11, fontWeight: 600 }}>Stock Type / Unit (UOM) *</label>
+              <select className="kh-select" value={uom} onChange={(e) => setUom(e.target.value)}>
+                <option value="pcs">PCS (Pieces)</option>
+                <option value="bag">BAG (Bags)</option>
+                <option value="kg">KG (Kilograms)</option>
+                <option value="gm">GM (Grams)</option>
+                <option value="ltr">LTR (Liters)</option>
+                <option value="ml">ML (Milliliters)</option>
+                <option value="box">BOX (Boxes)</option>
+                <option value="pack">PACK (Packs)</option>
+                <option value="dozen">DOZEN</option>
+                <option value="meter">METER</option>
+                <option value="custom">Custom Unit...</option>
+              </select>
+            </div>
+            {uom === "custom" ? (
+              <div>
+                <label style={{ fontSize: 11, fontWeight: 600 }}>Custom UOM *</label>
+                <input className="kh-input" placeholder="e.g. quintal, carton" value={customUom} onChange={(e) => setCustomUom(e.target.value)} required />
+              </div>
+            ) : (
+              <div>
+                <label style={{ fontSize: 11, fontWeight: 600 }}>Category</label>
+                <input className="kh-input" placeholder="e.g. Grains, FMCG" value={category} onChange={(e) => setCategory(e.target.value)} />
+              </div>
+            )}
+            <div>
+              <label style={{ fontSize: 11, fontWeight: 600 }}>Sale Price (INR) *</label>
+              <input type="number" step="0.01" className="kh-input" value={priceRs} onChange={(e) => setPriceRs(e.target.value)} required />
+            </div>
+            <div>
+              <label style={{ fontSize: 11, fontWeight: 600 }}>Cost / WAC (INR)</label>
+              <input type="number" step="0.01" className="kh-input" value={costRs} onChange={(e) => setCostRs(e.target.value)} />
+            </div>
+            <div>
+              <label style={{ fontSize: 11, fontWeight: 600 }}>Opening Stock ({uom === "custom" ? customUom || "unit" : uom})</label>
+              <input type="number" step="0.001" className="kh-input" value={openingStockQty} onChange={(e) => setOpeningStockQty(e.target.value)} />
+            </div>
+            <div>
+              <label style={{ fontSize: 11, fontWeight: 600 }}>Low Stock Alert Level</label>
+              <input type="number" step="0.001" className="kh-input" value={reorderQty} onChange={(e) => setReorderQty(e.target.value)} />
+            </div>
+            <div>
+              <label style={{ fontSize: 11, fontWeight: 600 }}>HSN Code</label>
+              <input className="kh-input" value={hsnCode} onChange={(e) => setHsnCode(e.target.value)} required />
+            </div>
+            <div>
+              <label style={{ fontSize: 11, fontWeight: 600 }}>GST Slab</label>
+              <select className="kh-select" value={gstBps} onChange={(e) => setGstBps(e.target.value)}>
+                <option value="0">0% GST</option>
+                <option value="500">5% GST</option>
+                <option value="1200">12% GST</option>
+                <option value="1800">18% GST</option>
+                <option value="2800">28% GST</option>
+              </select>
+            </div>
+            <div>
+              <label style={{ fontSize: 11, fontWeight: 600 }}>Tax Category</label>
+              <select className="kh-select" value={taxCategory} onChange={(e) => setTaxCategory(e.target.value)}>
+                <option value="TAXABLE">TAXABLE</option>
+                <option value="EXEMPT">EXEMPT</option>
+                <option value="NIL_RATED">NIL_RATED</option>
+                <option value="NON_GST">NON_GST</option>
+              </select>
+            </div>
+            <div style={{ display: "flex", alignItems: "flex-end", paddingBottom: 6 }}>
+              <label style={{ display: "flex", gap: 6, alignItems: "center", fontSize: 12 }}>
+                <input type="checkbox" checked={taxInclusive} onChange={(e) => setTaxInclusive(e.target.checked)} />
+                Tax-Inclusive Price
+              </label>
+            </div>
           </div>
           <button className="kh-btn" type="submit">
             Create SKU
@@ -179,18 +328,25 @@ export default function InventoryPage() {
           <thead>
             <tr>
               <th>SKU</th>
-              <th>Name</th>
+              <th>Name &amp; Category</th>
               <th>Sale Price</th>
               <th>WAC Cost</th>
               <th>Stock</th>
               <th>GST</th>
+              <th>Status</th>
+              <th />
             </tr>
           </thead>
           <tbody>
             {items.map((it) => (
               <tr key={it.item_id}>
                 <td>{it.sku}</td>
-                <td>{it.name}</td>
+                <td>
+                  <div style={{ fontWeight: 600 }}>{it.name}</div>
+                  <div style={{ fontSize: 11, color: "var(--brand-muted)" }}>
+                    {it.category || "General"} • HSN {it.hsn_code || "-"}
+                  </div>
+                </td>
                 <td>{formatPaiseINR(it.selling_price_paise)}</td>
                 <td>{formatPaiseINR(it.wac_cost_paise)}</td>
                 <td>
@@ -199,6 +355,14 @@ export default function InventoryPage() {
                   </span>
                 </td>
                 <td>{(it.gst_rate_bps / 100).toFixed(0)}%</td>
+                <td>
+                  <span className="kh-badge">{it.active === false ? "INACTIVE" : "ACTIVE"}</span>
+                </td>
+                <td>
+                  <button type="button" className="kh-btn kh-btn-secondary" onClick={() => openEditModal(it)}>
+                    Edit
+                  </button>
+                </td>
               </tr>
             ))}
           </tbody>
@@ -255,6 +419,124 @@ export default function InventoryPage() {
         </form>
         <div style={{ fontSize: 12, color: "var(--brand-muted)" }}>Recent Purchase Bills: {purchases.length}</div>
       </div>
+
+      {editing && (
+        <div
+          style={{
+            position: "fixed",
+            inset: 0,
+            background: "rgba(15, 23, 42, 0.45)",
+            display: "grid",
+            placeItems: "center",
+            padding: 16,
+            zIndex: 50
+          }}
+        >
+          <form
+            onSubmit={handleSaveEdit}
+            className="kh-card"
+            style={{ width: "100%", maxWidth: 520, padding: 20, boxShadow: "0 20px 40px rgba(0,0,0,0.2)" }}
+          >
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
+              <h3 style={{ margin: 0 }}>Modify Item — {editing.sku}</h3>
+              <button type="button" className="kh-btn kh-btn-secondary" onClick={() => setEditing(null)}>
+                ×
+              </button>
+            </div>
+
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+              <div>
+                <label style={{ fontSize: 11, fontWeight: 600 }}>Item Name *</label>
+                <input className="kh-input" value={editName} onChange={(e) => setEditName(e.target.value)} required />
+              </div>
+              <div>
+                <label style={{ fontSize: 11, fontWeight: 600 }}>Barcode</label>
+                <input className="kh-input" value={editBarcode} onChange={(e) => setEditBarcode(e.target.value)} />
+              </div>
+              <div>
+                <label style={{ fontSize: 11, fontWeight: 600 }}>Category</label>
+                <input className="kh-input" value={editCategory} onChange={(e) => setEditCategory(e.target.value)} />
+              </div>
+              <div>
+                <label style={{ fontSize: 11, fontWeight: 600 }}>Stock Type / Unit (UOM)</label>
+                <select className="kh-select" value={editUom} onChange={(e) => setEditUom(e.target.value)}>
+                  <option value="pcs">PCS (Pieces)</option>
+                  <option value="bag">BAG (Bags)</option>
+                  <option value="kg">KG (Kilograms)</option>
+                  <option value="gm">GM (Grams)</option>
+                  <option value="ltr">LTR (Liters)</option>
+                  <option value="ml">ML (Milliliters)</option>
+                  <option value="box">BOX (Boxes)</option>
+                  <option value="pack">PACK (Packs)</option>
+                  <option value="dozen">DOZEN</option>
+                  <option value="meter">METER</option>
+                  <option value="custom">Custom Unit...</option>
+                </select>
+              </div>
+              {editUom === "custom" && (
+                <div>
+                  <label style={{ fontSize: 11, fontWeight: 600 }}>Custom UOM *</label>
+                  <input className="kh-input" value={editCustomUom} onChange={(e) => setEditCustomUom(e.target.value)} required />
+                </div>
+              )}
+              <div>
+                <label style={{ fontSize: 11, fontWeight: 600 }}>Sale Price (INR)</label>
+                <input type="number" step="0.01" className="kh-input" value={editPriceRs} onChange={(e) => setEditPriceRs(e.target.value)} required />
+              </div>
+              <div>
+                <label style={{ fontSize: 11, fontWeight: 600 }}>WAC Cost (INR)</label>
+                <input type="number" step="0.01" className="kh-input" value={editCostRs} onChange={(e) => setEditCostRs(e.target.value)} required />
+              </div>
+              <div>
+                <label style={{ fontSize: 11, fontWeight: 600 }}>Low Stock Alert Level</label>
+                <input type="number" step="0.001" className="kh-input" value={editReorderQty} onChange={(e) => setEditReorderQty(e.target.value)} />
+              </div>
+              <div>
+                <label style={{ fontSize: 11, fontWeight: 600 }}>HSN Code</label>
+                <input className="kh-input" value={editHsn} onChange={(e) => setEditHsn(e.target.value)} />
+              </div>
+              <div>
+                <label style={{ fontSize: 11, fontWeight: 600 }}>GST Slab</label>
+                <select className="kh-select" value={editGstBps} onChange={(e) => setEditGstBps(e.target.value)}>
+                  <option value="0">0% GST</option>
+                  <option value="500">5% GST</option>
+                  <option value="1200">12% GST</option>
+                  <option value="1800">18% GST</option>
+                  <option value="2800">28% GST</option>
+                </select>
+              </div>
+              <div>
+                <label style={{ fontSize: 11, fontWeight: 600 }}>Tax Category</label>
+                <select className="kh-select" value={editTaxCat} onChange={(e) => setEditTaxCat(e.target.value)}>
+                  <option value="TAXABLE">TAXABLE</option>
+                  <option value="EXEMPT">EXEMPT</option>
+                  <option value="NIL_RATED">NIL_RATED</option>
+                  <option value="NON_GST">NON_GST</option>
+                </select>
+              </div>
+              <div style={{ display: "flex", gap: 14, alignItems: "center", gridColumn: "1 / -1", fontSize: 12 }}>
+                <label style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                  <input type="checkbox" checked={editTaxInc} onChange={(e) => setEditTaxInc(e.target.checked)} />
+                  Tax-Inclusive Price
+                </label>
+                <label style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                  <input type="checkbox" checked={editActive} onChange={(e) => setEditActive(e.target.checked)} />
+                  Active SKU
+                </label>
+              </div>
+            </div>
+
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 14 }}>
+              <button type="button" className="kh-btn kh-btn-secondary" onClick={() => setEditing(null)}>
+                Cancel
+              </button>
+              <button type="submit" className="kh-btn" disabled={editBusy}>
+                {editBusy ? "Saving..." : "Save Changes"}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </ErpAppShell>
   );
 }
