@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useState } from "react";
 import {
+  formatMilliQty,
   formatPaiseINR,
   generateIdempotencyKey,
   type OfflineConflict,
@@ -18,6 +19,7 @@ export default function SalesPage() {
   const [returnType, setReturnType] = useState<"PARTIAL_RETURN" | "VOID">("PARTIAL_RETURN");
   const [reasonCode, setReasonCode] = useState("CUSTOMER_RETURN");
   const [approvedBy, setApprovedBy] = useState("");
+  const [returnQtyByItem, setReturnQtyByItem] = useState<Record<string, string>>({});
   const [statusMsg, setStatusMsg] = useState("");
 
   const load = useCallback(async () => {
@@ -42,18 +44,34 @@ export default function SalesPage() {
     void load();
   }, [load]);
 
+  function openReturnPanel(inv: SaleInvoice) {
+    setSelectedInvoice(inv);
+    setReturnType("PARTIAL_RETURN");
+    const init: Record<string, string> = {};
+    for (const l of inv.lines) {
+      init[l.item_id] = String(l.qty_milli / 1000);
+    }
+    setReturnQtyByItem(init);
+  }
+
   async function handleReturnOrVoid(e: React.FormEvent) {
     e.preventDefault();
     if (!selectedInvoice) return;
     setStatusMsg("");
     try {
+      const lines = selectedInvoice.lines
+        .map((l) => ({
+          item_id: l.item_id,
+          qty_milli: returnType === "VOID" ? l.qty_milli : Math.round(Number(returnQtyByItem[l.item_id] || 0) * 1000)
+        }))
+        .filter((l) => l.qty_milli > 0);
       await api.returnOrVoidSale(
         {
           original_invoice_id: selectedInvoice.invoice_id,
           return_type: returnType,
           reason_code: reasonCode,
           approved_by: approvedBy || undefined,
-          lines: selectedInvoice.lines.map((l) => ({ item_id: l.item_id, qty_milli: l.qty_milli }))
+          lines
         },
         generateIdempotencyKey("ret")
       );
@@ -93,8 +111,12 @@ export default function SalesPage() {
                   <span className="kh-badge">{inv.status}</span>
                 </td>
                 <td>
-                  <button className="kh-btn kh-btn-secondary" onClick={() => setSelectedInvoice(inv)}>
-                    Return / Void
+                  <button
+                    className="kh-btn kh-btn-secondary"
+                    disabled={inv.status === "FULL_RETURN" || inv.status === "VOIDED"}
+                    onClick={() => openReturnPanel(inv)}
+                  >
+                    {inv.status === "FULL_RETURN" || inv.status === "VOIDED" ? "Closed" : "Return / Void"}
                   </button>
                 </td>
               </tr>
@@ -126,6 +148,38 @@ export default function SalesPage() {
               placeholder="Supervisor ID (required for VOID)"
             />
           </div>
+          {returnType === "PARTIAL_RETURN" && (
+            <table className="kh-table" style={{ marginBottom: 12 }}>
+              <thead>
+                <tr>
+                  <th>Item</th>
+                  <th>Sold Qty</th>
+                  <th>Return Qty</th>
+                </tr>
+              </thead>
+              <tbody>
+                {selectedInvoice.lines.map((l) => (
+                  <tr key={l.item_id}>
+                    <td>{l.name} ({l.sku})</td>
+                    <td>{formatMilliQty(l.qty_milli)}</td>
+                    <td style={{ width: 140 }}>
+                      <input
+                        type="number"
+                        step="0.001"
+                        min="0"
+                        max={l.qty_milli / 1000}
+                        className="kh-input"
+                        value={returnQtyByItem[l.item_id] ?? "0"}
+                        onChange={(e) =>
+                          setReturnQtyByItem((prev) => ({ ...prev, [l.item_id]: e.target.value }))
+                        }
+                      />
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
           <div style={{ display: "flex", gap: 8 }}>
             <button type="submit" className="kh-btn kh-btn-danger">
               Confirm {returnType}
