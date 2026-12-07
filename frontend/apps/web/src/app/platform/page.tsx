@@ -10,6 +10,9 @@ export default function PlatformPage() {
   const [tenants, setTenants] = useState<Tenant[]>([]);
   const [consentId, setConsentId] = useState("");
   const [targetTenantId, setTargetTenantId] = useState("");
+  const [companyName, setCompanyName] = useState("");
+  const [stateCode, setStateCode] = useState("27");
+  const [gstin, setGstin] = useState("");
   const [msg, setMsg] = useState("");
 
   const load = useCallback(async () => {
@@ -29,6 +32,36 @@ export default function PlatformPage() {
   return (
     <ErpAppShell>
       {msg && <div className="kh-card" style={{ marginBottom: 14 }}>{msg}</div>}
+
+      <form
+        className="kh-card"
+        style={{ marginBottom: 16 }}
+        onSubmit={async (e) => {
+          e.preventDefault();
+          try {
+            const t = await api.createPlatformTenant(
+              { company_name: companyName.trim(), state_code: stateCode.trim() || "27", gstin: gstin.trim() || undefined },
+              generateIdempotencyKey("pten")
+            );
+            setCompanyName("");
+            setGstin("");
+            setMsg(`Onboarded client "${t.company_name}" (tenant_code: ${t.tenant_code}, tenant_id: ${t.tenant_id}).`);
+            void load();
+          } catch (err) {
+            setMsg(err instanceof Error ? err.message : "Failed to onboard client");
+          }
+        }}
+      >
+        <h3 style={{ marginTop: 0 }}>Onboard New Client Tenant</h3>
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 90px 1fr auto", gap: 8 }}>
+          <input className="kh-input" placeholder="Company Name *" value={companyName} onChange={(e) => setCompanyName(e.target.value)} required />
+          <input className="kh-input" placeholder="State" value={stateCode} onChange={(e) => setStateCode(e.target.value)} required />
+          <input className="kh-input" placeholder="GSTIN (optional)" value={gstin} onChange={(e) => setGstin(e.target.value)} />
+          <button className="kh-btn" type="submit">
+            Create Client Tenant
+          </button>
+        </div>
+      </form>
 
       <div className="kh-card" style={{ marginBottom: 16 }}>
         <h3 style={{ marginTop: 0 }}>Platform SaaS Tenant Directory ({tenants.length})</h3>

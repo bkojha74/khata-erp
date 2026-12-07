@@ -9,13 +9,16 @@ import { useAuth } from "../../context/AuthContext";
 export default function LoginPage() {
   const router = useRouter();
   const { setSession, setBranding } = useAuth();
-  const [mode, setMode] = useState<"login" | "register">("login");
+  const [mode, setMode] = useState<"login" | "onboard" | "register">("login");
   const [tenantCode, setTenantCode] = useState("");
   const [identifier, setIdentifier] = useState("");
   const [password, setPassword] = useState("");
   const [phone, setPhone] = useState("");
   const [totpCode, setTotpCode] = useState("");
   const [companyName, setCompanyName] = useState("");
+  const [stateCode, setStateCode] = useState("27");
+  const [gstin, setGstin] = useState("");
+  const [gstRegime, setGstRegime] = useState("REGULAR");
   const [statusMsg, setStatusMsg] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -55,6 +58,29 @@ export default function LoginPage() {
     }
   }
 
+  async function handleOnboard(e: React.FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    setStatusMsg("");
+    try {
+      const sess = await client.onboardBusiness({
+        email: identifier.trim(),
+        phone: phone.trim(),
+        password,
+        company_name: companyName.trim(),
+        state_code: stateCode.trim() || "27",
+        gstin: gstin.trim() || undefined,
+        gst_regime: gstRegime
+      });
+      setSession(sess);
+      router.push("/");
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? err.message : "Business onboarding failed");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function handleRegister(e: React.FormEvent) {
     e.preventDefault();
     setBusy(true);
@@ -65,10 +91,7 @@ export default function LoginPage() {
         { email: identifier, phone, password },
         generateIdempotencyKey("reg")
       );
-      setStatusMsg(`Registered user ${reg.user_id}. You can now sign in with your workspace tenant code.`);
-      if (companyName) {
-        setStatusMsg((prev) => `${prev} (Workspace "${companyName}" ready once onboarded.)`);
-      }
+      setStatusMsg(`Registered user ${reg.user_id}. Ask a tenant admin to invite you or sign in with your workspace tenant code.`);
       setMode("login");
     } catch (err) {
       setStatusMsg(err instanceof Error ? err.message : "Registration failed");
@@ -79,55 +102,82 @@ export default function LoginPage() {
 
   return (
     <div style={{ minHeight: "100vh", display: "grid", placeItems: "center", padding: 24, background: "var(--brand-surface)" }}>
-      <div className="kh-card" style={{ width: "100%", maxWidth: 420, padding: 24 }}>
-        <h2 style={{ marginTop: 0 }}>Khata ERP Sign In</h2>
-        <p style={{ fontSize: 13, color: "var(--brand-muted)", marginBottom: 18 }}>
+      <div className="kh-card" style={{ width: "100%", maxWidth: 460, padding: 24 }}>
+        <h2 style={{ marginTop: 0 }}>Khata ERP</h2>
+        <p style={{ fontSize: 13, color: "var(--brand-muted)", marginBottom: 16 }}>
           White-Label Multi-Tenant POS &amp; Khatabook Workspace
         </p>
 
-        <div style={{ display: "flex", gap: 8, marginBottom: 16 }}>
-          <button
-            type="button"
-            className={`kh-btn ${mode === "login" ? "" : "kh-btn-secondary"}`}
-            onClick={() => setMode("login")}
-          >
+        <div style={{ display: "flex", gap: 6, marginBottom: 16, flexWrap: "wrap" }}>
+          <button type="button" className={`kh-btn ${mode === "login" ? "" : "kh-btn-secondary"}`} onClick={() => setMode("login")}>
             Login
           </button>
-          <button
-            type="button"
-            className={`kh-btn ${mode === "register" ? "" : "kh-btn-secondary"}`}
-            onClick={() => setMode("register")}
-          >
-            Register User
+          <button type="button" className={`kh-btn ${mode === "onboard" ? "" : "kh-btn-secondary"}`} onClick={() => setMode("onboard")}>
+            Onboard Business
+          </button>
+          <button type="button" className={`kh-btn ${mode === "register" ? "" : "kh-btn-secondary"}`} onClick={() => setMode("register")}>
+            Register User Only
           </button>
         </div>
 
-        <form onSubmit={mode === "login" ? handleLogin : handleRegister} style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-          {mode === "login" ? (
+        <form
+          onSubmit={mode === "login" ? handleLogin : mode === "onboard" ? handleOnboard : handleRegister}
+          style={{ display: "flex", flexDirection: "column", gap: 11 }}
+        >
+          {mode === "login" && (
             <div>
               <label style={{ fontSize: 12, fontWeight: 600 }}>Workspace Tenant Code</label>
               <input
                 className="kh-input"
-                placeholder="e.g. sharma-traders-01j9a1 (optional if 1 workspace)"
+                placeholder="e.g. sharma-traders-vawav4 (optional if 1 workspace)"
                 value={tenantCode}
                 onChange={(e) => setTenantCode(e.target.value)}
               />
             </div>
-          ) : (
+          )}
+
+          {mode === "onboard" && (
             <>
               <div>
-                <label style={{ fontSize: 12, fontWeight: 600 }}>Company Name (Optional)</label>
-                <input className="kh-input" value={companyName} onChange={(e) => setCompanyName(e.target.value)} />
+                <label style={{ fontSize: 12, fontWeight: 600 }}>Business / Store Name *</label>
+                <input
+                  className="kh-input"
+                  placeholder="e.g. Gupta Kirana & Mart"
+                  value={companyName}
+                  onChange={(e) => setCompanyName(e.target.value)}
+                  required
+                />
               </div>
-              <div>
-                <label style={{ fontSize: 12, fontWeight: 600 }}>Phone</label>
-                <input className="kh-input" placeholder="9876543210" value={phone} onChange={(e) => setPhone(e.target.value)} required />
+              <div style={{ display: "grid", gridTemplateColumns: "90px 1fr 120px", gap: 8 }}>
+                <div>
+                  <label style={{ fontSize: 12, fontWeight: 600 }}>State *</label>
+                  <input className="kh-input" value={stateCode} onChange={(e) => setStateCode(e.target.value)} required />
+                </div>
+                <div>
+                  <label style={{ fontSize: 12, fontWeight: 600 }}>GSTIN (optional)</label>
+                  <input className="kh-input" placeholder="27ABCDE1234F1Z5" value={gstin} onChange={(e) => setGstin(e.target.value)} />
+                </div>
+                <div>
+                  <label style={{ fontSize: 12, fontWeight: 600 }}>GST Regime</label>
+                  <select className="kh-select" value={gstRegime} onChange={(e) => setGstRegime(e.target.value)}>
+                    <option value="REGULAR">REGULAR</option>
+                    <option value="COMPOSITION">COMPOSITION</option>
+                    <option value="UNREGISTERED">UNREGISTERED</option>
+                  </select>
+                </div>
               </div>
             </>
           )}
 
+          {mode !== "login" && (
+            <div>
+              <label style={{ fontSize: 12, fontWeight: 600 }}>Owner Phone *</label>
+              <input className="kh-input" placeholder="9876543210" value={phone} onChange={(e) => setPhone(e.target.value)} required />
+            </div>
+          )}
+
           <div>
-            <label style={{ fontSize: 12, fontWeight: 600 }}>Email or Phone</label>
+            <label style={{ fontSize: 12, fontWeight: 600 }}>{mode === "login" ? "Email or Phone *" : "Owner Email *"}</label>
             <input
               className="kh-input"
               placeholder="owner@sharma.in"
@@ -138,14 +188,8 @@ export default function LoginPage() {
           </div>
 
           <div>
-            <label style={{ fontSize: 12, fontWeight: 600 }}>Password</label>
-            <input
-              type="password"
-              className="kh-input"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              required
-            />
+            <label style={{ fontSize: 12, fontWeight: 600 }}>Password * (6+ chars)</label>
+            <input type="password" className="kh-input" value={password} onChange={(e) => setPassword(e.target.value)} required />
           </div>
 
           {mode === "login" && (
@@ -162,7 +206,13 @@ export default function LoginPage() {
           )}
 
           <button className="kh-btn" type="submit" disabled={busy}>
-            {busy ? "Please wait..." : mode === "login" ? "Sign In" : "Register Account"}
+            {busy
+              ? "Please wait..."
+              : mode === "login"
+                ? "Sign In"
+                : mode === "onboard"
+                  ? "Create Business & Sign In"
+                  : "Register User Account"}
           </button>
         </form>
       </div>

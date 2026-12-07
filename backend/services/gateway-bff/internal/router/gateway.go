@@ -170,6 +170,7 @@ func NewGatewayHandler(cfg Config, tm *auth.TokenManager, rev auth.RevocationChe
 
 	// Public auth & tenant resolution endpoints (strict IP rate-limited against brute-force / credential stuffing)
 	mux.Handle("POST /api/v1/auth/register", authLimit(iamProxy))
+	mux.Handle("POST /api/v1/auth/onboard", authLimit(handleOnboardClient(cfg)))
 	mux.Handle("POST /api/v1/auth/login", authLimit(iamProxy))
 	mux.Handle("POST /api/v1/auth/refresh", authLimit(iamProxy))
 	mux.Handle("GET /api/v1/tenants/resolve", authLimit(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
