@@ -138,7 +138,12 @@ export default function InventoryPage() {
         },
         generateIdempotencyKey("edtitm")
       );
-      setMsg(`Updated ${updated.sku} (${updated.name}).`);
+      setItems((prev) => prev.map((it) => (it.item_id === updated.item_id ? updated : it)));
+      if (updated.uom !== resolvedUom) {
+        setMsg(`Saved ${updated.sku}, but backend kept UOM "${updated.uom}" (rebuild/restart inventory-service to enable UOM updates).`);
+      } else {
+        setMsg(`Updated ${updated.sku} (${updated.name}, ${updated.uom}).`);
+      }
       setEditing(null);
       void load();
     } catch (err) {
