@@ -40,3 +40,24 @@ func TestHardenedServer_SecurityHeadersAndBodyLimit(t *testing.T) {
 		t.Fatalf("missing expected security or CORS headers: %+v", rec.Header())
 	}
 }
+
+func TestTrustedCORSMiddleware_WildcardAndCustomHeaders(t *testing.T) {
+	h := httpx.TrustedCORSMiddleware("*", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	req := httptest.NewRequest(http.MethodOptions, "/api/v1/sales", nil)
+	req.Header.Set("Origin", "http://localhost:3000")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("expected 204 for preflight, got %d", rec.Code)
+	}
+	if rec.Header().Get("Access-Control-Allow-Origin") != "*" {
+		t.Fatalf("expected wildcard CORS origin, got %q", rec.Header().Get("Access-Control-Allow-Origin"))
+	}
+	allowHdr := rec.Header().Get("Access-Control-Allow-Headers")
+	if !bytes.Contains([]byte(allowHdr), []byte("X-Tenant-Code")) || !bytes.Contains([]byte(allowHdr), []byte("X-Branch-ID")) {
+		t.Fatalf("expected X-Tenant-Code and X-Branch-ID in allowed headers, got %q", allowHdr)
+	}
+}

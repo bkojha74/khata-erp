@@ -51,6 +51,12 @@ type UpdateItemInput struct {
 	Name              *string `json:"name,omitempty"`
 	Barcode           *string `json:"barcode,omitempty"`
 	Category          *string `json:"category,omitempty"`
+	UOM               *string `json:"uom,omitempty"`
+	HSNCode           *string `json:"hsn_code,omitempty"`
+	TaxCategory       *string `json:"tax_category,omitempty"`
+	GSTRateBps        *int64  `json:"gst_rate_bps,omitempty"`
+	TaxInclusive      *bool   `json:"tax_inclusive,omitempty"`
+	WACCostPaise      *int64  `json:"wac_cost_paise,omitempty"`
 	SellingPricePaise *int64  `json:"selling_price_paise,omitempty"`
 	ReorderLevelMilli *int64  `json:"reorder_level_milli,omitempty"`
 	Active            *bool   `json:"active,omitempty"`
@@ -276,6 +282,24 @@ func (s *Service) UpdateItem(ctx context.Context, itemID string, in UpdateItemIn
 	}
 	if in.Category != nil {
 		it.Category = strings.TrimSpace(*in.Category)
+	}
+	if in.UOM != nil && strings.TrimSpace(*in.UOM) != "" {
+		it.UOM = strings.TrimSpace(*in.UOM)
+	}
+	if in.HSNCode != nil {
+		it.HSNCode = strings.TrimSpace(*in.HSNCode)
+	}
+	if in.TaxCategory != nil && strings.TrimSpace(*in.TaxCategory) != "" {
+		it.TaxCategory = strings.TrimSpace(*in.TaxCategory)
+	}
+	if in.GSTRateBps != nil {
+		it.GSTRateBps = *in.GSTRateBps
+	}
+	if in.TaxInclusive != nil {
+		it.TaxInclusive = *in.TaxInclusive
+	}
+	if in.WACCostPaise != nil {
+		it.WACCostPaise = *in.WACCostPaise
 	}
 	if in.SellingPricePaise != nil {
 		it.SellingPricePaise = *in.SellingPricePaise

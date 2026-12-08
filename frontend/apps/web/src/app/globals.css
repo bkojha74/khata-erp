@@ -1,0 +1,111 @@
+:root {
+  --brand-primary: #0f766e;
+  --brand-secondary: #1e293b;
+  --brand-accent: #f59e0b;
+  --brand-surface: #f8fafc;
+  --brand-card: #ffffff;
+  --brand-border: #e2e8f0;
+  --brand-text: #0f172a;
+  --brand-muted: #64748b;
+  --brand-danger: #dc2626;
+  --brand-success: #16a34a;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  background: var(--brand-surface);
+  color: var(--brand-text);
+}
+
+.kh-card {
+  background: var(--brand-card);
+  border: 1px solid var(--brand-border);
+  border-radius: 10px;
+  padding: 16px;
+}
+
+.kh-btn {
+  border: 1px solid transparent;
+  border-radius: 8px;
+  padding: 8px 14px;
+  font-weight: 600;
+  font-size: 13px;
+  cursor: pointer;
+  background: var(--brand-primary);
+  color: #fff;
+}
+
+.kh-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.kh-btn-secondary {
+  background: #fff;
+  color: var(--brand-text);
+  border-color: var(--brand-border);
+}
+
+.kh-btn-danger {
+  background: var(--brand-danger);
+  color: #fff;
+}
+
+.kh-input,
+.kh-select {
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--brand-border);
+  background: #fff;
+  color: var(--brand-text);
+  font-size: 13px;
+}
+
+.kh-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.kh-table th,
+.kh-table td {
+  text-align: left;
+  padding: 9px 10px;
+  border-bottom: 1px solid var(--brand-border);
+}
+
+.kh-table th {
+  color: var(--brand-muted);
+  font-weight: 600;
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.kh-badge {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: #e2e8f0;
+  color: #1e293b;
+}
+
+.kh-grid-4 {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 14px;
+}
+
+.kh-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+  gap: 16px;
+}

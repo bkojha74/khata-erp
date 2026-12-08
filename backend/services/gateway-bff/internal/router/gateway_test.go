@@ -171,3 +171,72 @@ func TestGateway_PubSubRevocationSync(t *testing.T) {
 		t.Fatalf("expected 401 after pubsub revocation sync, got %d", rec.Code)
 	}
 }
+
+func TestGateway_SelfServeOnboardClient(t *testing.T) {
+	tm := auth.NewTokenManager([]byte("gateway-secret"))
+	memCache := cache.NewMemoryStore()
+	rev := auth.NewCacheRevocationChecker(memCache, false)
+	idem := idempotency.NewCacheStore(memCache, time.Hour)
+	secret := []byte("hmac-internal-secret-32chars-min")
+
+	iamMock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v1/auth/register":
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(map[string]any{"user_id": "usr_new"})
+		case "/api/v1/iam/members":
+			if !auth.VerifySignedSecurityHeaders(r.Header, secret, time.Now().UTC()) {
+				t.Fatalf("expected signed internal headers on member link")
+			}
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(map[string]any{"role_name": "TENANT_ADMIN"})
+		case "/api/v1/auth/login":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"access_token":  "tok_new",
+				"refresh_token": "ref_new",
+				"active_workspace": map[string]any{
+					"tenant_id":   "ten_new",
+					"tenant_code": "gupta-mart-01",
+					"user_id":     "usr_new",
+					"role_name":   "TENANT_ADMIN",
+					"branch_ids":  []string{"*"},
+				},
+			})
+		}
+	}))
+	defer iamMock.Close()
+
+	tenMock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !auth.VerifySignedSecurityHeaders(r.Header, secret, time.Now().UTC()) || r.Header.Get(auth.HeaderPlatformRole) != "SOFTWARE_MANAGER" {
+			t.Fatalf("expected signed SOFTWARE_MANAGER headers on tenant create")
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"tenant_id":    "ten_new",
+			"tenant_code":  "gupta-mart-01",
+			"company_name": "Gupta Mart",
+		})
+	}))
+	defer tenMock.Close()
+
+	gw, err := router.NewGatewayHandler(router.Config{
+		TenantURL: tenMock.URL, IAMURL: iamMock.URL, InventoryURL: tenMock.URL,
+		SalesURL: tenMock.URL, KhatabookURL: tenMock.URL, ReportingURL: tenMock.URL, AuditURL: tenMock.URL,
+		InternalSecret: secret,
+	}, tm, rev, idem)
+	if err != nil {
+		t.Fatalf("gateway init: %v", err)
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/onboard", bytes.NewBufferString(`{"email":"new@gupta.in","phone":"9811100001","password":"StrongPass#1","company_name":"Gupta Mart","state_code":"27"}`))
+	rec := httptest.NewRecorder()
+	gw.ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("expected 201 on onboard, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	if !bytes.Contains(rec.Body.Bytes(), []byte("gupta-mart-01")) || !bytes.Contains(rec.Body.Bytes(), []byte("tok_new")) {
+		t.Fatalf("unexpected onboard response: %s", rec.Body.String())
+	}
+}
