@@ -190,6 +190,22 @@ export class ErpApiClient {
     return normalizeAuthSession(raw);
   }
 
+  async onboardBusiness(body: {
+    email: string;
+    phone: string;
+    password: string;
+    company_name: string;
+    state_code: string;
+    gstin?: string;
+    gst_regime?: string;
+    custom_domain?: string;
+  }) {
+    const raw = await this.mutate<typeof body, LoginResponse>("/api/v1/auth/onboard", body, `onb-${Date.now()}`, "POST", {
+      skipAuthRefresh: true
+    });
+    return normalizeAuthSession(raw);
+  }
+
   async switchWorkspace(targetTenantId: string) {
     const raw = await this.mutate<{ target_tenant_id: string; device_id: string }, LoginResponse>(
       "/api/v1/auth/switch-workspace",
@@ -234,7 +250,12 @@ export class ErpApiClient {
   }
 
   grantSupportConsent(body: { reason: string; duration_minutes: number }, key: string) {
-    return this.mutate<typeof body, SupportConsent>("/api/v1/iam/support-consents", body, key, "POST");
+    return this.mutate<{ reason: string; ttl_minutes: number }, SupportConsent>(
+      "/api/v1/iam/support-consent",
+      { reason: body.reason, ttl_minutes: body.duration_minutes },
+      key,
+      "POST"
+    );
   }
 
   async assumeSupportSession(body: { consent_id: string; target_tenant_id: string }, key: string) {
@@ -422,6 +443,13 @@ export class ErpApiClient {
 
   listPlatformTenants() {
     return this.get<{ tenants: Tenant[] }>("/api/v1/platform/tenants");
+  }
+
+  createPlatformTenant(
+    body: { company_name: string; state_code: string; gstin?: string; gst_regime?: string; custom_domain?: string },
+    key: string
+  ) {
+    return this.mutate<typeof body, Tenant>("/api/v1/platform/tenants", body, key, "POST");
   }
 
   updatePlatformTenantStatus(tenantId: string, status: "ACTIVE" | "SUSPENDED", key: string) {
