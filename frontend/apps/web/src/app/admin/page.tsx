@@ -4,18 +4,63 @@ import React, { useCallback, useEffect, useState } from "react";
 import {
   generateIdempotencyKey,
   type Branch,
+  type RoleDefinition,
   type UserMember
 } from "@khata/shared-types";
 import { ErpAppShell } from "../../components/ErpAppShell";
 import { useAuth } from "../../context/AuthContext";
 
+const ALL_PERMISSIONS = [
+  "inventory:item:read",
+  "inventory:item:create",
+  "inventory:item:update",
+  "inventory:stock:adjust",
+  "inventory:purchase:create",
+  "inventory:supplier:manage",
+  "sales:invoice:create",
+  "sales:invoice:read",
+  "sales:shift:manage",
+  "sales:return:create",
+  "offline:conflict:resolve",
+  "khatabook:customer:read",
+  "khatabook:entry:create",
+  "expenses:entry:read",
+  "expenses:entry:create",
+  "reports:sales:read",
+  "reports:profit:read",
+  "audit:log:read",
+  "tenant:admin:manage"
+];
+
 export default function AdminPage() {
   const { api, session, branding, setBranding, branches, refreshTenantContext } = useAuth();
   const [members, setMembers] = useState<UserMember[]>([]);
+  const [roles, setRoles] = useState<RoleDefinition[]>([]);
   const [companyName, setCompanyName] = useState(branding.companyName);
   const [primaryHex, setPrimaryHex] = useState(branding.primaryHex);
   const [secondaryHex, setSecondaryHex] = useState(branding.secondaryHex);
   const [accentHex, setAccentHex] = useState(branding.accentHex);
+
+  // Tax & operational settings
+  const [gstRegime, setGstRegime] = useState("REGULAR");
+  const [gstin, setGstin] = useState("");
+  const [legalName, setLegalName] = useState("");
+  const [taxStateCode, setTaxStateCode] = useState("27");
+  const [gstEnabled, setGstEnabled] = useState(true);
+  const [taxInclusiveRetail, setTaxInclusiveRetail] = useState(false);
+  const [enableRoundOff, setEnableRoundOff] = useState(true);
+  const [negStockPolicy, setNegStockPolicy] = useState("ALLOW_AND_FLAG_RECONCILIATION");
+  const [refundPrecedence, setRefundPrecedence] = useState("KHATA_FIRST");
+  const [eodCutoffHour, setEodCutoffHour] = useState("23");
+
+  // Custom role creation
+  const [newRoleName, setNewRoleName] = useState("");
+  const [newRolePerms, setNewRolePerms] = useState<string[]>(["inventory:item:read", "sales:invoice:read"]);
+
+  // MFA Enrollment
+  const [mfaSecret, setMfaSecret] = useState("");
+  const [mfaUri, setMfaUri] = useState("");
+  const [mfaCode, setMfaCode] = useState("");
 
   const [branchName, setBranchName] = useState("");
   const [branchState, setBranchState] = useState("27");
@@ -32,19 +77,37 @@ export default function AdminPage() {
     setAccentHex(branding.accentHex);
   }, [branding]);
 
-  const loadMembers = useCallback(async () => {
+  const loadAdminData = useCallback(async () => {
     if (!session?.access_token) return;
-    try {
-      const res = await api.listMembers();
-      setMembers(res.members || []);
-    } catch {
-      // ignore
+    const [mRes, rRes, tRes] = await Promise.allSettled([
+      api.listMembers(),
+      api.listRoles(),
+      api.getTenant()
+    ]);
+    if (mRes.status === "fulfilled") setMembers(mRes.value.members || []);
+    if (rRes.status === "fulfilled") setRoles(rRes.value.roles || []);
+    if (tRes.status === "fulfilled") {
+      const t = tRes.value;
+      if (t.tax_profile) {
+        setGstRegime(t.tax_profile.gst_regime || "REGULAR");
+        setGstin(t.tax_profile.gstin || "");
+        setLegalName(t.tax_profile.legal_name || t.company_name || "");
+        setTaxStateCode(t.tax_profile.state_code || "27");
+        setGstEnabled(Boolean(t.tax_profile.gst_enabled));
+        setTaxInclusiveRetail(Boolean(t.tax_profile.tax_inclusive_retail));
+        setEnableRoundOff(Boolean(t.tax_profile.enable_round_off));
+      }
+      if (t.settings) {
+        setNegStockPolicy(t.settings.negative_stock_policy || "ALLOW_AND_FLAG_RECONCILIATION");
+        setRefundPrecedence(t.settings.split_refund_precedence || "KHATA_FIRST");
+        if (t.settings.eod_cutoff_hour !== undefined) setEodCutoffHour(String(t.settings.eod_cutoff_hour));
+      }
     }
   }, [api, session]);
 
   useEffect(() => {
-    void loadMembers();
-  }, [loadMembers]);
+    void loadAdminData();
+  }, [loadAdminData]);
 
   return (
     <ErpAppShell>
@@ -116,15 +179,16 @@ export default function AdminPage() {
             );
             setInviteEmail("");
             setMsg("Staff member assigned.");
-            void loadMembers();
+            void loadAdminData();
           }}
         >
           <input className="kh-input" placeholder="Staff User Email" value={inviteEmail} onChange={(e) => setInviteEmail(e.target.value)} required />
           <select className="kh-select" value={inviteRole} onChange={(e) => setInviteRole(e.target.value)}>
-            <option value="TENANT_ADMIN">TENANT_ADMIN</option>
-            <option value="STORE_MANAGER">STORE_MANAGER</option>
-            <option value="CASHIER">CASHIER</option>
-            <option value="ACCOUNTANT">ACCOUNTANT</option>
+            {Array.from(new Set(["TENANT_ADMIN", "INVENTORY_MANAGER", "CASHIER", "ACCOUNTANT", ...roles.map((r) => r.name)])).map((rn) => (
+              <option key={rn} value={rn}>
+                {rn}
+              </option>
+            ))}
           </select>
           <button className="kh-btn" type="submit">
             Assign Member
@@ -154,7 +218,7 @@ export default function AdminPage() {
                     onClick={async () => {
                       const next = m.status === "ACTIVE" ? "SUSPENDED" : "ACTIVE";
                       await api.setMemberStatus(m.user_id, next, generateIdempotencyKey("mst"));
-                      void loadMembers();
+                      void loadAdminData();
                     }}
                   >
                     {m.status === "ACTIVE" ? "Suspend" : "Activate"}
@@ -164,6 +228,181 @@ export default function AdminPage() {
             ))}
           </tbody>
         </table>
+      </div>
+
+      <div className="kh-grid-2" style={{ marginBottom: 16 }}>
+        <form
+          className="kh-card"
+          onSubmit={async (e) => {
+            e.preventDefault();
+            try {
+              await api.updateTenantSettings(
+                {
+                  tax_profile: {
+                    gst_regime: gstRegime,
+                    gstin: gstin.trim(),
+                    legal_name: legalName.trim(),
+                    state_code: taxStateCode.trim() || "27",
+                    gst_enabled: gstEnabled,
+                    tax_inclusive_retail: taxInclusiveRetail,
+                    enable_round_off: enableRoundOff
+                  },
+                  settings: {
+                    negative_stock_policy: negStockPolicy,
+                    split_refund_precedence: refundPrecedence,
+                    eod_cutoff_hour: Number(eodCutoffHour) || 23
+                  }
+                },
+                generateIdempotencyKey("set")
+              );
+              setMsg("Tax profile and operational settings updated.");
+              void loadAdminData();
+            } catch (err) {
+              setMsg(err instanceof Error ? err.message : "Failed to save settings");
+            }
+          }}
+        >
+          <h3 style={{ marginTop: 0 }}>Tax Profile &amp; Operational Settings</h3>
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginBottom: 10 }}>
+            <select className="kh-select" value={gstRegime} onChange={(e) => setGstRegime(e.target.value)}>
+              <option value="REGULAR">GST REGULAR</option>
+              <option value="COMPOSITION">COMPOSITION</option>
+              <option value="UNREGISTERED">UNREGISTERED</option>
+            </select>
+            <input className="kh-input" placeholder="GSTIN" value={gstin} onChange={(e) => setGstin(e.target.value)} />
+            <input className="kh-input" placeholder="Legal Business Name" value={legalName} onChange={(e) => setLegalName(e.target.value)} />
+            <input className="kh-input" placeholder="Home State Code (e.g. 27)" value={taxStateCode} onChange={(e) => setTaxStateCode(e.target.value)} />
+            <select className="kh-select" value={negStockPolicy} onChange={(e) => setNegStockPolicy(e.target.value)}>
+              <option value="ALLOW_AND_FLAG_RECONCILIATION">Negative Stock: Allow &amp; Flag</option>
+              <option value="WARN">Negative Stock: Warn</option>
+              <option value="BLOCK">Negative Stock: Block</option>
+            </select>
+            <select className="kh-select" value={refundPrecedence} onChange={(e) => setRefundPrecedence(e.target.value)}>
+              <option value="KHATA_FIRST">Refund Precedence: Khata First</option>
+              <option value="CASH_FIRST">Refund Precedence: Cash First</option>
+            </select>
+            <input
+              type="number"
+              min="0"
+              max="23"
+              className="kh-input"
+              placeholder="EOD Cutoff Hour (0-23)"
+              value={eodCutoffHour}
+              onChange={(e) => setEodCutoffHour(e.target.value)}
+            />
+          </div>
+          <div style={{ display: "flex", gap: 14, flexWrap: "wrap", fontSize: 12, marginBottom: 10 }}>
+            <label style={{ display: "flex", gap: 6, alignItems: "center" }}>
+              <input type="checkbox" checked={gstEnabled} onChange={(e) => setGstEnabled(e.target.checked)} />
+              GST Enabled
+            </label>
+            <label style={{ display: "flex", gap: 6, alignItems: "center" }}>
+              <input type="checkbox" checked={taxInclusiveRetail} onChange={(e) => setTaxInclusiveRetail(e.target.checked)} />
+              Tax-Inclusive Retail Default
+            </label>
+            <label style={{ display: "flex", gap: 6, alignItems: "center" }}>
+              <input type="checkbox" checked={enableRoundOff} onChange={(e) => setEnableRoundOff(e.target.checked)} />
+              Auto Invoice Round-Off
+            </label>
+          </div>
+          <button className="kh-btn" type="submit">
+            Save Tax &amp; Policy Settings
+          </button>
+        </form>
+
+        <div className="kh-card">
+          <h3 style={{ marginTop: 0 }}>Custom Roles ({roles.length}) &amp; TOTP MFA</h3>
+          <form
+            style={{ marginBottom: 14 }}
+            onSubmit={async (e) => {
+              e.preventDefault();
+              try {
+                await api.createRole({ name: newRoleName.trim().toUpperCase(), permissions: newRolePerms }, generateIdempotencyKey("rol"));
+                setNewRoleName("");
+                setMsg("Custom role created.");
+                void loadAdminData();
+              } catch (err) {
+                setMsg(err instanceof Error ? err.message : "Failed to create role");
+              }
+            }}
+          >
+            <div style={{ display: "flex", gap: 8, marginBottom: 8 }}>
+              <input
+                className="kh-input"
+                placeholder="Custom Role Name (e.g. SHIFT_SUPERVISOR)"
+                value={newRoleName}
+                onChange={(e) => setNewRoleName(e.target.value)}
+                required
+              />
+              <button className="kh-btn" type="submit">
+                Create Role
+              </button>
+            </div>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 6, maxHeight: 110, overflowY: "auto", fontSize: 11 }}>
+              {ALL_PERMISSIONS.map((perm) => {
+                const checked = newRolePerms.includes(perm);
+                return (
+                  <label key={perm} style={{ display: "flex", gap: 4, alignItems: "center", background: "var(--brand-surface)", padding: "2px 6px", borderRadius: 4 }}>
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() =>
+                        setNewRolePerms((prev) => (checked ? prev.filter((p) => p !== perm) : [...prev, perm]))
+                      }
+                    />
+                    {perm}
+                  </label>
+                );
+              })}
+            </div>
+          </form>
+
+          <div style={{ borderTop: "1px solid var(--brand-border)", paddingTop: 10 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
+              <strong style={{ fontSize: 13 }}>Account TOTP 2FA Security</strong>
+              <button
+                type="button"
+                className="kh-btn kh-btn-secondary"
+                onClick={async () => {
+                  try {
+                    const res = await api.enrollMfa(generateIdempotencyKey("mfa"));
+                    setMfaSecret(res.secret);
+                    setMfaUri(res.otpauth_uri);
+                  } catch (err) {
+                    setMsg(err instanceof Error ? err.message : "MFA enroll failed");
+                  }
+                }}
+              >
+                Generate TOTP Secret
+              </button>
+            </div>
+            {mfaSecret && (
+              <div style={{ fontSize: 12, background: "var(--brand-surface)", padding: 8, borderRadius: 6 }}>
+                <div>Secret: <code>{mfaSecret}</code></div>
+                <div style={{ wordBreak: "break-all", fontSize: 11, color: "var(--brand-muted)", marginBottom: 6 }}>{mfaUri}</div>
+                <div style={{ display: "flex", gap: 8 }}>
+                  <input className="kh-input" placeholder="Enter 6-digit TOTP code" value={mfaCode} onChange={(e) => setMfaCode(e.target.value)} />
+                  <button
+                    type="button"
+                    className="kh-btn"
+                    onClick={async () => {
+                      try {
+                        await api.verifyMfa(mfaCode.trim(), generateIdempotencyKey("mfav"));
+                        setMsg("TOTP MFA verified and enabled on your account.");
+                        setMfaSecret("");
+                        setMfaCode("");
+                      } catch (err) {
+                        setMsg(err instanceof Error ? err.message : "Invalid TOTP code");
+                      }
+                    }}
+                  >
+                    Verify &amp; Enable
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
       </div>
 
       <form

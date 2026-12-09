@@ -58,6 +58,12 @@ export default function InventoryPage() {
   // Stock adjustment
   const [adjItemId, setAdjItemId] = useState("");
   const [adjDelta, setAdjDelta] = useState("1000");
+
+  // Add supplier
+  const [supName, setSupName] = useState("");
+  const [supPhone, setSupPhone] = useState("");
+  const [supGstin, setSupGstin] = useState("");
+  const [supStateCode, setSupStateCode] = useState("27");
   const [adjType, setAdjType] = useState("ADJUSTMENT_POS");
   const [adjReason, setAdjReason] = useState("STOCK_COUNT");
 
@@ -372,6 +378,48 @@ export default function InventoryPage() {
             ))}
           </tbody>
         </table>
+      </div>
+
+      <div className="kh-card" style={{ marginBottom: 16 }}>
+        <h3 style={{ marginTop: 0 }}>Suppliers ({suppliers.length})</h3>
+        <form
+          style={{ display: "grid", gridTemplateColumns: "1fr 140px 160px 90px auto", gap: 8, marginBottom: 10 }}
+          onSubmit={async (e) => {
+            e.preventDefault();
+            try {
+              const created = await api.createSupplier(
+                {
+                  name: supName.trim(),
+                  phone: supPhone.trim(),
+                  gstin: supGstin.trim() || undefined,
+                  state_code: supStateCode.trim() || "27"
+                },
+                generateIdempotencyKey("sup")
+              );
+              setSuppliers((prev) => [created, ...prev]);
+              setSupId(created.supplier_id);
+              setSupName("");
+              setSupPhone("");
+              setSupGstin("");
+              setMsg(`Added supplier ${created.name}`);
+            } catch (err) {
+              setMsg(err instanceof Error ? err.message : "Failed to create supplier");
+            }
+          }}
+        >
+          <input className="kh-input" placeholder="Supplier Name *" value={supName} onChange={(e) => setSupName(e.target.value)} required />
+          <input className="kh-input" placeholder="Phone *" value={supPhone} onChange={(e) => setSupPhone(e.target.value)} required />
+          <input className="kh-input" placeholder="GSTIN (optional)" value={supGstin} onChange={(e) => setSupGstin(e.target.value)} />
+          <input className="kh-input" placeholder="State" value={supStateCode} onChange={(e) => setSupStateCode(e.target.value)} required />
+          <button className="kh-btn" type="submit">
+            + Add Supplier
+          </button>
+        </form>
+        {suppliers.length > 0 && (
+          <div style={{ fontSize: 12, color: "var(--brand-muted)" }}>
+            Active: {suppliers.map((s) => `${s.name}${s.phone ? ` (${s.phone})` : ""}`).join(" • ")}
+          </div>
+        )}
       </div>
 
       <div className="kh-card">

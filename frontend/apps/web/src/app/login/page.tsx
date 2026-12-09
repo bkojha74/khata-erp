@@ -3,7 +3,7 @@
 import React, { useState } from "react";
 import { useRouter } from "next/navigation";
 import { ErpApiClient } from "@khata/api-client";
-import { generateIdempotencyKey, normalizeTenantBranding } from "@khata/shared-types";
+import { generateIdempotencyKey, normalizeTenantBranding, type WorkspaceMembership } from "@khata/shared-types";
 import { useAuth } from "../../context/AuthContext";
 
 export default function LoginPage() {
@@ -20,19 +20,20 @@ export default function LoginPage() {
   const [gstin, setGstin] = useState("");
   const [gstRegime, setGstRegime] = useState("REGULAR");
   const [statusMsg, setStatusMsg] = useState("");
+  const [workspaceChoices, setWorkspaceChoices] = useState<WorkspaceMembership[]>([]);
   const [busy, setBusy] = useState(false);
 
   const gatewayUrl = process.env.NEXT_PUBLIC_GATEWAY_URL || "http://localhost:8080";
   const client = new ErpApiClient({ baseUrl: gatewayUrl, getToken: () => null });
 
-  async function handleLogin(e: React.FormEvent) {
-    e.preventDefault();
+  async function loginWithTenant(selectedCode?: string) {
+    const code = selectedCode ?? tenantCode;
     setBusy(true);
     setStatusMsg("");
     try {
-      if (tenantCode) {
+      if (code) {
         try {
-          const t = await client.resolveTenant({ code: tenantCode });
+          const t = await client.resolveTenant({ code });
           setBranding(normalizeTenantBranding(t));
         } catch {
           // optional pre-login resolve
@@ -41,14 +42,16 @@ export default function LoginPage() {
       const sess = await client.login({
         identifier,
         password,
-        tenant_code: tenantCode || undefined,
+        tenant_code: code || undefined,
         mfa_code: totpCode || undefined,
         device_id: "web-browser"
       });
       if (sess.needs_workspace_selection && sess.workspaces && sess.workspaces.length > 0) {
-        setStatusMsg(`Multiple workspaces found (${sess.workspaces.map((w) => w.tenant_code).join(", ")}). Enter one in Workspace Tenant Code.`);
+        setWorkspaceChoices(sess.workspaces);
+        setStatusMsg("Multiple workspaces found — pick one below to continue.");
         return;
       }
+      setWorkspaceChoices([]);
       setSession(sess);
       router.push("/");
     } catch (err) {
@@ -56,6 +59,11 @@ export default function LoginPage() {
     } finally {
       setBusy(false);
     }
+  }
+
+  async function handleLogin(e: React.FormEvent) {
+    e.preventDefault();
+    await loginWithTenant();
   }
 
   async function handleOnboard(e: React.FormEvent) {
@@ -200,8 +208,30 @@ export default function LoginPage() {
           )}
 
           {statusMsg && (
-            <div style={{ fontSize: 12, color: "var(--brand-danger)", background: "#FEF2F2", padding: 8, borderRadius: 6 }}>
+            <div style={{ fontSize: 12, color: workspaceChoices.length > 0 ? "var(--brand-primary)" : "var(--brand-danger)", background: workspaceChoices.length > 0 ? "#F0FDFA" : "#FEF2F2", padding: 8, borderRadius: 6 }}>
               {statusMsg}
+            </div>
+          )}
+
+          {mode === "login" && workspaceChoices.length > 0 && (
+            <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+              {workspaceChoices.map((ws) => (
+                <button
+                  key={ws.tenant_id}
+                  type="button"
+                  className="kh-btn kh-btn-secondary"
+                  style={{ textAlign: "left", display: "flex", justifyContent: "space-between", alignItems: "center" }}
+                  onClick={() => {
+                    setTenantCode(ws.tenant_code);
+                    void loginWithTenant(ws.tenant_code);
+                  }}
+                >
+                  <span>
+                    <strong>{ws.company_name}</strong> ({ws.tenant_code})
+                  </span>
+                  <span className="kh-badge">{ws.role_name}</span>
+                </button>
+              ))}
             </div>
           )}
 
