@@ -85,9 +85,17 @@ func TestSales_SagaCompensation_ShiftAndReturn(t *testing.T) {
 		t.Fatalf("expected Saga rollback with release=1, got err=%v released=%d", err, inv.released)
 	}
 
-	// 2) Open shift, complete sale, then partial return (KHATA_FIRST reduces Khata first)
+	// 2) Open shift, verify ListShifts & OpenShift idempotency, complete sale, then partial return (KHATA_FIRST reduces Khata first)
 	kha.failCredit = false
 	sh, _ := svc.OpenShift(ctx, 100000)
+	shDup, _ := svc.OpenShift(ctx, 200000)
+	if shDup.ShiftID != sh.ShiftID {
+		t.Fatalf("expected OpenShift to reuse open shift %s, got %s", sh.ShiftID, shDup.ShiftID)
+	}
+	listed, err := svc.ListShifts(ctx, "OPEN", false)
+	if err != nil || len(listed) != 1 || listed[0].ShiftID != sh.ShiftID {
+		t.Fatalf("expected 1 open shift in ListShifts, got %+v err=%v", listed, err)
+	}
 	sale, err := svc.CreateSale(ctx, application.CreateSaleInput{
 		CustomerID:      "cus_1",
 		SellerStateCode: "27",
