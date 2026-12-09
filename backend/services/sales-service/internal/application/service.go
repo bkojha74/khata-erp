@@ -82,6 +82,7 @@ type Repository interface {
 	SaveShift(ctx context.Context, shift domain.CashShift) error
 	GetShift(ctx context.Context, tenantID, shiftID string) (domain.CashShift, error)
 	GetOpenShift(ctx context.Context, tenantID, branchID, cashierID string) (domain.CashShift, error)
+	ListShifts(ctx context.Context, tenantID, branchID, cashierID, status string) ([]domain.CashShift, error)
 
 	SaveConflict(ctx context.Context, c domain.OfflineConflict) error
 	GetConflict(ctx context.Context, tenantID, conflictID string) (domain.OfflineConflict, error)
@@ -549,6 +550,9 @@ func (s *Service) OpenShift(ctx context.Context, openingFloatPaise int64) (domai
 		return domain.CashShift{}, err
 	}
 	branchID := firstNonEmpty(sc.BranchID, "default")
+	if existing, err := s.repo.GetOpenShift(ctx, sc.TenantID, branchID, sc.ActorID); err == nil {
+		return existing, nil
+	}
 	sh := domain.CashShift{
 		ShiftID:           ulid.New(),
 		TenantID:          sc.TenantID,
@@ -563,6 +567,20 @@ func (s *Service) OpenShift(ctx context.Context, openingFloatPaise int64) (domai
 		return domain.CashShift{}, err
 	}
 	return sh, nil
+}
+
+func (s *Service) ListShifts(ctx context.Context, status string, allScope bool) ([]domain.CashShift, error) {
+	sc, err := tenant.FromContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	branchID := firstNonEmpty(sc.BranchID, "default")
+	cashierID := sc.ActorID
+	if allScope {
+		branchID = ""
+		cashierID = ""
+	}
+	return s.repo.ListShifts(ctx, sc.TenantID, branchID, cashierID, status)
 }
 
 func (s *Service) CloseShift(ctx context.Context, shiftID string, countedCashPaise int64) (domain.CashShift, error) {

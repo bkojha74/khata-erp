@@ -118,6 +118,29 @@ func (r *Repo) GetOpenShift(ctx context.Context, tenantID, branchID, cashierID s
 	return sh, err
 }
 
+func (r *Repo) ListShifts(ctx context.Context, tenantID, branchID, cashierID, status string) ([]domain.CashShift, error) {
+	filter := bson.M{"tenant_id": tenantID}
+	if branchID != "" {
+		filter["branch_id"] = branchID
+	}
+	if cashierID != "" {
+		filter["cashier_id"] = cashierID
+	}
+	if status != "" {
+		filter["status"] = status
+	}
+	cur, err := r.shifts.Find(ctx, filter, options.Find().SetSort(bson.D{{Key: "opened_at", Value: -1}}))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = cur.Close(ctx) }()
+	out := make([]domain.CashShift, 0)
+	if err := cur.All(ctx, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (r *Repo) SaveConflict(ctx context.Context, c domain.OfflineConflict) error {
 	_, err := r.conflicts.ReplaceOne(ctx, bson.M{"_id": c.ConflictID, "tenant_id": c.TenantID}, c, options.Replace().SetUpsert(true))
 	return err

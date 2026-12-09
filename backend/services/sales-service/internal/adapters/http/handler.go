@@ -92,6 +92,24 @@ func RegisterRoutesWithSecret(mux *http.ServeMux, svc *application.Service, tm *
 		_ = json.NewEncoder(w).Encode(ret)
 	})))))
 
+	mux.Handle("GET /api/v1/sales/shifts", withCtx(auth.RequirePermission("sales:shift:manage", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		list, err := svc.ListShifts(r.Context(), q.Get("status"), q.Get("scope") == "all")
+		if err != nil {
+			http.Error(w, `{"code":"INTERNAL_ERROR"}`, http.StatusInternalServerError)
+			return
+		}
+		page, nextCursor := db.SlicePage(list, db.ParsePageParams(q.Get("limit"), q.Get("cursor")), func(sh domain.CashShift) string {
+			return sh.ShiftID
+		})
+		resp := map[string]any{"shifts": page}
+		if nextCursor != "" {
+			resp["next_cursor"] = nextCursor
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(resp)
+	}))))
+
 	mux.Handle("POST /api/v1/sales/shifts/open", withCtx(auth.RequirePermission("sales:shift:manage", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			OpeningFloatPaise int64 `json:"opening_float_paise"`

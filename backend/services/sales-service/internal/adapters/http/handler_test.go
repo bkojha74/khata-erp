@@ -83,4 +83,21 @@ func TestSalesHTTP_IdempotencyHeaderAndOfflineConflict(t *testing.T) {
 	if recConf.Code != http.StatusOK || !bytes.Contains(recConf.Body.Bytes(), []byte("OFFLINE_REPLAY_REQUIRES_STOCK_CHECK")) {
 		t.Fatalf("expected open conflict in list, got %d body=%s", recConf.Code, recConf.Body.String())
 	}
+
+	// Open shift then list shifts via GET /api/v1/sales/shifts
+	reqOpen := httptest.NewRequest(http.MethodPost, "/api/v1/sales/shifts/open", bytes.NewBufferString(`{"opening_float_paise":250000}`))
+	auth.InjectSecurityHeaders(reqOpen.Header, sc)
+	recOpen := httptest.NewRecorder()
+	mux.ServeHTTP(recOpen, reqOpen)
+	if recOpen.Code != http.StatusCreated {
+		t.Fatalf("expected 201 opening shift, got %d body=%s", recOpen.Code, recOpen.Body.String())
+	}
+
+	reqShifts := httptest.NewRequest(http.MethodGet, "/api/v1/sales/shifts", nil)
+	auth.InjectSecurityHeaders(reqShifts.Header, sc)
+	recShifts := httptest.NewRecorder()
+	mux.ServeHTTP(recShifts, reqShifts)
+	if recShifts.Code != http.StatusOK || !bytes.Contains(recShifts.Body.Bytes(), []byte(`"opening_float_paise":250000`)) {
+		t.Fatalf("expected 200 and open shift from GET /api/v1/sales/shifts, got %d body=%s", recShifts.Code, recShifts.Body.String())
+	}
 }
