@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useState } from "react";
 import {
   formatPaiseINR,
   generateIdempotencyKey,
+  type AgingSummary,
   type Customer,
   type KhataEntry
 } from "@khata/shared-types";
@@ -15,6 +16,9 @@ export default function KhatabookPage() {
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [selected, setSelected] = useState<Customer | null>(null);
   const [entries, setEntries] = useState<KhataEntry[]>([]);
+  const [aging, setAging] = useState<AgingSummary | null>(null);
+  const [reversingId, setReversingId] = useState<string | null>(null);
+  const [reverseReason, setReverseReason] = useState("Correction / Manual reversal");
   const [fromDate, setFromDate] = useState("");
   const [toDate, setToDate] = useState("");
 
@@ -44,8 +48,11 @@ export default function KhatabookPage() {
       try {
         const res = await api.getCustomerLedger(c.customer_id, { from: fromDate || undefined, to: toDate || undefined });
         setEntries(res.entries || []);
+        setAging(res.aging || null);
+        if (res.customer) setSelected(res.customer);
       } catch {
         setEntries([]);
+        setAging(null);
       }
     },
     [api, fromDate, toDate]
@@ -193,6 +200,47 @@ export default function KhatabookPage() {
                 </button>
               </div>
 
+              {aging && (
+                <div
+                  style={{
+                    display: "grid",
+                    gridTemplateColumns: "repeat(auto-fit, minmax(110px, 1fr))",
+                    gap: 8,
+                    padding: 10,
+                    background: "var(--brand-surface)",
+                    borderRadius: 8,
+                    border: "1px solid var(--brand-border)",
+                    marginBottom: 12,
+                    fontSize: 12
+                  }}
+                >
+                  <div>
+                    <div style={{ color: "var(--brand-muted)" }}>0–15 Days</div>
+                    <strong>{formatPaiseINR(aging.bucket_0_15_paise)}</strong>
+                  </div>
+                  <div>
+                    <div style={{ color: "var(--brand-muted)" }}>16–30 Days</div>
+                    <strong>{formatPaiseINR(aging.bucket_16_30_paise)}</strong>
+                  </div>
+                  <div>
+                    <div style={{ color: "var(--brand-muted)" }}>31–60 Days</div>
+                    <strong>{formatPaiseINR(aging.bucket_31_60_paise)}</strong>
+                  </div>
+                  <div>
+                    <div style={{ color: "var(--brand-muted)" }}>60+ Days</div>
+                    <strong style={{ color: aging.bucket_60_plus_paise > 0 ? "var(--brand-danger)" : undefined }}>
+                      {formatPaiseINR(aging.bucket_60_plus_paise)}
+                    </strong>
+                  </div>
+                  {aging.advance_credit_paise > 0 && (
+                    <div>
+                      <div style={{ color: "var(--brand-muted)" }}>Advance Credit</div>
+                      <strong style={{ color: "var(--brand-success)" }}>{formatPaiseINR(aging.advance_credit_paise)}</strong>
+                    </div>
+                  )}
+                </div>
+              )}
+
               <form onSubmit={handlePostEntry} style={{ display: "grid", gridTemplateColumns: "140px 100px 1fr auto", gap: 8, marginBottom: 12 }}>
                 <select className="kh-select" value={entryType} onChange={(e) => setEntryType(e.target.value)}>
                   <option value="PAYMENT_IN">PAYMENT_IN (Credit)</option>
@@ -213,6 +261,7 @@ export default function KhatabookPage() {
                     <th>Type</th>
                     <th>Amount</th>
                     <th>Balance After</th>
+                    <th />
                   </tr>
                 </thead>
                 <tbody>
@@ -224,6 +273,56 @@ export default function KhatabookPage() {
                       </td>
                       <td>{formatPaiseINR(en.amount_paise)}</td>
                       <td>{formatPaiseINR(en.running_balance_paise)}</td>
+                      <td>
+                        {en.source_type !== "REVERSAL" && !en.reversal_of_entry_id ? (
+                          reversingId === en.entry_id ? (
+                            <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                              <input
+                                className="kh-input"
+                                style={{ width: 150 }}
+                                value={reverseReason}
+                                onChange={(e) => setReverseReason(e.target.value)}
+                                placeholder="Reason"
+                              />
+                              <button
+                                className="kh-btn kh-btn-danger"
+                                onClick={async () => {
+                                  try {
+                                    await api.reverseKhataEntry(
+                                      en.entry_id,
+                                      reverseReason.trim() || "Manual reversal",
+                                      generateIdempotencyKey("rev")
+                                    );
+                                    setReversingId(null);
+                                    setMsg(`Reversed ledger entry ${en.doc_number || en.entry_id}`);
+                                    await loadCustomers();
+                                    await loadLedger(selected);
+                                  } catch (err) {
+                                    setMsg(err instanceof Error ? err.message : "Reversal failed");
+                                  }
+                                }}
+                              >
+                                Confirm
+                              </button>
+                              <button className="kh-btn kh-btn-secondary" onClick={() => setReversingId(null)}>
+                                ×
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              className="kh-btn kh-btn-secondary"
+                              onClick={() => {
+                                setReverseReason("Correction / Manual reversal");
+                                setReversingId(en.entry_id);
+                              }}
+                            >
+                              Reverse
+                            </button>
+                          )
+                        ) : (
+                          <span style={{ fontSize: 11, color: "var(--brand-muted)" }}>Reversal</span>
+                        )}
+                      </td>
                     </tr>
                   ))}
                 </tbody>

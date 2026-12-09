@@ -12,10 +12,13 @@ import { ErpAppShell } from "../../components/ErpAppShell";
 import { useAuth } from "../../context/AuthContext";
 
 export default function SalesPage() {
-  const { api, session } = useAuth();
+  const { api, session, branding } = useAuth();
   const [sales, setSales] = useState<SaleInvoice[]>([]);
   const [conflicts, setConflicts] = useState<OfflineConflict[]>([]);
   const [selectedInvoice, setSelectedInvoice] = useState<SaleInvoice | null>(null);
+  const [receiptInvoice, setReceiptInvoice] = useState<SaleInvoice | null>(null);
+  const [resolvingConflictId, setResolvingConflictId] = useState<string | null>(null);
+  const [resolveNote, setResolveNote] = useState("Reconciled after stock/credit verification");
   const [returnType, setReturnType] = useState<"PARTIAL_RETURN" | "VOID">("PARTIAL_RETURN");
   const [reasonCode, setReasonCode] = useState("CUSTOMER_RETURN");
   const [approvedBy, setApprovedBy] = useState("");
@@ -110,7 +113,13 @@ export default function SalesPage() {
                 <td>
                   <span className="kh-badge">{inv.status}</span>
                 </td>
-                <td>
+                <td style={{ display: "flex", gap: 6 }}>
+                  <button
+                    className="kh-btn kh-btn-secondary"
+                    onClick={() => setReceiptInvoice(inv)}
+                  >
+                    Print
+                  </button>
                   <button
                     className="kh-btn kh-btn-secondary"
                     disabled={inv.status === "FULL_RETURN" || inv.status === "VOIDED"}
@@ -200,6 +209,7 @@ export default function SalesPage() {
               <th>Txn ID</th>
               <th>Reason</th>
               <th>Status</th>
+              <th />
             </tr>
           </thead>
           <tbody>
@@ -211,11 +221,56 @@ export default function SalesPage() {
                 <td>
                   <span className="kh-badge">{c.status}</span>
                 </td>
+                <td>
+                  {c.status === "OPEN" ? (
+                    resolvingConflictId === c.conflict_id ? (
+                      <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                        <input
+                          className="kh-input"
+                          style={{ width: 200 }}
+                          value={resolveNote}
+                          onChange={(e) => setResolveNote(e.target.value)}
+                          placeholder="Resolution note"
+                        />
+                        <button
+                          className="kh-btn"
+                          onClick={async () => {
+                            try {
+                              await api.resolveOfflineConflict(c.conflict_id, resolveNote.trim() || "Resolved by supervisor", generateIdempotencyKey("res"));
+                              setResolvingConflictId(null);
+                              setStatusMsg(`Resolved offline conflict ${c.conflict_id}`);
+                              void load();
+                            } catch (err) {
+                              setStatusMsg(err instanceof Error ? err.message : "Failed to resolve conflict");
+                            }
+                          }}
+                        >
+                          Save
+                        </button>
+                        <button className="kh-btn kh-btn-secondary" onClick={() => setResolvingConflictId(null)}>
+                          Cancel
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        className="kh-btn kh-btn-secondary"
+                        onClick={() => {
+                          setResolveNote("Reconciled after stock/credit verification");
+                          setResolvingConflictId(c.conflict_id);
+                        }}
+                      >
+                        Resolve
+                      </button>
+                    )
+                  ) : (
+                    <span style={{ fontSize: 12, color: "var(--brand-muted)" }}>Resolved</span>
+                  )}
+                </td>
               </tr>
             ))}
             {conflicts.length === 0 && (
               <tr>
-                <td colSpan={4} style={{ color: "var(--brand-muted)" }}>
+                <td colSpan={5} style={{ color: "var(--brand-muted)" }}>
                   No quarantined offline conflicts.
                 </td>
               </tr>
@@ -223,6 +278,68 @@ export default function SalesPage() {
           </tbody>
         </table>
       </div>
+
+      {receiptInvoice && (
+        <div
+          className="kh-print-sheet"
+          style={{
+            position: "fixed",
+            inset: 0,
+            background: "rgba(15, 23, 42, 0.45)",
+            display: "grid",
+            placeItems: "center",
+            padding: 16,
+            zIndex: 60
+          }}
+        >
+          <div className="kh-card kh-print-sheet" style={{ width: "100%", maxWidth: 460, padding: 20, background: "#fff" }}>
+            <div style={{ textAlign: "center", borderBottom: "1px dashed #cbd5e1", paddingBottom: 10, marginBottom: 10 }}>
+              <div style={{ fontWeight: 800, fontSize: 18 }}>{branding.companyName}</div>
+              {branding.invoiceHeader && <div style={{ fontSize: 12, color: "var(--brand-muted)" }}>{branding.invoiceHeader}</div>}
+              <div style={{ fontSize: 12, marginTop: 4 }}>
+                Tax Invoice: <strong>{receiptInvoice.invoice_number}</strong> • Date: {receiptInvoice.business_date}
+              </div>
+            </div>
+            <table className="kh-table" style={{ marginBottom: 10 }}>
+              <thead>
+                <tr>
+                  <th>Item</th>
+                  <th>Qty</th>
+                  <th>Tax</th>
+                  <th>Total</th>
+                </tr>
+              </thead>
+              <tbody>
+                {receiptInvoice.lines.map((l, i) => (
+                  <tr key={`${l.item_id}-${i}`}>
+                    <td>{l.name}</td>
+                    <td>{formatMilliQty(l.qty_milli)}</td>
+                    <td>{formatPaiseINR(l.cgst_paise + l.sgst_paise + l.igst_paise)}</td>
+                    <td>{formatPaiseINR(l.line_total_paise)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            <div style={{ fontSize: 13, lineHeight: 1.7, borderTop: "1px dashed #cbd5e1", paddingTop: 8 }}>
+              <div>Taxable: {formatPaiseINR(receiptInvoice.taxable_total_paise)} | GST: {formatPaiseINR(receiptInvoice.tax_total_paise)}</div>
+              <div style={{ fontWeight: 800, fontSize: 15 }}>Grand Total: {formatPaiseINR(receiptInvoice.grand_total_paise)}</div>
+              <div style={{ fontSize: 12, color: "var(--brand-muted)" }}>
+                Cash: {formatPaiseINR(receiptInvoice.payments.cash_paise)} | Digital: {formatPaiseINR(receiptInvoice.payments.digital_paise)} | Khata Credit:{" "}
+                {formatPaiseINR(receiptInvoice.payments.credit_to_khata_paise)}
+              </div>
+              {branding.invoiceFooter && <div style={{ textAlign: "center", marginTop: 8, fontSize: 11 }}>{branding.invoiceFooter}</div>}
+            </div>
+            <div className="no-print" style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 14 }}>
+              <button className="kh-btn kh-btn-secondary" onClick={() => setReceiptInvoice(null)}>
+                Close
+              </button>
+              <button className="kh-btn" onClick={() => window.print()}>
+                Print / Save PDF
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </ErpAppShell>
   );
 }
