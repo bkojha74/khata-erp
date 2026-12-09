@@ -2,6 +2,7 @@ package memory
 
 import (
 	"context"
+	"sort"
 	"sync"
 	"time"
 
@@ -134,6 +135,28 @@ func (r *Repo) GetOpenShift(_ context.Context, tenantID, branchID, cashierID str
 		}
 	}
 	return domain.CashShift{}, application.ErrShiftNotFound
+}
+
+func (r *Repo) ListShifts(_ context.Context, tenantID, branchID, cashierID, status string) ([]domain.CashShift, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	out := make([]domain.CashShift, 0)
+	for _, sh := range r.shifts[tenantID] {
+		if branchID != "" && sh.BranchID != branchID {
+			continue
+		}
+		if cashierID != "" && sh.CashierID != cashierID {
+			continue
+		}
+		if status != "" && sh.Status != status {
+			continue
+		}
+		out = append(out, sh)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].OpenedAt.After(out[j].OpenedAt)
+	})
+	return out, nil
 }
 
 func (r *Repo) SaveConflict(_ context.Context, c domain.OfflineConflict) error {
