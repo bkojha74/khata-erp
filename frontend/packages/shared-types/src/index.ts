@@ -37,9 +37,11 @@ export interface TaxProfile {
 }
 
 export interface TenantSettings {
-  negative_stock_policy: NegativeStockPolicy;
-  default_currency: string;
-  timezone: string;
+  negative_stock_policy: NegativeStockPolicy | string;
+  split_refund_precedence?: "KHATA_FIRST" | "CASH_FIRST" | string;
+  eod_cutoff_hour?: number;
+  default_currency?: string;
+  timezone?: string;
 }
 
 export interface Tenant {
@@ -122,6 +124,14 @@ export interface UserMember {
   branch_ids: string[];
   status: "ACTIVE" | "SUSPENDED";
   created_at: string;
+}
+
+export interface RoleDefinition {
+  role_id: string;
+  tenant_id: string;
+  name: string;
+  is_system: boolean;
+  permissions: string[];
 }
 
 export interface SupportConsent {
@@ -210,7 +220,18 @@ export interface KhataEntry {
   running_balance_paise: number;
   payment_mode?: string;
   notes?: string;
+  reversal_of_entry_id?: string;
   created_at: string;
+}
+
+export interface AgingSummary {
+  customer_id: string;
+  total_receivable_paise: number;
+  advance_credit_paise: number;
+  bucket_0_15_paise: number;
+  bucket_16_30_paise: number;
+  bucket_31_60_paise: number;
+  bucket_60_plus_paise: number;
 }
 
 export interface PaymentBreakdown {
@@ -333,6 +354,18 @@ export interface ProfitDimension {
   gross_profit_paise: number;
   margin_bps: number;
   invoice_count?: number;
+}
+
+export interface InventoryEODLine {
+  item_id: string;
+  sku: string;
+  name: string;
+  opening_milli: number;
+  purchased_in_milli: number;
+  sold_out_milli: number;
+  adjusted_milli: number;
+  closing_milli: number;
+  closing_value_paise: number;
 }
 
 export interface ProfitBreakdownReport {

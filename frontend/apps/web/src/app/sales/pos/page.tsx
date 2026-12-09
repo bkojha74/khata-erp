@@ -8,7 +8,8 @@ import {
   generateIdempotencyKey,
   type CashShift,
   type Customer,
-  type InventoryItem
+  type InventoryItem,
+  type SaleInvoice
 } from "@khata/shared-types";
 import { ErpAppShell } from "../../../components/ErpAppShell";
 import { useAuth } from "../../../context/AuthContext";
@@ -20,7 +21,7 @@ interface CartLine {
 }
 
 export default function PosPage() {
-  const { api, session } = useAuth();
+  const { api, session, branding } = useAuth();
   const searchRef = useRef<HTMLInputElement>(null);
 
   const [query, setQuery] = useState("");
@@ -38,6 +39,8 @@ export default function PosPage() {
   const [openingFloat, setOpeningFloat] = useState("1000");
   const [countedCash, setCountedCash] = useState("0");
   const [notice, setNotice] = useState("");
+  const [lastReceipt, setLastReceipt] = useState<SaleInvoice | null>(null);
+  const [showReceipt, setShowReceipt] = useState(false);
 
   // Quick New Customer modal state
   const [showAddCustomer, setShowAddCustomer] = useState(false);
@@ -155,6 +158,8 @@ export default function PosPage() {
         generateIdempotencyKey("pos")
       );
       setCart([]);
+      setLastReceipt(inv);
+      setShowReceipt(true);
       setNotice(`Invoice finalized: ${inv.invoice_number} (${formatPaiseINR(inv.grand_total_paise)})`);
       void loadData();
     } catch (err) {
@@ -305,8 +310,13 @@ export default function PosPage() {
       </div>
 
       {notice && (
-        <div className="kh-card" style={{ marginBottom: 14, borderColor: "var(--brand-primary)", fontSize: 13 }}>
-          {notice}
+        <div className="kh-card no-print" style={{ marginBottom: 14, borderColor: "var(--brand-primary)", fontSize: 13, display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10 }}>
+          <span>{notice}</span>
+          {lastReceipt && (
+            <button type="button" className="kh-btn kh-btn-secondary" onClick={() => setShowReceipt(true)}>
+              Print Receipt ({lastReceipt.invoice_number})
+            </button>
+          )}
         </div>
       )}
 
@@ -795,6 +805,69 @@ export default function PosPage() {
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {showReceipt && lastReceipt && (
+        <div
+          className="kh-print-sheet"
+          style={{
+            position: "fixed",
+            inset: 0,
+            background: "rgba(15, 23, 42, 0.45)",
+            display: "grid",
+            placeItems: "center",
+            padding: 16,
+            zIndex: 60
+          }}
+        >
+          <div className="kh-card kh-print-sheet" style={{ width: "100%", maxWidth: 420, padding: 20, background: "#fff" }}>
+            <div style={{ textAlign: "center", borderBottom: "1px dashed #cbd5e1", paddingBottom: 10, marginBottom: 10 }}>
+              <div style={{ fontWeight: 800, fontSize: 18 }}>{branding.companyName}</div>
+              {branding.invoiceHeader && <div style={{ fontSize: 12, color: "var(--brand-muted)" }}>{branding.invoiceHeader}</div>}
+              <div style={{ fontSize: 12, marginTop: 4 }}>
+                Invoice: <strong>{lastReceipt.invoice_number}</strong> • {lastReceipt.business_date}
+              </div>
+              <div style={{ fontSize: 11, color: "var(--brand-muted)" }}>Txn ID: {lastReceipt.txn_id}</div>
+            </div>
+            <table className="kh-table" style={{ marginBottom: 10 }}>
+              <thead>
+                <tr>
+                  <th>Item</th>
+                  <th>Qty</th>
+                  <th>GST</th>
+                  <th>Amt</th>
+                </tr>
+              </thead>
+              <tbody>
+                {lastReceipt.lines.map((l, idx) => (
+                  <tr key={`${l.item_id}-${idx}`}>
+                    <td>{l.name}</td>
+                    <td>{formatMilliQty(l.qty_milli)}</td>
+                    <td>{formatPaiseINR(l.cgst_paise + l.sgst_paise + l.igst_paise)}</td>
+                    <td>{formatPaiseINR(l.line_total_paise)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            <div style={{ fontSize: 13, lineHeight: 1.7, borderTop: "1px dashed #cbd5e1", paddingTop: 8 }}>
+              <div>Taxable: {formatPaiseINR(lastReceipt.taxable_total_paise)} | GST: {formatPaiseINR(lastReceipt.tax_total_paise)}</div>
+              <div style={{ fontWeight: 800, fontSize: 15 }}>Total Paid / Billed: {formatPaiseINR(lastReceipt.grand_total_paise)}</div>
+              <div style={{ fontSize: 12, color: "var(--brand-muted)" }}>
+                Cash: {formatPaiseINR(lastReceipt.payments.cash_paise)} | UPI/Digital: {formatPaiseINR(lastReceipt.payments.digital_paise)} | Khata:{" "}
+                {formatPaiseINR(lastReceipt.payments.credit_to_khata_paise)}
+              </div>
+              {branding.invoiceFooter && <div style={{ textAlign: "center", marginTop: 8, fontSize: 11 }}>{branding.invoiceFooter}</div>}
+            </div>
+            <div className="no-print" style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 14 }}>
+              <button type="button" className="kh-btn kh-btn-secondary" onClick={() => setShowReceipt(false)}>
+                Close
+              </button>
+              <button type="button" className="kh-btn" onClick={() => window.print()}>
+                Print / Save PDF
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </ErpAppShell>

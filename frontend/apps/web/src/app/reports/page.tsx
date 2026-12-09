@@ -2,11 +2,15 @@
 
 import React, { useCallback, useEffect, useState } from "react";
 import {
+  formatMilliQty,
   formatPaiseINR,
   generateIdempotencyKey,
   type Expense,
   type GSTRSummary,
-  type ProfitBreakdownReport
+  type InventoryEODLine,
+  type InventoryItem,
+  type ProfitBreakdownReport,
+  type ProfitDimension
 } from "@khata/shared-types";
 import { ErpAppShell } from "../../components/ErpAppShell";
 import { downloadBlob, useAuth } from "../../context/AuthContext";
@@ -17,6 +21,11 @@ export default function ReportsPage() {
   const [expenses, setExpenses] = useState<Expense[]>([]);
   const [gstr, setGstr] = useState<GSTRSummary | null>(null);
   const [profit, setProfit] = useState<ProfitBreakdownReport | null>(null);
+  const [items, setItems] = useState<InventoryItem[]>([]);
+  const [closingQtyByItem, setClosingQtyByItem] = useState<Record<string, string>>({});
+  const [damageWriteOffRs, setDamageWriteOffRs] = useState("0");
+  const [showEodStock, setShowEodStock] = useState(false);
+  const [profitTab, setProfitTab] = useState<"payment" | "item" | "category" | "cashier">("payment");
   const [cat, setCat] = useState("UTILITIES");
   const [desc, setDesc] = useState("");
   const [amountRs, setAmountRs] = useState("");
@@ -24,14 +33,28 @@ export default function ReportsPage() {
 
   const load = useCallback(async () => {
     if (!session?.access_token) return;
-    const [eRes, gRes, pRes] = await Promise.allSettled([
+    const [eRes, gRes, pRes, iRes] = await Promise.allSettled([
       api.listExpenses(date),
       api.getGstrSummary(date),
-      api.getProfitBreakdown(date)
+      api.getProfitBreakdown(date),
+      api.listItems({ limit: 200 })
     ]);
     if (eRes.status === "fulfilled") setExpenses(eRes.value.expenses || []);
     if (gRes.status === "fulfilled") setGstr(gRes.value);
     if (pRes.status === "fulfilled") setProfit(pRes.value);
+    if (iRes.status === "fulfilled") {
+      const list = iRes.value.items || [];
+      setItems(list);
+      setClosingQtyByItem((prev) => {
+        const next = { ...prev };
+        for (const it of list) {
+          if (next[it.item_id] === undefined) {
+            next[it.item_id] = String(it.current_stock_milli / 1000);
+          }
+        }
+        return next;
+      });
+    }
   }, [api, session, date]);
 
   useEffect(() => {
@@ -50,14 +73,39 @@ export default function ReportsPage() {
   return (
     <ErpAppShell>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 16, flexWrap: "wrap", gap: 10 }}>
-        <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+        <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
           <input type="date" className="kh-input" style={{ width: 160 }} value={date} onChange={(e) => setDate(e.target.value)} />
+          <button type="button" className="kh-btn kh-btn-secondary" onClick={() => setShowEodStock((v) => !v)}>
+            {showEodStock ? "Hide Physical Stock Count" : `Physical Stock Count (${items.length})`}
+          </button>
           <button
             className="kh-btn"
             onClick={async () => {
               try {
-                await api.closeDayEod({ business_date: date }, generateIdempotencyKey("eod"));
-                setMsg(`Closed Day EOD for ${date}`);
+                const inventory_snapshot: InventoryEODLine[] = items.map((it) => {
+                  const physicalMilli = Math.round(Number(closingQtyByItem[it.item_id] ?? it.current_stock_milli / 1000) * 1000);
+                  return {
+                    item_id: it.item_id,
+                    sku: it.sku,
+                    name: it.name,
+                    opening_milli: it.current_stock_milli,
+                    purchased_in_milli: 0,
+                    sold_out_milli: 0,
+                    adjusted_milli: physicalMilli - it.current_stock_milli,
+                    closing_milli: physicalMilli,
+                    closing_value_paise: Math.round((physicalMilli * it.wac_cost_paise) / 1000)
+                  };
+                });
+                await api.closeDayEod(
+                  {
+                    business_date: date,
+                    damage_write_off_paise: Math.round(Number(damageWriteOffRs || 0) * 100),
+                    inventory_snapshot
+                  },
+                  generateIdempotencyKey("eod")
+                );
+                setMsg(`Closed Day EOD for ${date} (${inventory_snapshot.length} SKUs snapshotted)`);
+                setShowEodStock(false);
                 void load();
               } catch (err) {
                 setMsg(err instanceof Error ? err.message : "Close EOD failed");
@@ -82,9 +130,85 @@ export default function ReportsPage() {
 
       {msg && <div className="kh-card" style={{ marginBottom: 14 }}>{msg}</div>}
 
+      {showEodStock && (
+        <div className="kh-card" style={{ marginBottom: 16 }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10, gap: 10, flexWrap: "wrap" }}>
+            <h3 style={{ margin: 0 }}>EOD Physical Stock Verification</h3>
+            <label style={{ fontSize: 12, display: "flex", gap: 8, alignItems: "center" }}>
+              Damage Write-Off (Rs):
+              <input
+                type="number"
+                step="0.01"
+                className="kh-input"
+                style={{ width: 110 }}
+                value={damageWriteOffRs}
+                onChange={(e) => setDamageWriteOffRs(e.target.value)}
+              />
+            </label>
+          </div>
+          <table className="kh-table">
+            <thead>
+              <tr>
+                <th>SKU</th>
+                <th>Item</th>
+                <th>System Stock</th>
+                <th>Physical Closing Qty</th>
+              </tr>
+            </thead>
+            <tbody>
+              {items.map((it) => (
+                <tr key={it.item_id}>
+                  <td>{it.sku}</td>
+                  <td>{it.name}</td>
+                  <td>{formatMilliQty(it.current_stock_milli, it.uom)}</td>
+                  <td style={{ width: 140 }}>
+                    <input
+                      type="number"
+                      step="0.001"
+                      className="kh-input"
+                      value={closingQtyByItem[it.item_id] ?? String(it.current_stock_milli / 1000)}
+                      onChange={(e) => setClosingQtyByItem((prev) => ({ ...prev, [it.item_id]: e.target.value }))}
+                    />
+                  </td>
+                </tr>
+              ))}
+              {items.length === 0 && (
+                <tr>
+                  <td colSpan={4} style={{ color: "var(--brand-muted)" }}>
+                    No inventory items to count.
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      )}
+
       <div className="kh-grid-2" style={{ marginBottom: 16 }}>
         <div className="kh-card">
-          <h3 style={{ marginTop: 0 }}>Profit &amp; Cash Basis Breakdown</h3>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10, gap: 8, flexWrap: "wrap" }}>
+            <h3 style={{ margin: 0 }}>Profit &amp; Cash Basis Breakdown</h3>
+            <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
+              {(
+                [
+                  ["payment", "By Mode"],
+                  ["item", "By Item"],
+                  ["category", "By Category"],
+                  ["cashier", "By Cashier"]
+                ] as const
+              ).map(([k, lbl]) => (
+                <button
+                  key={k}
+                  type="button"
+                  className={`kh-btn ${profitTab === k ? "" : "kh-btn-secondary"}`}
+                  style={{ padding: "4px 8px", fontSize: 11 }}
+                  onClick={() => setProfitTab(k)}
+                >
+                  {lbl}
+                </button>
+              ))}
+            </div>
+          </div>
           {profit ? (
             <>
               <div style={{ fontSize: 13, marginBottom: 10 }}>
@@ -92,24 +216,47 @@ export default function ReportsPage() {
                 <strong>{formatPaiseINR(profit.cash_collected_paise)}</strong> | Khata Credit:{" "}
                 <strong>{formatPaiseINR(profit.credit_issued_paise)}</strong>
               </div>
-              <table className="kh-table">
-                <thead>
-                  <tr>
-                    <th>Payment Mode</th>
-                    <th>Revenue</th>
-                    <th>Invoices</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {profit.by_payment_mode.map((d) => (
-                    <tr key={d.key}>
-                      <td>{d.label}</td>
-                      <td>{formatPaiseINR(d.revenue_paise)}</td>
-                      <td>{d.invoice_count ?? 0}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+              {(() => {
+                const rows: ProfitDimension[] =
+                  profitTab === "item"
+                    ? profit.by_item || []
+                    : profitTab === "category"
+                      ? profit.by_category || []
+                      : profitTab === "cashier"
+                        ? profit.by_cashier || []
+                        : profit.by_payment_mode || [];
+                return (
+                  <table className="kh-table">
+                    <thead>
+                      <tr>
+                        <th>Dimension</th>
+                        <th>Revenue</th>
+                        <th>COGS</th>
+                        <th>Gross Profit</th>
+                        <th>Margin</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {rows.map((d) => (
+                        <tr key={d.key || d.label}>
+                          <td>{d.label || d.key}</td>
+                          <td>{formatPaiseINR(d.revenue_paise)}</td>
+                          <td>{formatPaiseINR(d.cogs_paise)}</td>
+                          <td>{formatPaiseINR(d.gross_profit_paise)}</td>
+                          <td>{(d.margin_bps / 100).toFixed(1)}%</td>
+                        </tr>
+                      ))}
+                      {rows.length === 0 && (
+                        <tr>
+                          <td colSpan={5} style={{ color: "var(--brand-muted)" }}>
+                            No breakdown rows for selected date.
+                          </td>
+                        </tr>
+                      )}
+                    </tbody>
+                  </table>
+                );
+              })()}
             </>
           ) : (
             <div style={{ color: "var(--brand-muted)", fontSize: 13 }}>Sign in and select a date to view live profit breakdown.</div>

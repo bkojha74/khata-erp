@@ -1,6 +1,7 @@
 import {
   normalizeAuthSession,
   normalizeTenantBranding,
+  type AgingSummary,
   type AuditEvent,
   type AuthSession,
   type Branch,
@@ -15,6 +16,7 @@ import {
   type OfflineConflict,
   type ProfitBreakdownReport,
   type PurchaseBill,
+  type RoleDefinition,
   type SaleInvoice,
   type Supplier,
   type SupportConsent,
@@ -215,6 +217,10 @@ export class ErpApiClient {
     return normalizeAuthSession(raw);
   }
 
+  getTenant(): Promise<Tenant> {
+    return this.get<Tenant>("/api/v1/tenant/branding");
+  }
+
   async getBranding(): Promise<TenantBranding> {
     const t = await this.get<Tenant>("/api/v1/tenant/branding");
     return normalizeTenantBranding(t);
@@ -247,6 +253,22 @@ export class ErpApiClient {
 
   setMemberStatus(userId: string, status: "ACTIVE" | "SUSPENDED", key: string) {
     return this.mutate<{ status: string }, UserMember>(`/api/v1/iam/members/${userId}/status`, { status }, key, "PATCH");
+  }
+
+  listRoles() {
+    return this.get<{ roles: RoleDefinition[] }>("/api/v1/iam/roles");
+  }
+
+  createRole(body: { name: string; permissions: string[] }, key: string) {
+    return this.mutate<typeof body, RoleDefinition>("/api/v1/iam/roles", body, key, "POST");
+  }
+
+  enrollMfa(key: string) {
+    return this.mutate<Record<string, never>, { secret: string; otpauth_uri: string }>("/api/v1/auth/mfa/enroll", {}, key, "POST");
+  }
+
+  verifyMfa(code: string, key: string) {
+    return this.mutate<{ code: string }, void>("/api/v1/auth/mfa/verify", { code }, key, "POST");
   }
 
   grantSupportConsent(body: { reason: string; duration_minutes: number }, key: string) {
@@ -355,8 +377,17 @@ export class ErpApiClient {
     const qs = new URLSearchParams();
     if (params?.from) qs.set("from", params.from);
     if (params?.to) qs.set("to", params.to);
-    return this.get<{ customer: Customer; entries: KhataEntry[]; current_balance_paise: number }>(
+    return this.get<{ customer: Customer; entries: KhataEntry[]; aging?: AgingSummary; current_balance_paise?: number }>(
       `/api/v1/khatabook/customers/${customerId}/ledger?${qs.toString()}`
+    );
+  }
+
+  reverseKhataEntry(entryId: string, reason: string, key: string) {
+    return this.mutate<{ reason: string }, KhataEntry>(
+      `/api/v1/khatabook/entries/${entryId}/reverse`,
+      { reason },
+      key,
+      "POST"
     );
   }
 
@@ -399,6 +430,15 @@ export class ErpApiClient {
 
   listOfflineConflicts() {
     return this.get<{ conflicts: OfflineConflict[] }>("/api/v1/sales/offline-conflicts");
+  }
+
+  resolveOfflineConflict(conflictId: string, note: string, key: string) {
+    return this.mutate<{ note: string }, OfflineConflict>(
+      `/api/v1/sales/offline-conflicts/${conflictId}/resolve`,
+      { note },
+      key,
+      "POST"
+    );
   }
 
   listExpenses(businessDate?: string) {
