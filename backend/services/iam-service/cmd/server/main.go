@@ -58,6 +58,8 @@ func (q *httpQuotaChecker) CheckQuota(ctx context.Context, tenantID, resource st
 
 func main() {
 	logger := telemetry.NewLogger("iam-service")
+	shutdownOTel := telemetry.InitTracer(context.Background(), "iam-service")
+	defer func() { _ = shutdownOTel(context.Background()) }()
 	secrets, err := auth.LoadRuntimeSecrets()
 	if err != nil {
 		logger.Error("security configuration error", "error", err)
@@ -110,11 +112,11 @@ func main() {
 
 	svc := application.NewService(
 		repo,
-		auth.NewPBKDF2Hasher(0),
+		auth.NewArgon2idHasher(),
 		tm,
 		rev,
 		audPub,
-	).WithBlindIndexKey(secrets.BlindIndexKey).WithOutbox(obStore)
+	).WithBlindIndexKey(secrets.BlindIndexKey).WithOutbox(obStore).WithRequireAdminMFA(os.Getenv("REQUIRE_ADMIN_MFA") == "true")
 	if tenURL := os.Getenv("TENANT_SERVICE_URL"); tenURL != "" {
 		svc.WithQuotaChecker(&httpQuotaChecker{
 			baseURL:        tenURL,

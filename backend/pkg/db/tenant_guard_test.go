@@ -2,7 +2,9 @@ package db_test
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -51,5 +53,31 @@ func TestNewBranchScopedFilter_AndSequences(t *testing.T) {
 	n2, _ := seq.NextDocNumber(ctx, "ten_99", "INV", fy)
 	if n1 != "INV/26-27/000001" || n2 != "INV/26-27/000002" {
 		t.Fatalf("unexpected sequence numbers: %s, %s", n1, n2)
+	}
+}
+
+func TestBuildAutoEncryptionOptions(t *testing.T) {
+	if _, err := db.BuildAutoEncryptionOptions(db.AtlasPSCConfig{
+		CSFLEEnabled:     true,
+		CSFLEKMSProvider: "local",
+	}); err == nil {
+		t.Fatalf("expected error for invalid local CMK")
+	}
+	rawKey := make([]byte, 96)
+	ae, err := db.BuildAutoEncryptionOptions(db.AtlasPSCConfig{
+		CSFLEEnabled:           true,
+		CSFLEKMSProvider:       "local",
+		CSFLEMasterKeyB64:      base64.StdEncoding.EncodeToString(rawKey),
+		CSFLEKeyVaultNamespace: "encryption.__khataVault",
+	})
+	if err != nil || ae.KeyVaultNamespace != "encryption.__khataVault" {
+		t.Fatalf("unexpected auto encryption opts: %+v err=%v", ae, err)
+	}
+	gcpAE, err := db.BuildAutoEncryptionOptions(db.AtlasPSCConfig{
+		CSFLEEnabled:     true,
+		CSFLEKMSProvider: "gcp",
+	})
+	if err != nil || !strings.Contains(gcpAE.KeyVaultNamespace, "encryption") {
+		t.Fatalf("unexpected gcp csfle opts: %+v err=%v", gcpAE, err)
 	}
 }

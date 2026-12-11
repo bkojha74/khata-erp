@@ -22,6 +22,7 @@ import (
 	"github.com/khata-erp/backend/pkg/cache"
 	"github.com/khata-erp/backend/pkg/telemetry"
 	"github.com/khata-erp/backend/pkg/tenant"
+	"golang.org/x/crypto/argon2"
 )
 
 var (
@@ -353,10 +354,91 @@ func InternalContextMiddlewareWithSigning(tm *TokenManager, internalSecret []byt
 	})
 }
 
-// PasswordHasher abstracts password hashing (PBKDF2 stdlib default; Argon2id pluggable).
+// PasswordHasher abstracts password hashing (Argon2id recommended default; PBKDF2 backwards-compatible).
 type PasswordHasher interface {
 	Hash(password string) (string, error)
 	Verify(password, encodedHash string) (bool, error)
+}
+
+// Argon2idHasher implements PHC-formatted Argon2id password hashing and supports verifying legacy PBKDF2 hashes.
+type Argon2idHasher struct {
+	MemoryKB    uint32
+	Iterations  uint32
+	Parallelism uint8
+	KeyLen      uint32
+}
+
+func NewArgon2idHasher() *Argon2idHasher {
+	return &Argon2idHasher{
+		MemoryKB:    64 * 1024,
+		Iterations:  3,
+		Parallelism: 2,
+		KeyLen:      32,
+	}
+}
+
+func (h *Argon2idHasher) Hash(password string) (string, error) {
+	if len(password) < 8 {
+		return "", errors.New("password must be at least 8 characters")
+	}
+	mem := h.MemoryKB
+	if mem == 0 {
+		mem = 64 * 1024
+	}
+	iters := h.Iterations
+	if iters == 0 {
+		iters = 3
+	}
+	par := h.Parallelism
+	if par == 0 {
+		par = 2
+	}
+	klen := h.KeyLen
+	if klen == 0 {
+		klen = 32
+	}
+	salt := make([]byte, 16)
+	if _, err := rand.Read(salt); err != nil {
+		return "", err
+	}
+	dk := argon2.IDKey([]byte(password), salt, iters, mem, par, klen)
+	return fmt.Sprintf("$argon2id$v=%d$m=%d,t=%d,p=%d$%s$%s",
+		argon2.Version,
+		mem,
+		iters,
+		par,
+		base64.RawStdEncoding.EncodeToString(salt),
+		base64.RawStdEncoding.EncodeToString(dk),
+	), nil
+}
+
+func (h *Argon2idHasher) Verify(password, encodedHash string) (bool, error) {
+	if strings.HasPrefix(encodedHash, "pbkdf2-sha256$") {
+		return (&PBKDF2Hasher{}).Verify(password, encodedHash)
+	}
+	parts := strings.Split(encodedHash, "$")
+	if len(parts) != 6 || parts[1] != "argon2id" {
+		return false, errors.New("unsupported hash format")
+	}
+	var version int
+	if _, err := fmt.Sscanf(parts[2], "v=%d", &version); err != nil || version != argon2.Version {
+		return false, errors.New("unsupported argon2 version")
+	}
+	var mem, iters uint32
+	var par uint8
+	if _, err := fmt.Sscanf(parts[3], "m=%d,t=%d,p=%d", &mem, &iters, &par); err != nil || mem == 0 || iters == 0 || par == 0 {
+		return false, errors.New("invalid argon2 parameters")
+	}
+	salt, err := base64.RawStdEncoding.DecodeString(parts[4])
+	if err != nil {
+		return false, err
+	}
+	expected, err := base64.RawStdEncoding.DecodeString(parts[5])
+	if err != nil {
+		return false, err
+	}
+	dk := argon2.IDKey([]byte(password), salt, iters, mem, par, uint32(len(expected)))
+	return subtle.ConstantTimeCompare(dk, expected) == 1, nil
 }
 
 type PBKDF2Hasher struct {

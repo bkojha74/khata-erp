@@ -24,6 +24,8 @@ import (
 
 func main() {
 	logger := telemetry.NewLogger("khatabook-service")
+	shutdownOTel := telemetry.InitTracer(context.Background(), "khatabook-service")
+	defer func() { _ = shutdownOTel(context.Background()) }()
 	secrets, err := auth.LoadRuntimeSecrets()
 	if err != nil {
 		logger.Error("security configuration error", "error", err)

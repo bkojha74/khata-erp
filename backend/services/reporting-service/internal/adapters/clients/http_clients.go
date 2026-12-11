@@ -11,6 +11,7 @@ import (
 	"github.com/khata-erp/backend/pkg/auth"
 	"github.com/khata-erp/backend/pkg/telemetry"
 	"github.com/khata-erp/backend/pkg/tenant"
+	"github.com/khata-erp/backend/services/reporting-service/internal/application"
 	"github.com/khata-erp/backend/services/reporting-service/internal/domain"
 )
 
@@ -75,4 +76,69 @@ func (c *HTTPSalesClient) ListSalesByDate(ctx context.Context, businessDate stri
 		}
 	}
 	return filtered, nil
+}
+
+type HTTPTenantScheduleClient struct {
+	BaseURL        string
+	InternalSecret []byte
+	Client         *http.Client
+}
+
+func NewHTTPTenantScheduleClient(baseURL string, internalSecret []byte) *HTTPTenantScheduleClient {
+	return &HTTPTenantScheduleClient{
+		BaseURL:        baseURL,
+		InternalSecret: internalSecret,
+		Client:         &http.Client{Timeout: 5 * time.Second},
+	}
+}
+
+func (c *HTTPTenantScheduleClient) ListActiveTenants(ctx context.Context) ([]application.TenantScheduleInfo, error) {
+	if c == nil || c.BaseURL == "" {
+		return nil, nil
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.BaseURL+"/internal/v1/tenants", nil)
+	if err != nil {
+		return nil, err
+	}
+	auth.InjectSignedSecurityHeaders(req.Header, tenant.SecurityContext{
+		TenantID:     "platform",
+		ActorID:      "eod-scheduler",
+		PlatformRole: "SOFTWARE_MANAGER",
+		RoleName:     "SOFTWARE_MANAGER",
+	}, c.InternalSecret)
+	resp, err := c.Client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("tenant-service returned %d", resp.StatusCode)
+	}
+	var body struct {
+		Tenants []struct {
+			TenantID        string `json:"tenant_id"`
+			Status          string `json:"status"`
+			DefaultBranchID string `json:"default_branch_id"`
+			Timezone        string `json:"timezone"`
+			Settings        struct {
+				EODCutoffHour int `json:"eod_cutoff_hour"`
+			} `json:"settings"`
+		} `json:"tenants"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		return nil, err
+	}
+	var out []application.TenantScheduleInfo
+	for _, t := range body.Tenants {
+		if t.Status != "ACTIVE" {
+			continue
+		}
+		out = append(out, application.TenantScheduleInfo{
+			TenantID:        t.TenantID,
+			DefaultBranchID: t.DefaultBranchID,
+			Timezone:        t.Timezone,
+			EODCutoffHour:   t.Settings.EODCutoffHour,
+		})
+	}
+	return out, nil
 }

@@ -38,6 +38,16 @@ func (r *Repo) LastHash(_ context.Context, tenantID string) (string, error) {
 	return list[len(list)-1].IntegrityHash, nil
 }
 
+func (r *Repo) DistinctTenants(_ context.Context) ([]string, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	out := make([]string, 0, len(r.byTenant))
+	for tid := range r.byTenant {
+		out = append(out, tid)
+	}
+	return out, nil
+}
+
 func (r *Repo) Query(_ context.Context, filter application.AuditFilter) ([]audit.Event, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()

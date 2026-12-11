@@ -41,6 +41,20 @@ func (r *Repo) LastHash(ctx context.Context, tenantID string) (string, error) {
 	return evt.IntegrityHash, nil
 }
 
+func (r *Repo) DistinctTenants(ctx context.Context) ([]string, error) {
+	vals, err := r.col.Distinct(ctx, "tenant_id", bson.M{})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(vals))
+	for _, v := range vals {
+		if s, ok := v.(string); ok && s != "" {
+			out = append(out, s)
+		}
+	}
+	return out, nil
+}
+
 func (r *Repo) Query(ctx context.Context, filter application.AuditFilter) ([]audit.Event, error) {
 	q := bson.M{"tenant_id": filter.TenantID}
 	if filter.EntityType != "" {

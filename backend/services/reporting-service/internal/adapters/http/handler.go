@@ -84,20 +84,28 @@ func RegisterRoutesWithSecret(mux *http.ServeMux, svc *application.Service, tm *
 	}))))
 
 	mux.Handle("GET /api/v1/reports/eod/export.csv", withCtx(auth.RequirePermission("reports:sales:read", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		csvData, err := svc.ExportEODCSV(r.Context(), r.URL.Query().Get("business_date"))
+		bdate := r.URL.Query().Get("business_date")
+		csvData, err := svc.ExportEODCSV(r.Context(), bdate)
 		if err != nil {
 			http.Error(w, `{"code":"NOT_FOUND"}`, http.StatusNotFound)
 			return
+		}
+		if uri := svc.ArchiveExport(r.Context(), bdate, "csv", "text/csv", []byte(csvData)); uri != "" {
+			w.Header().Set("X-Archive-URI", uri)
 		}
 		w.Header().Set("Content-Type", "text/csv")
 		_, _ = w.Write([]byte(csvData))
 	}))))
 
 	mux.Handle("GET /api/v1/reports/eod/export.pdf", withCtx(auth.RequirePermission("reports:sales:read", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		pdfBytes, err := svc.ExportEODPDF(r.Context(), r.URL.Query().Get("business_date"))
+		bdate := r.URL.Query().Get("business_date")
+		pdfBytes, err := svc.ExportEODPDF(r.Context(), bdate)
 		if err != nil {
 			http.Error(w, `{"code":"NOT_FOUND"}`, http.StatusNotFound)
 			return
+		}
+		if uri := svc.ArchiveExport(r.Context(), bdate, "pdf", "application/pdf", pdfBytes); uri != "" {
+			w.Header().Set("X-Archive-URI", uri)
 		}
 		w.Header().Set("Content-Type", "application/pdf")
 		w.Header().Set("Content-Disposition", `attachment; filename="eod-report.pdf"`)
@@ -105,10 +113,14 @@ func RegisterRoutesWithSecret(mux *http.ServeMux, svc *application.Service, tm *
 	}))))
 
 	mux.Handle("GET /api/v1/reports/eod/export.xlsx", withCtx(auth.RequirePermission("reports:sales:read", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		xlsxBytes, err := svc.ExportEODXLSX(r.Context(), r.URL.Query().Get("business_date"))
+		bdate := r.URL.Query().Get("business_date")
+		xlsxBytes, err := svc.ExportEODXLSX(r.Context(), bdate)
 		if err != nil {
 			http.Error(w, `{"code":"NOT_FOUND"}`, http.StatusNotFound)
 			return
+		}
+		if uri := svc.ArchiveExport(r.Context(), bdate, "xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", xlsxBytes); uri != "" {
+			w.Header().Set("X-Archive-URI", uri)
 		}
 		w.Header().Set("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
 		w.Header().Set("Content-Disposition", `attachment; filename="eod-report.xlsx"`)
