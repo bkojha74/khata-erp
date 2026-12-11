@@ -36,3 +36,47 @@ test("OfflineSyncQueue quarantines 409 conflicts without blocking subsequent mut
   assert.equal(conflicts[0].offlineReceiptRef, "OFFREC-1");
   assert.equal(conflicts[0].statusCode, 409);
 });
+
+test("OfflineSyncQueue.syncCatalog pulls items and customers into storage", async () => {
+  const driver = new MemoryStorageDriver();
+  const queue = new OfflineSyncQueue(driver);
+  const res = await queue.syncCatalog({
+    async listItems() {
+      return {
+        items: [
+          {
+            item_id: "itm_1",
+            tenant_id: "ten_1",
+            sku: "RICE-5",
+            name: "Basmati Rice",
+            uom: "bag",
+            tax_category: "TAXABLE",
+            gst_rate_bps: 500,
+            tax_inclusive: false,
+            selling_price_paise: 38000,
+            wac_cost_paise: 30000,
+            current_stock_milli: 15000,
+            reorder_level_milli: 2000
+          }
+        ]
+      };
+    },
+    async listCustomers() {
+      return {
+        customers: [
+          {
+            customer_id: "cus_1",
+            tenant_id: "ten_1",
+            name: "Rajesh",
+            phone: "9876543210",
+            credit_limit_paise: 500000,
+            current_balance_paise: 20000
+          }
+        ]
+      };
+    }
+  });
+  assert.deepEqual(res, { items: 1, customers: 1 });
+  assert.equal((await driver.listItems()).length, 1);
+  assert.equal((await driver.listCustomers()).length, 1);
+});

@@ -22,10 +22,16 @@ export interface QuarantinedConflict {
 
 export interface OfflineStorageDriver {
   init(): Promise<void>;
+  getKv(key: string): Promise<string | null>;
+  setKv(key: string, value: string | null): Promise<void>;
+  replaceItems(items: InventoryItem[]): Promise<void>;
   upsertItems(items: InventoryItem[]): Promise<void>;
   listItems(): Promise<InventoryItem[]>;
+  replaceCustomers(customers: Customer[]): Promise<void>;
   upsertCustomers(customers: Customer[]): Promise<void>;
   listCustomers(): Promise<Customer[]>;
+  clearCatalogCache(): Promise<void>;
+  clearAllData(): Promise<void>;
   pushMutation(m: OfflineMutation): Promise<void>;
   listMutations(): Promise<OfflineMutation[]>;
   updateAttempts(idempotencyKey: string, attempts: number): Promise<void>;
@@ -37,20 +43,45 @@ export interface OfflineStorageDriver {
 
 /** Pure TypeScript in-memory driver for unit tests & non-SQLite fallback. */
 export class MemoryStorageDriver implements OfflineStorageDriver {
+  private kv = new Map<string, string>();
   private items: InventoryItem[] = [];
   private customers: Customer[] = [];
   private mutations: OfflineMutation[] = [];
   private conflicts: QuarantinedConflict[] = [];
 
   async init(): Promise<void> {}
+  async getKv(key: string): Promise<string | null> {
+    return this.kv.get(key) ?? null;
+  }
+  async setKv(key: string, value: string | null): Promise<void> {
+    if (value === null) this.kv.delete(key);
+    else this.kv.set(key, value);
+  }
+  async replaceItems(items: InventoryItem[]): Promise<void> {
+    this.items = [...items];
+  }
   async upsertItems(items: InventoryItem[]): Promise<void> {
     this.items = [...items];
   }
   async listItems(): Promise<InventoryItem[]> {
     return [...this.items];
   }
+  async replaceCustomers(customers: Customer[]): Promise<void> {
+    this.customers = [...customers];
+  }
   async upsertCustomers(customers: Customer[]): Promise<void> {
     this.customers = [...customers];
+  }
+  async clearCatalogCache(): Promise<void> {
+    this.items = [];
+    this.customers = [];
+  }
+  async clearAllData(): Promise<void> {
+    this.kv.clear();
+    this.items = [];
+    this.customers = [];
+    this.mutations = [];
+    this.conflicts = [];
   }
   async listCustomers(): Promise<Customer[]> {
     return [...this.customers];
@@ -88,6 +119,7 @@ export class ExpoSqliteStorageDriver implements OfflineStorageDriver {
     const sqlite = await import("expo-sqlite");
     this.db = await sqlite.openDatabaseAsync("khata_erp_offline.db");
     await this.db.execAsync(`
+      CREATE TABLE IF NOT EXISTS kv_store (k TEXT PRIMARY KEY, v TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS local_items (item_id TEXT PRIMARY KEY, json TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS local_customers (customer_id TEXT PRIMARY KEY, json TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS pending_mutations (
@@ -111,6 +143,27 @@ export class ExpoSqliteStorageDriver implements OfflineStorageDriver {
     `);
   }
 
+  async getKv(key: string): Promise<string | null> {
+    await this.init();
+    const row = await this.db!.getFirstAsync<{ v: string }>("SELECT v FROM kv_store WHERE k = ?", [key]);
+    return row?.v ?? null;
+  }
+
+  async setKv(key: string, value: string | null): Promise<void> {
+    await this.init();
+    if (value === null) {
+      await this.db!.runAsync("DELETE FROM kv_store WHERE k = ?", [key]);
+    } else {
+      await this.db!.runAsync("INSERT OR REPLACE INTO kv_store (k, v) VALUES (?, ?)", [key, value]);
+    }
+  }
+
+  async replaceItems(items: InventoryItem[]): Promise<void> {
+    await this.init();
+    await this.db!.runAsync("DELETE FROM local_items");
+    await this.upsertItems(items);
+  }
+
   async upsertItems(items: InventoryItem[]): Promise<void> {
     await this.init();
     for (const it of items) {
@@ -124,11 +177,27 @@ export class ExpoSqliteStorageDriver implements OfflineStorageDriver {
     return rows.map((r) => JSON.parse(r.json) as InventoryItem);
   }
 
+  async replaceCustomers(customers: Customer[]): Promise<void> {
+    await this.init();
+    await this.db!.runAsync("DELETE FROM local_customers");
+    await this.upsertCustomers(customers);
+  }
+
   async upsertCustomers(customers: Customer[]): Promise<void> {
     await this.init();
     for (const c of customers) {
       await this.db!.runAsync("INSERT OR REPLACE INTO local_customers (customer_id, json) VALUES (?, ?)", [c.customer_id, JSON.stringify(c)]);
     }
+  }
+
+  async clearCatalogCache(): Promise<void> {
+    await this.init();
+    await this.db!.execAsync("DELETE FROM local_items; DELETE FROM local_customers;");
+  }
+
+  async clearAllData(): Promise<void> {
+    await this.init();
+    await this.db!.execAsync("DELETE FROM kv_store; DELETE FROM local_items; DELETE FROM local_customers; DELETE FROM pending_mutations; DELETE FROM sync_conflicts;");
   }
 
   async listCustomers(): Promise<Customer[]> {
