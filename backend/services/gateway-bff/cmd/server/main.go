@@ -23,6 +23,8 @@ func envOr(k, fallback string) string {
 
 func main() {
 	logger := telemetry.NewLogger("gateway-bff")
+	shutdownOTel := telemetry.InitTracer(context.Background(), "gateway-bff")
+	defer func() { _ = shutdownOTel(context.Background()) }()
 	secrets, err := auth.LoadRuntimeSecrets()
 	if err != nil {
 		logger.Error("security configuration error", "error", err)

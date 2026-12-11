@@ -15,13 +15,19 @@ var (
 	ErrCrossBranchAccess = errors.New("database query refused: unauthorized branch_id scope")
 )
 
-// AtlasPSCConfig defines the MongoDB Atlas connection over GCP Private Service Connect.
+// AtlasPSCConfig defines the MongoDB Atlas connection over GCP Private Service Connect
+// and optional MongoDB CSFLE (Client-Side Field Level Encryption) configuration.
 type AtlasPSCConfig struct {
-	URI             string
-	DatabaseName    string
-	MaxPoolSize     uint64
-	ConnectTimeoutS int
-	UseCMEK         bool
+	URI                     string
+	DatabaseName            string
+	MaxPoolSize             uint64
+	ConnectTimeoutS         int
+	UseCMEK                 bool
+	CSFLEEnabled            bool
+	CSFLEKeyVaultNamespace  string
+	CSFLEKMSProvider        string // gcp | local
+	CSFLEMasterKeyB64       string
+	CSFLECryptSharedLibPath string
 }
 
 // ScopedFilter wraps a query map and guarantees tenant_id (and optional branch_id) is always present,

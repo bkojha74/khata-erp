@@ -139,4 +139,18 @@ func TestIAM_TOTPMFA(t *testing.T) {
 	if err != nil || res.AccessToken == "" {
 		t.Fatalf("expected MFA login to succeed, got err=%v", err)
 	}
+
+	// Strict admin MFA enforcement rejects admin login when MFA is disabled
+	strictSvc := application.NewService(memory.NewRepo(), auth.NewArgon2idHasher(), tm, rev, audit.NewMemoryPublisher()).WithRequireAdminMFA(true)
+	adminUser, _ := strictSvc.RegisterUser(ctx, application.RegisterUserInput{
+		Email: "strict@sharma.in", Phone: "9876543299", Password: "StrongPassword#1",
+	})
+	_, _ = strictSvc.AddMembership(ctx, application.AddMemberInput{
+		TenantID: "ten_strict", TenantCode: "strict-1", CompanyName: "Strict Co", UserID: adminUser.UserID, RoleName: "TENANT_ADMIN",
+	})
+	if _, err := strictSvc.Login(ctx, application.LoginInput{
+		Identifier: "strict@sharma.in", Password: "StrongPassword#1", TenantCode: "strict-1", DeviceID: "d1",
+	}); !errors.Is(err, application.ErrMFAEnrollmentRequired) {
+		t.Fatalf("expected ErrMFAEnrollmentRequired when REQUIRE_ADMIN_MFA is true, got %v", err)
+	}
 }

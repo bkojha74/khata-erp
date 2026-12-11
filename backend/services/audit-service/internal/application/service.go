@@ -15,6 +15,7 @@ import (
 	"github.com/khata-erp/backend/pkg/audit"
 	"github.com/khata-erp/backend/pkg/db"
 	"github.com/khata-erp/backend/pkg/outbox"
+	"github.com/khata-erp/backend/pkg/storage"
 	"github.com/khata-erp/backend/pkg/tenant"
 	"github.com/khata-erp/backend/pkg/ulid"
 )
@@ -40,6 +41,10 @@ type Repository interface {
 type NotificationRepository interface {
 	SaveNotification(ctx context.Context, rec NotificationReceipt) error
 	ListNotifications(ctx context.Context, tenantID, channel string, limit int) ([]NotificationReceipt, error)
+}
+
+type TenantLister interface {
+	DistinctTenants(ctx context.Context) ([]string, error)
 }
 
 type NotificationChannel string
@@ -142,6 +147,8 @@ type Service struct {
 	repo        Repository
 	sender      NotificationSender
 	txRunner    db.TxRunner
+	uploader    storage.ObjectUploader
+	wormBucket  string
 	chainMu     sync.Mutex
 	tenantLocks map[string]*sync.Mutex
 }
@@ -156,6 +163,12 @@ func NewService(repo Repository, sender NotificationSender) *Service {
 
 func (s *Service) WithTxRunner(runner db.TxRunner) *Service {
 	s.txRunner = runner
+	return s
+}
+
+func (s *Service) WithWORMArchiver(uploader storage.ObjectUploader, bucket string) *Service {
+	s.uploader = uploader
+	s.wormBucket = strings.TrimSpace(bucket)
 	return s
 }
 
@@ -323,6 +336,69 @@ func (s *Service) ListNotifications(ctx context.Context, channel string, limit i
 		return out, nil
 	}
 	return nil, nil
+}
+
+// ArchiveTenantEvents verifies the tenant hash chain and exports an NDJSON batch to GCS WORM storage.
+func (s *Service) ArchiveTenantEvents(ctx context.Context, businessDate string) (string, int, error) {
+	if s.uploader == nil || s.wormBucket == "" {
+		return "", 0, errors.New("worm archive bucket not configured")
+	}
+	tenantID, err := tenant.MustTenantID(ctx)
+	if err != nil {
+		return "", 0, err
+	}
+	events, err := s.repo.Query(ctx, AuditFilter{TenantID: tenantID})
+	if err != nil {
+		return "", 0, err
+	}
+	if err := audit.VerifyChain(events); err != nil {
+		return "", len(events), err
+	}
+	if businessDate == "" {
+		businessDate = time.Now().UTC().Format("2006-01-02")
+	}
+	var filtered []audit.Event
+	var buf bytes.Buffer
+	for _, ev := range events {
+		if ev.TimestampUTC.UTC().Format("2006-01-02") == businessDate {
+			line, _ := json.Marshal(ev)
+			buf.Write(line)
+			buf.WriteByte('\n')
+			filtered = append(filtered, ev)
+		}
+	}
+	if len(filtered) == 0 {
+		return "", 0, nil
+	}
+	objName := fmt.Sprintf("audit/%s/%s/chain-%s.ndjson", tenantID, businessDate, ulid.New())
+	uri, err := s.uploader.UploadObject(ctx, s.wormBucket, objName, "application/x-ndjson", buf.Bytes())
+	if err != nil {
+		return "", 0, err
+	}
+	return uri, len(filtered), nil
+}
+
+// RunWORMArchivalSweep archives audit batches across all active tenants for businessDate.
+func (s *Service) RunWORMArchivalSweep(ctx context.Context, businessDate string) (int, error) {
+	if s.uploader == nil || s.wormBucket == "" {
+		return 0, nil
+	}
+	tl, ok := s.repo.(TenantLister)
+	if !ok {
+		return 0, nil
+	}
+	tenants, err := tl.DistinctTenants(ctx)
+	if err != nil {
+		return 0, err
+	}
+	archived := 0
+	for _, tid := range tenants {
+		tctx := tenant.WithContext(ctx, tenant.SecurityContext{TenantID: tid, ActorID: "worm-archiver", RoleName: "SOFTWARE_MANAGER"})
+		if uri, _, err := s.ArchiveTenantEvents(tctx, businessDate); err == nil && uri != "" {
+			archived++
+		}
+	}
+	return archived, nil
 }
 
 // HandlePubSubEvent seals an outbox audit or domain event delivered via Pub/Sub push.

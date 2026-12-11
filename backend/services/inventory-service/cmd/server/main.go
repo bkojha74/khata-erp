@@ -53,6 +53,8 @@ func (q *httpQuotaChecker) CheckQuota(ctx context.Context, tenantID, resource st
 
 func main() {
 	logger := telemetry.NewLogger("inventory-service")
+	shutdownOTel := telemetry.InitTracer(context.Background(), "inventory-service")
+	defer func() { _ = shutdownOTel(context.Background()) }()
 	secrets, err := auth.LoadRuntimeSecrets()
 	if err != nil {
 		logger.Error("security configuration error", "error", err)

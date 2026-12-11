@@ -23,6 +23,7 @@ var (
 	ErrSupportConsentInvalid    = errors.New("valid tenant support consent is required")
 	ErrWorkspaceSelectionNeeded = errors.New("multiple workspaces match; select a tenant_code")
 	ErrMFARequired              = errors.New("valid MFA TOTP code required")
+	ErrMFAEnrollmentRequired    = errors.New("MFA enrollment required for admin/platform account")
 )
 
 type Repository interface {
@@ -91,14 +92,15 @@ type QuotaChecker interface {
 }
 
 type Service struct {
-	repo     Repository
-	hasher   auth.PasswordHasher
-	tokens   *auth.TokenManager
-	revoker  SessionRevoker
-	audit    audit.Publisher
-	outbox   outbox.Store
-	quota    QuotaChecker
-	blindKey []byte
+	repo            Repository
+	hasher          auth.PasswordHasher
+	tokens          *auth.TokenManager
+	revoker         SessionRevoker
+	audit           audit.Publisher
+	outbox          outbox.Store
+	quota           QuotaChecker
+	blindKey        []byte
+	requireAdminMFA bool
 }
 
 func NewService(repo Repository, hasher auth.PasswordHasher, tokens *auth.TokenManager, revoker SessionRevoker, aud audit.Publisher) *Service {
@@ -107,6 +109,11 @@ func NewService(repo Repository, hasher auth.PasswordHasher, tokens *auth.TokenM
 
 func (s *Service) WithBlindIndexKey(key []byte) *Service {
 	s.blindKey = key
+	return s
+}
+
+func (s *Service) WithRequireAdminMFA(required bool) *Service {
+	s.requireAdminMFA = required
 	return s
 }
 
@@ -295,6 +302,9 @@ func (s *Service) Login(ctx context.Context, in LoginInput) (LoginResult, error)
 
 	// Platform Software Manager without tenant workspace
 	if len(active) == 0 && u.PlatformRole == "SOFTWARE_MANAGER" {
+		if s.requireAdminMFA && !u.MFAEnabled {
+			return LoginResult{}, ErrMFAEnrollmentRequired
+		}
 		tok, err := s.tokens.Sign(auth.Claims{
 			Subject:      u.UserID,
 			TenantID:     "platform",
@@ -336,6 +346,9 @@ func (s *Service) Login(ctx context.Context, in LoginInput) (LoginResult, error)
 		}, nil
 	}
 
+	if s.requireAdminMFA && chosen.RoleName == "TENANT_ADMIN" && !u.MFAEnabled {
+		return LoginResult{}, ErrMFAEnrollmentRequired
+	}
 	return s.issueSession(ctx, u, *chosen, in.DeviceID, "")
 }
 

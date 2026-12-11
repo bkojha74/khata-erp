@@ -11,6 +11,7 @@ import (
 	"github.com/khata-erp/backend/pkg/db"
 	"github.com/khata-erp/backend/pkg/httpx"
 	"github.com/khata-erp/backend/pkg/outbox"
+	"github.com/khata-erp/backend/pkg/storage"
 	"github.com/khata-erp/backend/pkg/telemetry"
 	"github.com/khata-erp/backend/services/reporting-service/internal/adapters/clients"
 	httpadapter "github.com/khata-erp/backend/services/reporting-service/internal/adapters/http"
@@ -21,6 +22,8 @@ import (
 
 func main() {
 	logger := telemetry.NewLogger("reporting-service")
+	shutdownOTel := telemetry.InitTracer(context.Background(), "reporting-service")
+	defer func() { _ = shutdownOTel(context.Background()) }()
 	secrets, err := auth.LoadRuntimeSecrets()
 	if err != nil {
 		logger.Error("security configuration error", "error", err)
@@ -62,6 +65,30 @@ func main() {
 	svc := application.NewService(repo, obStore, audPub)
 	if salesURL := os.Getenv("SALES_SERVICE_URL"); salesURL != "" {
 		svc.WithSalesClient(clients.NewHTTPSalesClient(salesURL, secrets.InternalAuthSecret))
+	}
+	if tenURL := os.Getenv("TENANT_SERVICE_URL"); tenURL != "" {
+		svc.WithTenantScheduleClient(clients.NewHTTPTenantScheduleClient(tenURL, secrets.InternalAuthSecret))
+	}
+	if rptBucket := os.Getenv("REPORT_EXPORT_BUCKET"); rptBucket != "" {
+		svc.WithReportArchiveBucket(storage.NewGCSHTTPClient(), rptBucket)
+	}
+	if os.Getenv("EOD_CRON_ENABLED") == "true" {
+		go func() {
+			ticker := time.NewTicker(5 * time.Minute)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-relayCtx.Done():
+					return
+				case <-ticker.C:
+					if n, err := svc.RunScheduledEODCutoff(relayCtx, time.Now().UTC()); err != nil {
+						logger.Warn("scheduled eod cutoff failed", "error", err)
+					} else if n > 0 {
+						logger.Info("auto-sealed daily EOD snapshots", "count", n)
+					}
+				}
+			}
+		}()
 	}
 
 	mux := http.NewServeMux()
