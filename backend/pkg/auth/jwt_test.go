@@ -82,3 +82,23 @@ func TestPBKDF2Hasher_AndOpaqueTokens(t *testing.T) {
 		t.Fatalf("unexpected opaque token generation result")
 	}
 }
+
+func TestArgon2idHasher_AndLegacyPBKDF2Verify(t *testing.T) {
+	a2 := &auth.Argon2idHasher{MemoryKB: 8 * 1024, Iterations: 1, Parallelism: 1, KeyLen: 32}
+	h, err := a2.Hash("SecretPass#2026")
+	if err != nil {
+		t.Fatalf("argon2id hash failed: %v", err)
+	}
+	ok, err := a2.Verify("SecretPass#2026", h)
+	if err != nil || !ok {
+		t.Fatalf("expected argon2id verify true, got ok=%v err=%v", ok, err)
+	}
+	if wrong, _ := a2.Verify("WrongPass", h); wrong {
+		t.Fatalf("expected wrong password to fail argon2id verification")
+	}
+
+	legacy, _ := auth.NewPBKDF2Hasher(10000).Hash("LegacyPass#2026")
+	if okLegacy, err := a2.Verify("LegacyPass#2026", legacy); err != nil || !okLegacy {
+		t.Fatalf("expected argon2id verifier to accept legacy pbkdf2 hashes, got ok=%v err=%v", okLegacy, err)
+	}
+}

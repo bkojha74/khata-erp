@@ -80,3 +80,32 @@ func TestReporting_ExpensesEODWatermarkAndCSV(t *testing.T) {
 		t.Fatalf("unexpected CSV export: %q err=%v", csvOut, err)
 	}
 }
+
+type stubTenantSched struct {
+	list []application.TenantScheduleInfo
+}
+
+func (s stubTenantSched) ListActiveTenants(_ context.Context) ([]application.TenantScheduleInfo, error) {
+	return s.list, nil
+}
+
+func TestReporting_ScheduledEODCutoff(t *testing.T) {
+	svc := application.NewService(memory.NewRepo(), outbox.NewMemoryStore(), audit.NewMemoryPublisher())
+	svc.WithTenantScheduleClient(stubTenantSched{
+		list: []application.TenantScheduleInfo{
+			{TenantID: "ten_due", DefaultBranchID: "br_1", Timezone: "UTC", EODCutoffHour: 22},
+			{TenantID: "ten_wait", DefaultBranchID: "br_1", Timezone: "UTC", EODCutoffHour: 23},
+		},
+	})
+
+	now := time.Date(2026, time.December, 10, 22, 15, 0, 0, time.UTC)
+	sealed, err := svc.RunScheduledEODCutoff(context.Background(), now)
+	if err != nil || sealed != 1 {
+		t.Fatalf("expected 1 sealed tenant at 22:15 UTC, got sealed=%d err=%v", sealed, err)
+	}
+	// Running again must remain idempotent (0 newly sealed)
+	sealedAgain, err := svc.RunScheduledEODCutoff(context.Background(), now)
+	if err != nil || sealedAgain != 0 {
+		t.Fatalf("expected idempotent 0 sealed on repeat run, got %d err=%v", sealedAgain, err)
+	}
+}

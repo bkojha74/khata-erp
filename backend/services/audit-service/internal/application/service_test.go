@@ -2,7 +2,9 @@ package application_test
 
 import (
 	"context"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/khata-erp/backend/pkg/audit"
 	"github.com/khata-erp/backend/pkg/tenant"
@@ -54,5 +56,37 @@ func TestAuditService_RecordVerifyAndReminder(t *testing.T) {
 	}
 	if len(sender.Receipts) != 1 {
 		t.Fatalf("expected 1 dispatched reminder, got %d", len(sender.Receipts))
+	}
+}
+
+type mockUploader struct {
+	bucket string
+	object string
+	data   []byte
+}
+
+func (m *mockUploader) UploadObject(_ context.Context, bucket, objectName, _ string, data []byte) (string, error) {
+	m.bucket = bucket
+	m.object = objectName
+	m.data = append([]byte(nil), data...)
+	return "gs://" + bucket + "/" + objectName, nil
+}
+
+func TestAuditService_WORMArchival(t *testing.T) {
+	svc := application.NewService(memory.NewRepo(), application.NewMemoryNotificationSender())
+	up := &mockUploader{}
+	svc.WithWORMArchiver(up, "khata-worm-bucket")
+
+	ctx := tenant.WithContext(context.Background(), tenant.SecurityContext{
+		TenantID: "ten_worm", ActorID: "usr_1", RoleName: "TENANT_ADMIN", TraceID: "tr_w",
+	})
+	ev, _ := audit.BuildEvent(ctx, "DAY_CLOSED", "eod", "eod_1", "txn_1", nil, nil)
+	if _, err := svc.RecordEvent(ctx, ev); err != nil {
+		t.Fatalf("record event failed: %v", err)
+	}
+	today := time.Now().UTC().Format("2006-01-02")
+	uri, count, err := svc.ArchiveTenantEvents(ctx, today)
+	if err != nil || count != 1 || !strings.HasPrefix(uri, "gs://khata-worm-bucket/audit/ten_worm/") {
+		t.Fatalf("unexpected worm archival result: uri=%q count=%d err=%v", uri, count, err)
 	}
 }

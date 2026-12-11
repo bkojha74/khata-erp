@@ -79,6 +79,16 @@ func RegisterRoutesWithSecret(mux *http.ServeMux, svc *application.Service, tm *
 		_ = json.NewEncoder(w).Encode(map[string]any{"valid": true, "checked": count})
 	}))))
 
+	mux.Handle("POST /api/v1/audit/archive", withCtx(auth.RequirePermission("audit:log:read", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		uri, count, err := svc.ArchiveTenantEvents(r.Context(), r.URL.Query().Get("business_date"))
+		if err != nil {
+			http.Error(w, `{"code":"CONFLICT","message":"`+err.Error()+`"}`, http.StatusConflict)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"archive_uri": uri, "archived_events": count})
+	}))))
+
 	mux.Handle("POST /api/v1/notifications/reminders", withCtx(auth.RequirePermission("khatabook:entry:read", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var in application.ReminderInput
 		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {

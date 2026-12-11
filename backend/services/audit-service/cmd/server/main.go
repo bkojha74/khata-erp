@@ -4,10 +4,12 @@ import (
 	"context"
 	"net/http"
 	"os"
+	"time"
 
 	"github.com/khata-erp/backend/pkg/auth"
 	"github.com/khata-erp/backend/pkg/db"
 	"github.com/khata-erp/backend/pkg/httpx"
+	"github.com/khata-erp/backend/pkg/storage"
 	"github.com/khata-erp/backend/pkg/telemetry"
 	httpadapter "github.com/khata-erp/backend/services/audit-service/internal/adapters/http"
 	"github.com/khata-erp/backend/services/audit-service/internal/adapters/memory"
@@ -17,6 +19,8 @@ import (
 
 func main() {
 	logger := telemetry.NewLogger("audit-service")
+	shutdownOTel := telemetry.InitTracer(context.Background(), "audit-service")
+	defer func() { _ = shutdownOTel(context.Background()) }()
 	secrets, err := auth.LoadRuntimeSecrets()
 	if err != nil {
 		logger.Error("security configuration error", "error", err)
@@ -54,6 +58,28 @@ func main() {
 	svc := application.NewService(repo, sender)
 	if txRunner != nil {
 		svc.WithTxRunner(txRunner)
+	}
+	if wormBucket := os.Getenv("AUDIT_WORM_BUCKET"); wormBucket != "" {
+		svc.WithWORMArchiver(storage.NewGCSHTTPClient(), wormBucket)
+		archCtx, cancelArch := context.WithCancel(context.Background())
+		defer cancelArch()
+		go func() {
+			ticker := time.NewTicker(15 * time.Minute)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-archCtx.Done():
+					return
+				case <-ticker.C:
+					today := time.Now().UTC().Format("2006-01-02")
+					if n, err := svc.RunWORMArchivalSweep(archCtx, today); err != nil {
+						logger.Warn("worm archive sweep failed", "error", err)
+					} else if n > 0 {
+						logger.Info("archived tenant audit logs to GCS WORM", "tenants", n, "bucket", wormBucket)
+					}
+				}
+			}
+		}()
 	}
 
 	mux := http.NewServeMux()

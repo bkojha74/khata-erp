@@ -2,8 +2,10 @@ package db
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
+	"os"
 	"time"
 
 	"github.com/khata-erp/backend/pkg/idempotency"
@@ -21,6 +23,21 @@ func ConnectMongo(ctx context.Context, cfg AtlasPSCConfig) (*mongo.Client, *mong
 	if cfg.DatabaseName == "" {
 		cfg.DatabaseName = "khata_erp"
 	}
+	if !cfg.CSFLEEnabled && os.Getenv("MONGODB_CSFLE_ENABLED") == "true" {
+		cfg.CSFLEEnabled = true
+	}
+	if cfg.CSFLEKeyVaultNamespace == "" {
+		cfg.CSFLEKeyVaultNamespace = os.Getenv("MONGODB_CSFLE_KEY_VAULT_NS")
+	}
+	if cfg.CSFLEKMSProvider == "" {
+		cfg.CSFLEKMSProvider = os.Getenv("MONGODB_CSFLE_KMS_PROVIDER")
+	}
+	if cfg.CSFLEMasterKeyB64 == "" {
+		cfg.CSFLEMasterKeyB64 = os.Getenv("MONGODB_CSFLE_LOCAL_KEY_B64")
+	}
+	if cfg.CSFLECryptSharedLibPath == "" {
+		cfg.CSFLECryptSharedLibPath = os.Getenv("MONGODB_CSFLE_CRYPT_SHARED_LIB_PATH")
+	}
 	timeout := time.Duration(cfg.ConnectTimeoutS) * time.Second
 	if timeout <= 0 {
 		timeout = 10 * time.Second
@@ -32,6 +49,13 @@ func ConnectMongo(ctx context.Context, cfg AtlasPSCConfig) (*mongo.Client, *mong
 	if cfg.MaxPoolSize > 0 {
 		opts.SetMaxPoolSize(cfg.MaxPoolSize)
 	}
+	if cfg.CSFLEEnabled {
+		ae, err := BuildAutoEncryptionOptions(cfg)
+		if err != nil {
+			return nil, nil, err
+		}
+		opts.SetAutoEncryptionOptions(ae)
+	}
 	client, err := mongo.Connect(cctx, opts)
 	if err != nil {
 		return nil, nil, err
@@ -41,6 +65,38 @@ func ConnectMongo(ctx context.Context, cfg AtlasPSCConfig) (*mongo.Client, *mong
 		return nil, nil, err
 	}
 	return client, client.Database(cfg.DatabaseName), nil
+}
+
+// BuildAutoEncryptionOptions builds MongoDB CSFLE options supporting GCP KMS and local CMK modes.
+func BuildAutoEncryptionOptions(cfg AtlasPSCConfig) (*options.AutoEncryptionOptions, error) {
+	kvNS := cfg.CSFLEKeyVaultNamespace
+	if kvNS == "" {
+		kvNS = "encryption.__keyVault"
+	}
+	provider := cfg.CSFLEKMSProvider
+	if provider == "" {
+		provider = "gcp"
+	}
+	kmsProviders := make(map[string]map[string]any)
+	switch provider {
+	case "gcp":
+		kmsProviders["gcp"] = map[string]any{}
+	case "local":
+		raw, err := base64.StdEncoding.DecodeString(cfg.CSFLEMasterKeyB64)
+		if err != nil || len(raw) != 96 {
+			return nil, errors.New("csfle local master key must be base64-encoded 96 bytes")
+		}
+		kmsProviders["local"] = map[string]any{"key": raw}
+	default:
+		return nil, fmt.Errorf("unsupported csfle kms provider: %s", provider)
+	}
+	ae := options.AutoEncryption().
+		SetKeyVaultNamespace(kvNS).
+		SetKmsProviders(kmsProviders)
+	if cfg.CSFLECryptSharedLibPath != "" {
+		ae.SetExtraOptions(map[string]any{"cryptSharedLibPath": cfg.CSFLECryptSharedLibPath})
+	}
+	return ae, nil
 }
 
 // MongoTxRunner executes callbacks inside a MongoDB multi-document ACID transaction.

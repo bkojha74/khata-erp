@@ -11,6 +11,7 @@ import (
 
 	"github.com/khata-erp/backend/pkg/audit"
 	"github.com/khata-erp/backend/pkg/outbox"
+	"github.com/khata-erp/backend/pkg/storage"
 	"github.com/khata-erp/backend/pkg/tenant"
 	"github.com/khata-erp/backend/pkg/ulid"
 	"github.com/khata-erp/backend/services/reporting-service/internal/domain"
@@ -38,6 +39,17 @@ type SalesReadClient interface {
 	ListSalesByDate(ctx context.Context, businessDate string) ([]domain.ProjectedSale, error)
 }
 
+type TenantScheduleInfo struct {
+	TenantID        string
+	DefaultBranchID string
+	Timezone        string
+	EODCutoffHour   int
+}
+
+type TenantScheduleClient interface {
+	ListActiveTenants(ctx context.Context) ([]TenantScheduleInfo, error)
+}
+
 type RecordExpenseInput struct {
 	BusinessDate string `json:"business_date,omitempty"`
 	Category     string `json:"category"`
@@ -58,10 +70,13 @@ type CloseDayInput struct {
 }
 
 type Service struct {
-	repo        Repository
-	outbox      outbox.Store
-	audit       audit.Publisher
-	salesClient SalesReadClient
+	repo         Repository
+	outbox       outbox.Store
+	audit        audit.Publisher
+	salesClient  SalesReadClient
+	tenantClient TenantScheduleClient
+	uploader     storage.ObjectUploader
+	exportBucket string
 }
 
 func NewService(repo Repository, ob outbox.Store, aud audit.Publisher) *Service {
@@ -71,6 +86,87 @@ func NewService(repo Repository, ob outbox.Store, aud audit.Publisher) *Service 
 func (s *Service) WithSalesClient(client SalesReadClient) *Service {
 	s.salesClient = client
 	return s
+}
+
+func (s *Service) WithTenantScheduleClient(client TenantScheduleClient) *Service {
+	s.tenantClient = client
+	return s
+}
+
+func (s *Service) WithReportArchiveBucket(uploader storage.ObjectUploader, bucket string) *Service {
+	s.uploader = uploader
+	s.exportBucket = bucket
+	return s
+}
+
+// ArchiveExport uploads an EOD report artifact (csv/pdf/xlsx) to GCS when configured and returns its gs:// URI.
+func (s *Service) ArchiveExport(ctx context.Context, businessDate, ext, contentType string, data []byte) string {
+	if s.uploader == nil || s.exportBucket == "" || len(data) == 0 {
+		return ""
+	}
+	sc, err := tenant.FromContext(ctx)
+	if err != nil {
+		return ""
+	}
+	if businessDate == "" {
+		businessDate = time.Now().UTC().Format("2006-01-02")
+	}
+	objName := fmt.Sprintf("reports/%s/%s/eod-report-%s.%s", sc.TenantID, businessDate, ulid.New(), ext)
+	uri, err := s.uploader.UploadObject(ctx, s.exportBucket, objName, contentType, data)
+	if err != nil {
+		return ""
+	}
+	return uri
+}
+
+// RunScheduledEODCutoff checks each active tenant's local time against its configured EODCutoffHour
+// and seals EOD snapshots idempotently when cutoff has passed.
+func (s *Service) RunScheduledEODCutoff(ctx context.Context, now time.Time) (int, error) {
+	if s.tenantClient == nil {
+		return 0, nil
+	}
+	tenants, err := s.tenantClient.ListActiveTenants(ctx)
+	if err != nil {
+		return 0, err
+	}
+	sealed := 0
+	for _, t := range tenants {
+		tzName := t.Timezone
+		if tzName == "" {
+			tzName = "Asia/Kolkata"
+		}
+		loc, err := time.LoadLocation(tzName)
+		if err != nil {
+			loc = time.FixedZone("IST", 5*3600+30*60)
+		}
+		localNow := now.In(loc)
+		cutoffHour := t.EODCutoffHour
+		if cutoffHour <= 0 || cutoffHour > 23 {
+			cutoffHour = 23
+		}
+		if localNow.Hour() < cutoffHour {
+			continue
+		}
+		branchID := t.DefaultBranchID
+		if branchID == "" {
+			branchID = "default"
+		}
+		businessDate := localNow.Format("2006-01-02")
+		tctx := tenant.WithContext(ctx, tenant.SecurityContext{
+			TenantID:     t.TenantID,
+			BranchID:     branchID,
+			ActorID:      "eod-scheduler",
+			PlatformRole: "SOFTWARE_MANAGER",
+			RoleName:     "SOFTWARE_MANAGER",
+		})
+		if _, err := s.repo.GetEODSnapshot(tctx, t.TenantID, branchID, businessDate); err == nil {
+			continue
+		}
+		if _, err := s.CloseDayEOD(tctx, CloseDayInput{BusinessDate: businessDate}); err == nil {
+			sealed++
+		}
+	}
+	return sealed, nil
 }
 
 func (s *Service) RecordExpense(ctx context.Context, in RecordExpenseInput) (domain.Expense, error) {
