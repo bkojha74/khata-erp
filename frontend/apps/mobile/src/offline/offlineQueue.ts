@@ -86,6 +86,25 @@ export class OfflineSyncQueue {
     await this.driver.removeConflict(conflictId);
   }
 
+  async syncCatalog(client: Pick<ErpApiClient, "listItems" | "listCustomers">): Promise<{ items: number; customers: number }> {
+    const allItems = [];
+    let cursor: string | undefined;
+    for (let page = 0; page < 10; page++) {
+      const res = await client.listItems({ limit: 200, cursor });
+      if (res.items?.length) {
+        allItems.push(...res.items);
+      }
+      if (!res.next_cursor) break;
+      cursor = res.next_cursor;
+    }
+    const custRes = await client.listCustomers();
+    const customers = custRes.customers || [];
+
+    await this.driver.replaceItems(allItems);
+    await this.driver.replaceCustomers(customers);
+    return { items: allItems.length, customers: customers.length };
+  }
+
   async pendingCount(): Promise<number> {
     const list = await this.driver.listMutations();
     return list.length;
