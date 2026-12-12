@@ -93,6 +93,50 @@ jobs:
             ./services/audit-service/... \
             ./tests/...
 
+  frontend-and-infra-release-gate:
+    name: Frontend Build, Mobile Tests & Terraform Validate
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install frontend dependencies
+        run: npm --prefix frontend ci
+
+      - name: Run frontend TypeScript typecheck
+        run: npm --prefix frontend run typecheck
+
+      - name: Run mobile offline queue unit tests
+        run: |
+          OUT=/tmp/khata-mobile-test
+          ./frontend/node_modules/.bin/tsc --skipLibCheck --target es2022 --module commonjs --moduleResolution node --esModuleInterop --outDir "$OUT" \
+            frontend/apps/mobile/test/offlineQueue.test.ts \
+            frontend/packages/api-client/src/index.ts \
+            frontend/packages/shared-types/src/index.ts
+          mkdir -p "$OUT/node_modules/@khata/api-client" "$OUT/node_modules/@khata/shared-types"
+          cp "$OUT/packages/api-client/src/index.js" "$OUT/node_modules/@khata/api-client/index.js"
+          cp "$OUT/packages/shared-types/src/index.js" "$OUT/node_modules/@khata/shared-types/index.js"
+          node --test "$OUT/apps/mobile/test/offlineQueue.test.js"
+
+      - name: Build Next.js production web app
+        run: npm --prefix frontend --workspace=@khata/web run build
+
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@v3
+
+      - name: Validate Terraform configuration
+        run: |
+          terraform -chdir=infra/terraform fmt -check -recursive
+          terraform -chdir=infra/terraform init -backend=false
+          terraform -chdir=infra/terraform validate
+
   build-and-push-release-images:
     name: Build & Push Release Image (${{ matrix.service }})
     needs: release-quality-gate
@@ -154,10 +198,60 @@ jobs:
           cache-from: type=gha,scope=rel-${{ matrix.service }}
           cache-to: type=gha,mode=max,scope=rel-${{ matrix.service }}
 
+  build-and-push-release-web:
+    name: Build & Push Release Image (web)
+    needs: frontend-and-infra-release-gate
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve release web tags
+        id: meta
+        env:
+          DOCKERHUB_USER: ${{ secrets.DOCKERHUB_USERNAME }}
+        run: |
+          IMAGE="${DOCKERHUB_USER}/khata-erp-web"
+          {
+            echo "tags<<EOF"
+            echo "${IMAGE}:latest"
+            echo "${IMAGE}:${{ github.sha }}"
+            if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+              echo "${IMAGE}:${GITHUB_REF_NAME}"
+            else
+              echo "${IMAGE}:main"
+              echo "${IMAGE}:main-${GITHUB_SHA::7}"
+            fi
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Build and push release web Docker image
+        uses: docker/build-push-action@v6
+        with:
+          context: ./frontend
+          file: ./frontend/Dockerfile
+          push: true
+          build-args: |
+            NEXT_PUBLIC_GATEWAY_URL=${{ vars.DEPLOY_GATEWAY_URL || 'http://localhost:8080' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          cache-from: type=gha,scope=rel-web
+          cache-to: type=gha,mode=max,scope=rel-web
+
   deploy-production:
     name: Deploy Release to GCP Target Server
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: build-and-push-release-images
+    needs:
+      - build-and-push-release-images
+      - build-and-push-release-web
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -191,6 +285,7 @@ jobs:
             export INTERNAL_AUTH_SECRET="${{ secrets.DEPLOY_INTERNAL_AUTH_SECRET }}"
             export MONGODB_URI="${{ secrets.DEPLOY_MONGODB_URI }}"
             export ALLOWED_ORIGINS="${{ vars.ALLOWED_ORIGINS || '*' }}"
+            export NEXT_PUBLIC_GATEWAY_URL="${{ vars.DEPLOY_GATEWAY_URL || 'http://localhost:8080' }}"
             docker compose -f infra/docker-compose.deploy.yml pull
             docker compose -f infra/docker-compose.deploy.yml up -d --remove-orphans
             docker compose -f infra/docker-compose.deploy.yml ps
