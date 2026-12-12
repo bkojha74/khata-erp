@@ -1,0 +1,597 @@
+resource "google_service_account" "erp_runtime" {
+  account_id   = "khata-erp-runtime"
+  display_name = "Khata ERP Cloud Run Microservices Runtime"
+}
+
+resource "google_project_iam_member" "erp_runtime_roles" {
+  for_each = toset([
+    "roles/secretmanager.secretAccessor",
+    "roles/pubsub.publisher",
+    "roles/cloudkms.cryptoKeyEncrypterDecrypter",
+    "roles/cloudtrace.agent",
+    "roles/logging.logWriter"
+  ])
+  project = var.project_id
+  role    = each.value
+  member  = "serviceAccount:${google_service_account.erp_runtime.email}"
+}
+
+resource "google_storage_bucket" "report_exports" {
+  name                        = "${var.project_id}-khata-report-exports"
+  location                    = var.region
+  uniform_bucket_level_access = true
+  encryption {
+    default_kms_key_name = google_kms_crypto_key.cmek.id
+  }
+  lifecycle_rule {
+    condition {
+      age = 365
+    }
+    action {
+      type          = "SetStorageClass"
+      storage_class = "NEARLINE"
+    }
+  }
+}
+
+resource "google_storage_bucket_iam_member" "worm_writer" {
+  bucket = google_storage_bucket.worm_audit_archive.name
+  role   = "roles/storage.objectCreator"
+  member = "serviceAccount:${google_service_account.erp_runtime.email}"
+}
+
+resource "google_storage_bucket_iam_member" "exports_rw" {
+  bucket = google_storage_bucket.report_exports.name
+  role   = "roles/storage.objectAdmin"
+  member = "serviceAccount:${google_service_account.erp_runtime.email}"
+}
+
+locals {
+  redis_addr = "${google_redis_instance.erp_cache[var.region].host}:${google_redis_instance.erp_cache[var.region].port}"
+  base_secrets = {
+    JWT_SECRET           = google_secret_manager_secret.runtime_secrets["khata-jwt-signing-key"].secret_id
+    INTERNAL_AUTH_SECRET = google_secret_manager_secret.runtime_secrets["khata-internal-auth-secret"].secret_id
+    MONGODB_URI          = google_secret_manager_secret.runtime_secrets["khata-mongodb-atlas-uri"].secret_id
+  }
+}
+
+# Layer 1: Audit & Notification Service
+resource "google_cloud_run_v2_service" "audit_service" {
+  name     = "khata-audit-service"
+  location = var.region
+  ingress  = "INGRESS_TRAFFIC_INTERNAL_ONLY"
+
+  template {
+    service_account = google_service_account.erp_runtime.email
+    vpc_access {
+      connector = google_vpc_access_connector.erp_connector[var.region].id
+      egress    = "PRIVATE_RANGES_ONLY"
+    }
+    containers {
+      image = "${var.container_registry}/khata-erp-audit-service:${var.image_tag}"
+      ports {
+        container_port = 8087
+      }
+      dynamic "env" {
+        for_each = {
+          ENV               = "production"
+          GCP_PROJECT_ID    = var.project_id
+          AUDIT_WORM_BUCKET = google_storage_bucket.worm_audit_archive.name
+        }
+        content {
+          name  = env.key
+          value = env.value
+        }
+      }
+      dynamic "env" {
+        for_each = merge(local.base_secrets, {
+          NOTIFICATION_PROVIDER_TOKEN = google_secret_manager_secret.runtime_secrets["khata-notification-provider-token"].secret_id
+        })
+        content {
+          name = env.key
+          value_source {
+            secret_key_ref {
+              secret  = env.value
+              version = "latest"
+            }
+          }
+        }
+      }
+      resources {
+        limits = {
+          cpu    = "1"
+          memory = "512Mi"
+        }
+      }
+    }
+    scaling {
+      min_instance_count = 1
+      max_instance_count = 5
+    }
+  }
+}
+
+# Layer 2: Tenant & Platform Service
+resource "google_cloud_run_v2_service" "tenant_service" {
+  name     = "khata-tenant-service"
+  location = var.region
+  ingress  = "INGRESS_TRAFFIC_INTERNAL_ONLY"
+
+  template {
+    service_account = google_service_account.erp_runtime.email
+    vpc_access {
+      connector = google_vpc_access_connector.erp_connector[var.region].id
+      egress    = "PRIVATE_RANGES_ONLY"
+    }
+    containers {
+      image = "${var.container_registry}/khata-erp-tenant-service:${var.image_tag}"
+      ports {
+        container_port = 8081
+      }
+      dynamic "env" {
+        for_each = {
+          ENV               = "production"
+          GCP_PROJECT_ID    = var.project_id
+          AUDIT_SERVICE_URL = google_cloud_run_v2_service.audit_service.uri
+        }
+        content {
+          name  = env.key
+          value = env.value
+        }
+      }
+      dynamic "env" {
+        for_each = local.base_secrets
+        content {
+          name = env.key
+          value_source {
+            secret_key_ref {
+              secret  = env.value
+              version = "latest"
+            }
+          }
+        }
+      }
+      resources {
+        limits = {
+          cpu    = "1"
+          memory = "512Mi"
+        }
+      }
+    }
+    scaling {
+      min_instance_count = 1
+      max_instance_count = 5
+    }
+  }
+}
+
+# Layer 3: IAM, Inventory & Khatabook Services
+resource "google_cloud_run_v2_service" "iam_service" {
+  name     = "khata-iam-service"
+  location = var.region
+  ingress  = "INGRESS_TRAFFIC_INTERNAL_ONLY"
+
+  template {
+    service_account = google_service_account.erp_runtime.email
+    vpc_access {
+      connector = google_vpc_access_connector.erp_connector[var.region].id
+      egress    = "PRIVATE_RANGES_ONLY"
+    }
+    containers {
+      image = "${var.container_registry}/khata-erp-iam-service:${var.image_tag}"
+      ports {
+        container_port = 8082
+      }
+      dynamic "env" {
+        for_each = {
+          ENV                = "production"
+          GCP_PROJECT_ID     = var.project_id
+          REQUIRE_ADMIN_MFA  = "true"
+          TENANT_SERVICE_URL = google_cloud_run_v2_service.tenant_service.uri
+          AUDIT_SERVICE_URL  = google_cloud_run_v2_service.audit_service.uri
+          REDIS_ADDR         = local.redis_addr
+          REDIS_TLS          = "true"
+        }
+        content {
+          name  = env.key
+          value = env.value
+        }
+      }
+      dynamic "env" {
+        for_each = merge(local.base_secrets, {
+          REDIS_PASSWORD = google_secret_manager_secret.redis_auth_string[var.region].secret_id
+        })
+        content {
+          name = env.key
+          value_source {
+            secret_key_ref {
+              secret  = env.value
+              version = "latest"
+            }
+          }
+        }
+      }
+      resources {
+        limits = {
+          cpu    = "1"
+          memory = "512Mi"
+        }
+      }
+    }
+    scaling {
+      min_instance_count = 1
+      max_instance_count = 10
+    }
+  }
+  depends_on = [google_secret_manager_secret_version.redis_auth_string_ver]
+}
+
+resource "google_cloud_run_v2_service" "inventory_service" {
+  name     = "khata-inventory-service"
+  location = var.region
+  ingress  = "INGRESS_TRAFFIC_INTERNAL_ONLY"
+
+  template {
+    service_account = google_service_account.erp_runtime.email
+    vpc_access {
+      connector = google_vpc_access_connector.erp_connector[var.region].id
+      egress    = "PRIVATE_RANGES_ONLY"
+    }
+    containers {
+      image = "${var.container_registry}/khata-erp-inventory-service:${var.image_tag}"
+      ports {
+        container_port = 8083
+      }
+      dynamic "env" {
+        for_each = {
+          ENV                = "production"
+          GCP_PROJECT_ID     = var.project_id
+          GRPC_PORT          = "off"
+          TENANT_SERVICE_URL = google_cloud_run_v2_service.tenant_service.uri
+          AUDIT_SERVICE_URL  = google_cloud_run_v2_service.audit_service.uri
+          REDIS_ADDR         = local.redis_addr
+          REDIS_TLS          = "true"
+        }
+        content {
+          name  = env.key
+          value = env.value
+        }
+      }
+      dynamic "env" {
+        for_each = merge(local.base_secrets, {
+          REDIS_PASSWORD = google_secret_manager_secret.redis_auth_string[var.region].secret_id
+        })
+        content {
+          name = env.key
+          value_source {
+            secret_key_ref {
+              secret  = env.value
+              version = "latest"
+            }
+          }
+        }
+      }
+      resources {
+        limits = {
+          cpu    = "1"
+          memory = "512Mi"
+        }
+      }
+    }
+    scaling {
+      min_instance_count = 1
+      max_instance_count = 10
+    }
+  }
+  depends_on = [google_secret_manager_secret_version.redis_auth_string_ver]
+}
+
+resource "google_cloud_run_v2_service" "khatabook_service" {
+  name     = "khata-khatabook-service"
+  location = var.region
+  ingress  = "INGRESS_TRAFFIC_INTERNAL_ONLY"
+
+  template {
+    service_account = google_service_account.erp_runtime.email
+    vpc_access {
+      connector = google_vpc_access_connector.erp_connector[var.region].id
+      egress    = "PRIVATE_RANGES_ONLY"
+    }
+    containers {
+      image = "${var.container_registry}/khata-erp-khatabook-service:${var.image_tag}"
+      ports {
+        container_port = 8085
+      }
+      dynamic "env" {
+        for_each = {
+          ENV               = "production"
+          GCP_PROJECT_ID    = var.project_id
+          GRPC_PORT         = "off"
+          AUDIT_SERVICE_URL = google_cloud_run_v2_service.audit_service.uri
+          REDIS_ADDR        = local.redis_addr
+          REDIS_TLS         = "true"
+        }
+        content {
+          name  = env.key
+          value = env.value
+        }
+      }
+      dynamic "env" {
+        for_each = merge(local.base_secrets, {
+          REDIS_PASSWORD = google_secret_manager_secret.redis_auth_string[var.region].secret_id
+        })
+        content {
+          name = env.key
+          value_source {
+            secret_key_ref {
+              secret  = env.value
+              version = "latest"
+            }
+          }
+        }
+      }
+      resources {
+        limits = {
+          cpu    = "1"
+          memory = "512Mi"
+        }
+      }
+    }
+    scaling {
+      min_instance_count = 1
+      max_instance_count = 10
+    }
+  }
+  depends_on = [google_secret_manager_secret_version.redis_auth_string_ver]
+}
+
+# Layer 4: Sales Saga & Reporting Services
+resource "google_cloud_run_v2_service" "sales_service" {
+  name     = "khata-sales-service"
+  location = var.region
+  ingress  = "INGRESS_TRAFFIC_INTERNAL_ONLY"
+
+  template {
+    service_account = google_service_account.erp_runtime.email
+    vpc_access {
+      connector = google_vpc_access_connector.erp_connector[var.region].id
+      egress    = "PRIVATE_RANGES_ONLY"
+    }
+    containers {
+      image = "${var.container_registry}/khata-erp-sales-service:${var.image_tag}"
+      ports {
+        container_port = 8084
+      }
+      dynamic "env" {
+        for_each = {
+          ENV                   = "production"
+          GCP_PROJECT_ID        = var.project_id
+          TENANT_SERVICE_URL    = google_cloud_run_v2_service.tenant_service.uri
+          INVENTORY_SERVICE_URL = google_cloud_run_v2_service.inventory_service.uri
+          KHATABOOK_SERVICE_URL = google_cloud_run_v2_service.khatabook_service.uri
+          AUDIT_SERVICE_URL     = google_cloud_run_v2_service.audit_service.uri
+          REDIS_ADDR            = local.redis_addr
+          REDIS_TLS             = "true"
+        }
+        content {
+          name  = env.key
+          value = env.value
+        }
+      }
+      dynamic "env" {
+        for_each = merge(local.base_secrets, {
+          REDIS_PASSWORD = google_secret_manager_secret.redis_auth_string[var.region].secret_id
+        })
+        content {
+          name = env.key
+          value_source {
+            secret_key_ref {
+              secret  = env.value
+              version = "latest"
+            }
+          }
+        }
+      }
+      resources {
+        limits = {
+          cpu    = "1"
+          memory = "512Mi"
+        }
+      }
+    }
+    scaling {
+      min_instance_count = 1
+      max_instance_count = 15
+    }
+  }
+  depends_on = [google_secret_manager_secret_version.redis_auth_string_ver]
+}
+
+resource "google_cloud_run_v2_service" "reporting_service" {
+  name     = "khata-reporting-service"
+  location = var.region
+  ingress  = "INGRESS_TRAFFIC_INTERNAL_ONLY"
+
+  template {
+    service_account = google_service_account.erp_runtime.email
+    vpc_access {
+      connector = google_vpc_access_connector.erp_connector[var.region].id
+      egress    = "PRIVATE_RANGES_ONLY"
+    }
+    containers {
+      image = "${var.container_registry}/khata-erp-reporting-service:${var.image_tag}"
+      ports {
+        container_port = 8086
+      }
+      dynamic "env" {
+        for_each = {
+          ENV                  = "production"
+          GCP_PROJECT_ID       = var.project_id
+          EOD_CRON_ENABLED     = "true"
+          REPORT_EXPORT_BUCKET = google_storage_bucket.report_exports.name
+          TENANT_SERVICE_URL   = google_cloud_run_v2_service.tenant_service.uri
+          SALES_SERVICE_URL    = google_cloud_run_v2_service.sales_service.uri
+          AUDIT_SERVICE_URL    = google_cloud_run_v2_service.audit_service.uri
+        }
+        content {
+          name  = env.key
+          value = env.value
+        }
+      }
+      dynamic "env" {
+        for_each = local.base_secrets
+        content {
+          name = env.key
+          value_source {
+            secret_key_ref {
+              secret  = env.value
+              version = "latest"
+            }
+          }
+        }
+      }
+      resources {
+        limits = {
+          cpu    = "1"
+          memory = "512Mi"
+        }
+      }
+    }
+    scaling {
+      min_instance_count = 1
+      max_instance_count = 5
+    }
+  }
+}
+
+resource "google_cloud_run_v2_service_iam_member" "internal_invoker" {
+  for_each = toset([
+    google_cloud_run_v2_service.audit_service.name,
+    google_cloud_run_v2_service.tenant_service.name,
+    google_cloud_run_v2_service.iam_service.name,
+    google_cloud_run_v2_service.inventory_service.name,
+    google_cloud_run_v2_service.khatabook_service.name,
+    google_cloud_run_v2_service.sales_service.name,
+    google_cloud_run_v2_service.reporting_service.name
+  ])
+  project  = var.project_id
+  location = var.region
+  name     = each.value
+  role     = "roles/run.invoker"
+  member   = "serviceAccount:${google_service_account.erp_runtime.email}"
+}
+
+# API Gateway / BFF (behind External HTTPS Load Balancer + Cloud Armor WAF)
+resource "google_cloud_run_v2_service" "gateway_bff" {
+  name     = "khata-gateway-bff"
+  location = var.region
+  ingress  = "INGRESS_TRAFFIC_INTERNAL_LOAD_BALANCER"
+
+  template {
+    service_account = google_service_account.erp_runtime.email
+    vpc_access {
+      connector = google_vpc_access_connector.erp_connector[var.region].id
+      egress    = "PRIVATE_RANGES_ONLY"
+    }
+    containers {
+      image = "${var.container_registry}/khata-erp-gateway-bff:${var.image_tag}"
+      ports {
+        container_port = 8080
+      }
+      dynamic "env" {
+        for_each = {
+          ENV                   = "production"
+          TRUST_PROXY_HOPS      = "1"
+          ALLOWED_ORIGINS       = var.allowed_origins
+          REDIS_ADDR            = local.redis_addr
+          REDIS_TLS             = "true"
+          TENANT_SERVICE_URL    = google_cloud_run_v2_service.tenant_service.uri
+          IAM_SERVICE_URL       = google_cloud_run_v2_service.iam_service.uri
+          INVENTORY_SERVICE_URL = google_cloud_run_v2_service.inventory_service.uri
+          SALES_SERVICE_URL     = google_cloud_run_v2_service.sales_service.uri
+          KHATABOOK_SERVICE_URL = google_cloud_run_v2_service.khatabook_service.uri
+          REPORTING_SERVICE_URL = google_cloud_run_v2_service.reporting_service.uri
+          AUDIT_SERVICE_URL     = google_cloud_run_v2_service.audit_service.uri
+        }
+        content {
+          name  = env.key
+          value = env.value
+        }
+      }
+      dynamic "env" {
+        for_each = {
+          JWT_SECRET           = google_secret_manager_secret.runtime_secrets["khata-jwt-signing-key"].secret_id
+          INTERNAL_AUTH_SECRET = google_secret_manager_secret.runtime_secrets["khata-internal-auth-secret"].secret_id
+          REDIS_PASSWORD       = google_secret_manager_secret.redis_auth_string[var.region].secret_id
+        }
+        content {
+          name = env.key
+          value_source {
+            secret_key_ref {
+              secret  = env.value
+              version = "latest"
+            }
+          }
+        }
+      }
+      resources {
+        limits = {
+          cpu    = "1"
+          memory = "512Mi"
+        }
+      }
+    }
+    scaling {
+      min_instance_count = 1
+      max_instance_count = 20
+    }
+  }
+  depends_on = [google_secret_manager_secret_version.redis_auth_string_ver]
+}
+
+# Next.js 15 Web Application
+resource "google_cloud_run_v2_service" "web_frontend" {
+  name     = "khata-web-frontend"
+  location = var.region
+  ingress  = "INGRESS_TRAFFIC_INTERNAL_LOAD_BALANCER"
+
+  template {
+    service_account = google_service_account.erp_runtime.email
+    containers {
+      image = "${var.container_registry}/khata-erp-web:${var.image_tag}"
+      ports {
+        container_port = 3000
+      }
+      env {
+        name  = "NODE_ENV"
+        value = "production"
+      }
+      env {
+        name  = "NEXT_PUBLIC_GATEWAY_URL"
+        value = var.public_gateway_url
+      }
+      resources {
+        limits = {
+          cpu    = "1"
+          memory = "512Mi"
+        }
+      }
+    }
+    scaling {
+      min_instance_count = 1
+      max_instance_count = 10
+    }
+  }
+}
+
+resource "google_cloud_run_v2_service_iam_member" "public_edge_invoker" {
+  for_each = toset([
+    google_cloud_run_v2_service.gateway_bff.name,
+    google_cloud_run_v2_service.web_frontend.name
+  ])
+  project  = var.project_id
+  location = var.region
+  name     = each.value
+  role     = "roles/run.invoker"
+  member   = "allUsers"
+}

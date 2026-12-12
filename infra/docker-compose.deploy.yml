@@ -31,6 +31,7 @@ services:
     environment:
       ENV: ${ENV:-production}
       PORT: "8082"
+      REQUIRE_ADMIN_MFA: ${REQUIRE_ADMIN_MFA:-false}
       JWT_SECRET: ${JWT_SECRET}
       INTERNAL_AUTH_SECRET: ${INTERNAL_AUTH_SECRET}
       MONGODB_URI: ${MONGODB_URI:-}
@@ -105,8 +106,11 @@ services:
       JWT_SECRET: ${JWT_SECRET}
       INTERNAL_AUTH_SECRET: ${INTERNAL_AUTH_SECRET}
       MONGODB_URI: ${MONGODB_URI:-}
+      TENANT_SERVICE_URL: "http://tenant-service:8081"
       SALES_SERVICE_URL: "http://sales-service:8084"
       AUDIT_SERVICE_URL: "http://audit-service:8087"
+      EOD_CRON_ENABLED: ${EOD_CRON_ENABLED:-true}
+      REPORT_EXPORT_BUCKET: ${REPORT_EXPORT_BUCKET:-}
       GCP_PROJECT_ID: ${GCP_PROJECT_ID:-}
     depends_on:
       sales-service:
@@ -122,6 +126,20 @@ services:
       JWT_SECRET: ${JWT_SECRET}
       INTERNAL_AUTH_SECRET: ${INTERNAL_AUTH_SECRET}
       MONGODB_URI: ${MONGODB_URI:-}
+      AUDIT_WORM_BUCKET: ${AUDIT_WORM_BUCKET:-}
+    restart: unless-stopped
+
+  web:
+    image: ${DOCKERHUB_USERNAME}/khata-erp-web:${IMAGE_TAG:-latest}
+    pull_policy: if_not_present
+    environment:
+      NODE_ENV: "production"
+      NEXT_PUBLIC_GATEWAY_URL: ${NEXT_PUBLIC_GATEWAY_URL:-http://localhost:8080}
+    ports:
+      - "3000:3000"
+    depends_on:
+      gateway-bff:
+        condition: service_started
     restart: unless-stopped
 
   gateway-bff:
