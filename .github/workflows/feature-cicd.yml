@@ -113,12 +113,13 @@ jobs:
         run: npm --prefix frontend run typecheck
 
       - name: Run mobile offline queue unit tests
+        working-directory: frontend
         run: |
           OUT=/tmp/khata-mobile-test
-          ./frontend/node_modules/.bin/tsc --skipLibCheck --target es2022 --module commonjs --moduleResolution node --esModuleInterop --outDir "$OUT" \
-            frontend/apps/mobile/test/offlineQueue.test.ts \
-            frontend/packages/api-client/src/index.ts \
-            frontend/packages/shared-types/src/index.ts
+          ./node_modules/.bin/tsc --skipLibCheck --types node --target es2022 --module commonjs --moduleResolution node --esModuleInterop --outDir "$OUT" \
+            apps/mobile/test/offlineQueue.test.ts \
+            packages/api-client/src/index.ts \
+            packages/shared-types/src/index.ts
           mkdir -p "$OUT/node_modules/@khata/api-client" "$OUT/node_modules/@khata/shared-types"
           cp "$OUT/packages/api-client/src/index.js" "$OUT/node_modules/@khata/api-client/index.js"
           cp "$OUT/packages/shared-types/src/index.js" "$OUT/node_modules/@khata/shared-types/index.js"
