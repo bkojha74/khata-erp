@@ -15,4 +15,3 @@ Multi-tenant, white-label Khatabook + Inventory + Daily Sales + Daily Profit ERP
 cd backend
 go test ./pkg/... ./services/tenant-service/... ./services/inventory-service/... ./services/khatabook-service/... ./services/sales-service/... ./services/reporting-service/...
 ```
-isir
