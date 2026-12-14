@@ -80,7 +80,7 @@ resource "google_storage_bucket" "worm_audit_archive" {
   location                    = var.region
   uniform_bucket_level_access = true
   retention_policy {
-    is_locked        = true
+    is_locked        = false
     retention_period = 220752000 # 7 years statutory financial audit retention
   }
   encryption {
