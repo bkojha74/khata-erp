@@ -186,7 +186,7 @@ resource "google_cloud_run_v2_service" "iam_service" {
         for_each = {
           ENV                = "production"
           GCP_PROJECT_ID     = var.project_id
-          REQUIRE_ADMIN_MFA  = "true"
+          REQUIRE_ADMIN_MFA  = "false"
           TENANT_SERVICE_URL = google_cloud_run_v2_service.tenant_service.uri
           AUDIT_SERVICE_URL  = google_cloud_run_v2_service.audit_service.uri
           REDIS_ADDR         = local.redis_addr
