@@ -13,6 +13,7 @@ import {
 } from "@khata/shared-types";
 import { buildThemeTokens, toWebCssVariables } from "@khata/theme-tokens";
 import { useAuth } from "../context/AuthContext";
+import { resolveGatewayUrl } from "../lib/gatewayUrl";
 
 interface AppShellProps {
   branding?: TenantBranding;
@@ -210,7 +211,7 @@ export function ErpAppShell({
             <h1 style={{ margin: 0, fontSize: 22, color: "var(--brand-text)" }}>Daily Pulse &amp; Khatabook ERP</h1>
             <div style={{ fontSize: 11, color: auth.session ? "var(--brand-success)" : "var(--brand-muted)", marginTop: 2 }}>
               {auth.session
-                ? `Connected to Gateway (${process.env.NEXT_PUBLIC_GATEWAY_URL || "http://localhost:8080"})`
+                ? `Connected to Gateway (${resolveGatewayUrl()})`
                 : "Not signed in — showing preview layout (Sign In for live backend data)"}
             </div>
           </div>

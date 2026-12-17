@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { ErpApiClient } from "@khata/api-client";
 import { generateIdempotencyKey, normalizeTenantBranding, type WorkspaceMembership } from "@khata/shared-types";
 import { useAuth } from "../../context/AuthContext";
+import { resolveGatewayUrl } from "../../lib/gatewayUrl";
 
 export default function LoginPage() {
   const router = useRouter();
@@ -23,7 +24,7 @@ export default function LoginPage() {
   const [workspaceChoices, setWorkspaceChoices] = useState<WorkspaceMembership[]>([]);
   const [busy, setBusy] = useState(false);
 
-  const gatewayUrl = process.env.NEXT_PUBLIC_GATEWAY_URL || "http://localhost:8080";
+  const gatewayUrl = resolveGatewayUrl();
   const client = new ErpApiClient({ baseUrl: gatewayUrl, getToken: () => null });
 
   async function loginWithTenant(selectedCode?: string) {

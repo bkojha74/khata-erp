@@ -2,6 +2,7 @@
 
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { ErpApiClient } from "@khata/api-client";
+import { resolveGatewayUrl } from "../lib/gatewayUrl";
 import {
   normalizeTenantBranding,
   type AuthSession,
@@ -72,7 +73,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setBranches([]);
   }, [setSession]);
 
-  const gatewayUrl = process.env.NEXT_PUBLIC_GATEWAY_URL || "http://localhost:8080";
+  const gatewayUrl = resolveGatewayUrl();
 
   const api = useMemo(
     () =>

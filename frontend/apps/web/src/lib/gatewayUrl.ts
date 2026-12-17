@@ -1,0 +1,30 @@
+const LOCAL_FALLBACK_URL = "http://localhost:8080";
+
+function isLocalhostUrl(url: string): boolean {
+  return /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/i.test(url.trim());
+}
+
+function isLocalhostHost(hostname: string): boolean {
+  return hostname === "localhost" || hostname === "127.0.0.1";
+}
+
+/**
+ * Resolve the Gateway BFF base URL for browser and SSR execution.
+ * Behind a same-origin Load Balancer (non-localhost host), fall back to
+ * window.location.origin when NEXT_PUBLIC_GATEWAY_URL is unset or defaulted
+ * to localhost at image build time.
+ */
+export function resolveGatewayUrl(): string {
+  const configured = (process.env.NEXT_PUBLIC_GATEWAY_URL ?? "").trim().replace(/\/+$/, "");
+
+  if (typeof window !== "undefined") {
+    if (configured && (!isLocalhostUrl(configured) || isLocalhostHost(window.location.hostname))) {
+      return configured;
+    }
+    if (!isLocalhostHost(window.location.hostname)) {
+      return window.location.origin.replace(/\/+$/, "");
+    }
+  }
+
+  return configured || LOCAL_FALLBACK_URL;
+}
