@@ -3,6 +3,16 @@ resource "google_service_account" "pubsub_invoker" {
   display_name = "Khata ERP Pub/Sub Push Invoker"
 }
 
+data "google_project" "current" {
+  project_id = var.project_id
+}
+
+resource "google_service_account_iam_member" "pubsub_token_creator" {
+  service_account_id = google_service_account.pubsub_invoker.name
+  role               = "roles/iam.serviceAccountTokenCreator"
+  member             = "serviceAccount:service-${data.google_project.current.number}@gcp-sa-pubsub.iam.gserviceaccount.com"
+}
+
 resource "google_cloud_run_v2_service_iam_member" "pubsub_push_invoker" {
   for_each = toset([
     google_cloud_run_v2_service.gateway_bff.name,
@@ -42,6 +52,10 @@ locals {
       topic    = "iam.session.revoked"
       endpoint = "${google_cloud_run_v2_service.gateway_bff.uri}/internal/v1/events/pubsub"
     }
+    "tenant-to-gateway" = {
+      topic    = "tenant.lifecycle"
+      endpoint = "${google_cloud_run_v2_service.gateway_bff.uri}/internal/v1/events/pubsub"
+    }
   }
 }
 
@@ -64,6 +78,11 @@ resource "google_pubsub_subscription" "domain_push" {
       service_account_email = google_service_account.pubsub_invoker.email
     }
   }
+
+  depends_on = [
+    google_service_account_iam_member.pubsub_token_creator,
+    google_cloud_run_v2_service_iam_member.pubsub_push_invoker
+  ]
 }
 
 # GCP Private Service Connect (PSC) endpoint to MongoDB Atlas

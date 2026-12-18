@@ -4,10 +4,12 @@ import (
 	"bufio"
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
 	"net"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -18,9 +20,20 @@ type RedisConfig struct {
 	Addr        string
 	Password    string
 	UseTLS      bool
+	CACertPEM   string
 	DialTimeout time.Duration
 	IOTimeout   time.Duration
 	PoolSize    int
+}
+
+// NewRedisConfigFromEnv builds RedisConfig from standard runtime environment variables.
+func NewRedisConfigFromEnv() RedisConfig {
+	return RedisConfig{
+		Addr:      os.Getenv("REDIS_ADDR"),
+		Password:  os.Getenv("REDIS_PASSWORD"),
+		UseTLS:    os.Getenv("REDIS_TLS") == "true",
+		CACertPEM: os.Getenv("REDIS_CA_CERT"),
+	}
 }
 
 type redisConn struct {
@@ -114,12 +127,31 @@ func (s *RedisStore) IncrWithTTL(ctx context.Context, key string, ttl time.Durat
 	return count, time.Now().UTC().Add(time.Duration(secs) * time.Second), nil
 }
 
+func (s *RedisStore) tlsConfig() (*tls.Config, error) {
+	tlsCfg := &tls.Config{MinVersion: tls.VersionTLS12}
+	pemData := strings.TrimSpace(s.cfg.CACertPEM)
+	if pemData == "" {
+		return tlsCfg, nil
+	}
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM([]byte(pemData)) {
+		return nil, errors.New("invalid REDIS_CA_CERT PEM data")
+	}
+	tlsCfg.RootCAs = pool
+	return tlsCfg, nil
+}
+
 func (s *RedisStore) dialConn(ctx context.Context) (*redisConn, error) {
 	dialer := &net.Dialer{Timeout: s.cfg.DialTimeout}
 	var c net.Conn
 	var err error
 	if s.cfg.UseTLS {
-		c, err = tls.DialWithDialer(dialer, "tcp", s.cfg.Addr, &tls.Config{MinVersion: tls.VersionTLS12})
+		var tlsCfg *tls.Config
+		tlsCfg, err = s.tlsConfig()
+		if err != nil {
+			return nil, err
+		}
+		c, err = (&tls.Dialer{NetDialer: dialer, Config: tlsCfg}).DialContext(ctx, "tcp", s.cfg.Addr)
 	} else {
 		c, err = dialer.DialContext(ctx, "tcp", s.cfg.Addr)
 	}

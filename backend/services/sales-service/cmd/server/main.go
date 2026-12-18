@@ -65,11 +65,7 @@ func main() {
 	}
 
 	if redisAddr := os.Getenv("REDIS_ADDR"); redisAddr != "" {
-		rs := cache.NewRedisStore(cache.RedisConfig{
-			Addr:     redisAddr,
-			Password: os.Getenv("REDIS_PASSWORD"),
-			UseTLS:   os.Getenv("REDIS_TLS") == "true",
-		})
+		rs := cache.NewRedisStore(cache.NewRedisConfigFromEnv())
 		if err := rs.Ping(context.Background()); err == nil {
 			idemStore = idempotency.NewCacheStore(rs, 0)
 		}

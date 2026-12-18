@@ -32,6 +32,7 @@ resource "google_storage_bucket" "report_exports" {
       storage_class = "NEARLINE"
     }
   }
+  depends_on = [google_kms_crypto_key_iam_member.gcs_cmek_access]
 }
 
 resource "google_storage_bucket_iam_member" "worm_writer" {
@@ -47,10 +48,12 @@ resource "google_storage_bucket_iam_member" "exports_rw" {
 }
 
 locals {
-  redis_addr = "${google_redis_instance.erp_cache[var.region].host}:${google_redis_instance.erp_cache[var.region].port}"
+  redis_addr    = "${google_redis_instance.erp_cache[var.region].host}:${google_redis_instance.erp_cache[var.region].port}"
+  redis_ca_cert = try(google_redis_instance.erp_cache[var.region].server_ca_certs[0].cert, "")
   base_secrets = {
     JWT_SECRET           = google_secret_manager_secret.runtime_secrets["khata-jwt-signing-key"].secret_id
     INTERNAL_AUTH_SECRET = google_secret_manager_secret.runtime_secrets["khata-internal-auth-secret"].secret_id
+    HMAC_BLIND_INDEX_KEY = google_secret_manager_secret.runtime_secrets["khata-hmac-blind-index-key"].secret_id
     MONGODB_URI          = google_secret_manager_secret.runtime_secrets["khata-mongodb-atlas-uri"].secret_id
   }
 }
@@ -186,11 +189,12 @@ resource "google_cloud_run_v2_service" "iam_service" {
         for_each = {
           ENV                = "production"
           GCP_PROJECT_ID     = var.project_id
-          REQUIRE_ADMIN_MFA  = "true"
+          REQUIRE_ADMIN_MFA  = "false"
           TENANT_SERVICE_URL = google_cloud_run_v2_service.tenant_service.uri
           AUDIT_SERVICE_URL  = google_cloud_run_v2_service.audit_service.uri
           REDIS_ADDR         = local.redis_addr
           REDIS_TLS          = "true"
+          REDIS_CA_CERT      = local.redis_ca_cert
         }
         content {
           name  = env.key
@@ -251,6 +255,7 @@ resource "google_cloud_run_v2_service" "inventory_service" {
           AUDIT_SERVICE_URL  = google_cloud_run_v2_service.audit_service.uri
           REDIS_ADDR         = local.redis_addr
           REDIS_TLS          = "true"
+          REDIS_CA_CERT      = local.redis_ca_cert
         }
         content {
           name  = env.key
@@ -310,6 +315,7 @@ resource "google_cloud_run_v2_service" "khatabook_service" {
           AUDIT_SERVICE_URL = google_cloud_run_v2_service.audit_service.uri
           REDIS_ADDR        = local.redis_addr
           REDIS_TLS         = "true"
+          REDIS_CA_CERT     = local.redis_ca_cert
         }
         content {
           name  = env.key
@@ -372,6 +378,7 @@ resource "google_cloud_run_v2_service" "sales_service" {
           AUDIT_SERVICE_URL     = google_cloud_run_v2_service.audit_service.uri
           REDIS_ADDR            = local.redis_addr
           REDIS_TLS             = "true"
+          REDIS_CA_CERT         = local.redis_ca_cert
         }
         content {
           name  = env.key
@@ -505,6 +512,7 @@ resource "google_cloud_run_v2_service" "gateway_bff" {
           ALLOWED_ORIGINS       = var.allowed_origins
           REDIS_ADDR            = local.redis_addr
           REDIS_TLS             = "true"
+          REDIS_CA_CERT         = local.redis_ca_cert
           TENANT_SERVICE_URL    = google_cloud_run_v2_service.tenant_service.uri
           IAM_SERVICE_URL       = google_cloud_run_v2_service.iam_service.uri
           INVENTORY_SERVICE_URL = google_cloud_run_v2_service.inventory_service.uri

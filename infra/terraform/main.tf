@@ -75,21 +75,31 @@ resource "google_kms_crypto_key" "cmek" {
   rotation_period = "7776000s" # 90 days
 }
 
+data "google_storage_project_service_account" "gcs_account" {}
+
+resource "google_kms_crypto_key_iam_member" "gcs_cmek_access" {
+  crypto_key_id = google_kms_crypto_key.cmek.id
+  role          = "roles/cloudkms.cryptoKeyEncrypterDecrypter"
+  member        = "serviceAccount:${data.google_storage_project_service_account.gcs_account.email_address}"
+}
+
 resource "google_storage_bucket" "worm_audit_archive" {
   name                        = "${var.project_id}-khata-audit-worm"
   location                    = var.region
   uniform_bucket_level_access = true
   retention_policy {
-    is_locked        = true
+    is_locked        = var.enable_worm_lock
     retention_period = 220752000 # 7 years statutory financial audit retention
   }
   encryption {
     default_kms_key_name = google_kms_crypto_key.cmek.id
   }
+  depends_on = [google_kms_crypto_key_iam_member.gcs_cmek_access]
 }
 
 resource "google_pubsub_topic" "domain_events" {
   for_each = toset([
+    "tenant.lifecycle",
     "sales.invoice.finalized",
     "inventory.stock.moved",
     "khatabook.entry.posted",

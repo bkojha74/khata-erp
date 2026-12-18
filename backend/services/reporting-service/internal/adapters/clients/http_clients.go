@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/khata-erp/backend/pkg/auth"
+	"github.com/khata-erp/backend/pkg/httpx"
 	"github.com/khata-erp/backend/pkg/telemetry"
 	"github.com/khata-erp/backend/pkg/tenant"
 	"github.com/khata-erp/backend/services/reporting-service/internal/application"
@@ -25,7 +26,7 @@ func NewHTTPSalesClient(baseURL string, internalSecret []byte) *HTTPSalesClient 
 	return &HTTPSalesClient{
 		BaseURL:        baseURL,
 		InternalSecret: internalSecret,
-		Client:         &http.Client{Timeout: 5 * time.Second},
+		Client:         httpx.NewCloudRunClient(5 * time.Second),
 	}
 }
 
@@ -88,7 +89,7 @@ func NewHTTPTenantScheduleClient(baseURL string, internalSecret []byte) *HTTPTen
 	return &HTTPTenantScheduleClient{
 		BaseURL:        baseURL,
 		InternalSecret: internalSecret,
-		Client:         &http.Client{Timeout: 5 * time.Second},
+		Client:         httpx.NewCloudRunClient(5 * time.Second),
 	}
 }
 
