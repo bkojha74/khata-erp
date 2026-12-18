@@ -242,7 +242,7 @@ jobs:
           file: ./frontend/Dockerfile
           push: true
           build-args: |
-            NEXT_PUBLIC_GATEWAY_URL=${{ vars.DEPLOY_GATEWAY_URL || '' }}
+            NEXT_PUBLIC_GATEWAY_URL=${{ vars.DEPLOY_GATEWAY_URL }}
           tags: ${{ steps.meta.outputs.tags }}
           cache-from: type=gha,scope=rel-web
           cache-to: type=gha,mode=max,scope=rel-web

@@ -49,6 +49,25 @@ resource "google_vpc_access_connector" "erp_connector" {
   region        = each.value
   network       = google_compute_network.erp_vpc.id
   ip_cidr_range = "10.${200 + index(var.deployment_regions, each.value)}.0.0/28"
+  min_instances = 2
+  max_instances = 3
+}
+
+# Cloud NAT so Cloud Run services using VPC egress=ALL_TRAFFIC reach MongoDB Atlas & webhooks
+resource "google_compute_router" "erp_router" {
+  for_each = toset(var.deployment_regions)
+  name     = "khata-erp-router-${each.value}"
+  region   = each.value
+  network  = google_compute_network.erp_vpc.id
+}
+
+resource "google_compute_router_nat" "erp_nat" {
+  for_each                           = toset(var.deployment_regions)
+  name                               = "khata-erp-nat-${each.value}"
+  router                             = google_compute_router.erp_router[each.key].name
+  region                             = each.value
+  nat_ip_allocate_option             = "AUTO_ONLY"
+  source_subnetwork_ip_ranges_to_nat = "ALL_SUBNETWORKS_ALL_IP_RANGES"
 }
 
 # Distributed Redis Cache (Memorystore) for Rate Limiting, Session Revocation & Hot Idempotency
@@ -112,6 +131,7 @@ resource "google_pubsub_topic" "domain_events" {
 
 # Edge DDoS, WAF & Rate-Limit Protection via Google Cloud Armor
 resource "google_compute_security_policy" "erp_edge_armor" {
+  count       = var.enable_cloud_armor ? 1 : 0
   name        = "khata-erp-edge-armor"
   description = "Global WAF, Adaptive L7 DDoS defense, and IP rate-based bans for Khata-ERP"
 
@@ -139,7 +159,7 @@ resource "google_compute_security_policy" "erp_edge_armor" {
     priority = 2000
     match {
       expr {
-        expression = "request.path.matches('/api/v1/auth/(login|register|refresh)')"
+        expression = "request.path == '/api/v1/auth/login' || request.path == '/api/v1/auth/register' || request.path == '/api/v1/auth/refresh'"
       }
     }
     rate_limit_options {

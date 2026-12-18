@@ -8,6 +8,11 @@ function isLocalhostHost(hostname: string): boolean {
   return hostname === "localhost" || hostname === "127.0.0.1";
 }
 
+function normalizeConfiguredUrl(raw: string | undefined): string {
+  const cleaned = (raw ?? "").trim().replace(/^['"]+|['"]+$/g, "").replace(/\/+$/, "");
+  return /^https?:\/\/.+/i.test(cleaned) ? cleaned : "";
+}
+
 /**
  * Resolve the Gateway BFF base URL for browser and SSR execution.
  * Behind a same-origin Load Balancer (non-localhost host), fall back to
@@ -15,7 +20,7 @@ function isLocalhostHost(hostname: string): boolean {
  * to localhost at image build time.
  */
 export function resolveGatewayUrl(): string {
-  const configured = (process.env.NEXT_PUBLIC_GATEWAY_URL ?? "").trim().replace(/\/+$/, "");
+  const configured = normalizeConfiguredUrl(process.env.NEXT_PUBLIC_GATEWAY_URL);
 
   if (typeof window !== "undefined") {
     if (configured && (!isLocalhostUrl(configured) || isLocalhostHost(window.location.hostname))) {

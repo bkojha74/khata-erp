@@ -247,7 +247,7 @@ export class ErpApiClient {
     return this.get<{ members: UserMember[]; next_cursor?: string; has_more?: boolean }>("/api/v1/iam/members");
   }
 
-  inviteMember(body: { email?: string; user_id?: string; role_name: string; branch_ids: string[]; password?: string }, key: string) {
+  inviteMember(body: { email?: string; phone?: string; user_id?: string; role_name: string; branch_ids: string[]; password?: string }, key: string) {
     return this.mutate<typeof body, UserMember>("/api/v1/iam/members", body, key, "POST");
   }
 

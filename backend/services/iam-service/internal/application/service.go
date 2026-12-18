@@ -61,6 +61,9 @@ type AddMemberInput struct {
 	TenantCode  string   `json:"tenant_code"`
 	CompanyName string   `json:"company_name"`
 	UserID      string   `json:"user_id"`
+	Email       string   `json:"email,omitempty"`
+	Phone       string   `json:"phone,omitempty"`
+	Password    string   `json:"password,omitempty"`
 	BranchIDs   []string `json:"branch_ids"`
 	RoleName    string   `json:"role_name"`
 }
@@ -176,6 +179,50 @@ func (s *Service) SeedTenantBuiltInRoles(ctx context.Context, tenantID string) e
 	return nil
 }
 
+func (s *Service) resolveOrCreateMemberUser(ctx context.Context, in AddMemberInput) (domain.User, error) {
+	email := strings.ToLower(strings.TrimSpace(in.Email))
+	phone := strings.TrimSpace(in.Phone)
+	if uid := strings.TrimSpace(in.UserID); uid != "" {
+		u, err := s.repo.GetUserByID(ctx, uid)
+		if err == nil {
+			return u, nil
+		}
+		if errors.Is(err, ErrUserNotFound) {
+			// Preserve synthetic user_id support in isolated callers/tests.
+			return domain.User{UserID: uid, Email: email, Phone: phone}, nil
+		}
+		return domain.User{}, err
+	}
+	if email == "" && phone == "" {
+		return domain.User{}, errors.New("user_id, email, or phone is required")
+	}
+
+	if email != "" {
+		if u, err := s.repo.GetUserByIdentifier(ctx, email); err == nil {
+			return u, nil
+		} else if !errors.Is(err, ErrUserNotFound) {
+			return domain.User{}, err
+		}
+	}
+	if phone != "" {
+		if u, err := s.repo.GetUserByIdentifier(ctx, phone); err == nil {
+			return u, nil
+		} else if !errors.Is(err, ErrUserNotFound) {
+			return domain.User{}, err
+		}
+	}
+
+	if strings.TrimSpace(in.Password) == "" {
+		return domain.User{}, errors.New("user not found; enter a password (8+ chars) to create this staff user")
+	}
+	return s.RegisterUser(ctx, RegisterUserInput{
+		Email:        email,
+		Phone:        phone,
+		Password:     in.Password,
+		PlatformRole: "NONE",
+	})
+}
+
 func (s *Service) AddMembership(ctx context.Context, in AddMemberInput) (domain.TenantMembership, error) {
 	roles, err := s.repo.ListRolesByTenant(ctx, in.TenantID)
 	if err != nil {
@@ -203,19 +250,28 @@ func (s *Service) AddMembership(ctx context.Context, in AddMemberInput) (domain.
 	if matchedRole == nil {
 		return domain.TenantMembership{}, ErrRoleNotFound
 	}
-	if s.quota != nil {
-		existing, _ := s.repo.ListMembershipsByTenant(ctx, in.TenantID)
-		isExisting := false
-		for _, em := range existing {
-			if em.UserID == in.UserID {
-				isExisting = true
-				break
-			}
+
+	user, err := s.resolveOrCreateMemberUser(ctx, in)
+	if err != nil {
+		return domain.TenantMembership{}, err
+	}
+
+	existing, _ := s.repo.ListMembershipsByTenant(ctx, in.TenantID)
+	isExisting := false
+	for _, em := range existing {
+		if em.UserID == user.UserID {
+			isExisting = true
 		}
-		if !isExisting {
-			if err := s.quota.CheckQuota(ctx, in.TenantID, "users", len(existing)); err != nil {
-				return domain.TenantMembership{}, err
-			}
+		if in.CompanyName == "" && em.CompanyName != "" {
+			in.CompanyName = em.CompanyName
+		}
+		if in.TenantCode == "" && em.TenantCode != "" {
+			in.TenantCode = em.TenantCode
+		}
+	}
+	if s.quota != nil && !isExisting {
+		if err := s.quota.CheckQuota(ctx, in.TenantID, "users", len(existing)); err != nil {
+			return domain.TenantMembership{}, err
 		}
 	}
 	if len(in.BranchIDs) == 0 {
@@ -225,7 +281,9 @@ func (s *Service) AddMembership(ctx context.Context, in AddMemberInput) (domain.
 		TenantID:    in.TenantID,
 		TenantCode:  in.TenantCode,
 		CompanyName: in.CompanyName,
-		UserID:      in.UserID,
+		UserID:      user.UserID,
+		Email:       user.Email,
+		Phone:       user.Phone,
 		BranchIDs:   in.BranchIDs,
 		RoleID:      matchedRole.RoleID,
 		RoleName:    matchedRole.Name,
@@ -243,7 +301,19 @@ func (s *Service) ListMembers(ctx context.Context) ([]domain.TenantMembership, e
 	if err != nil {
 		return nil, err
 	}
-	return s.repo.ListMembershipsByTenant(ctx, tid)
+	list, err := s.repo.ListMembershipsByTenant(ctx, tid)
+	if err != nil {
+		return nil, err
+	}
+	for i := range list {
+		if list[i].Email == "" && list[i].UserID != "" {
+			if u, uErr := s.repo.GetUserByID(ctx, list[i].UserID); uErr == nil {
+				list[i].Email = u.Email
+				list[i].Phone = u.Phone
+			}
+		}
+	}
+	return list, nil
 }
 
 func (s *Service) SetMemberStatus(ctx context.Context, userID, status string) (domain.TenantMembership, error) {

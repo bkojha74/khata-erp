@@ -8,6 +8,7 @@ import (
 
 	"github.com/khata-erp/backend/pkg/audit"
 	"github.com/khata-erp/backend/pkg/auth"
+	"github.com/khata-erp/backend/pkg/tenant"
 	"github.com/khata-erp/backend/services/iam-service/internal/adapters/memory"
 	"github.com/khata-erp/backend/services/iam-service/internal/application"
 )
@@ -152,5 +153,75 @@ func TestIAM_TOTPMFA(t *testing.T) {
 		Identifier: "strict@sharma.in", Password: "StrongPassword#1", TenantCode: "strict-1", DeviceID: "d1",
 	}); !errors.Is(err, application.ErrMFAEnrollmentRequired) {
 		t.Fatalf("expected ErrMFAEnrollmentRequired when REQUIRE_ADMIN_MFA is true, got %v", err)
+	}
+}
+
+func TestAddMembershipCreatesStaffUserAndReassignsRoleByEmail(t *testing.T) {
+	rev := auth.NewMemoryRevocationChecker()
+	tm := auth.NewTokenManager([]byte("test-secret-key"))
+	svc := application.NewService(memory.NewRepo(), auth.NewArgon2idHasher(), tm, rev, audit.NewMemoryPublisher())
+	ctx := tenant.WithContext(context.Background(), tenant.SecurityContext{
+		TenantID:   "ten_staff",
+		TenantCode: "anu-clothing",
+		ActorID:    "admin_1",
+		RoleName:   "TENANT_ADMIN",
+	})
+
+	// Missing password for unregistered staff user should error clearly
+	if _, err := svc.AddMembership(ctx, application.AddMemberInput{
+		TenantID: "ten_staff",
+		Email:    "cashier@anu.in",
+		RoleName: "CASHIER",
+	}); err == nil {
+		t.Fatalf("expected error when inviting unregistered user without password")
+	}
+
+	// Create new staff user inline and assign CASHIER
+	mem, err := svc.AddMembership(ctx, application.AddMemberInput{
+		TenantID:    "ten_staff",
+		TenantCode:  "anu-clothing",
+		CompanyName: "Anu Clothing",
+		Email:       "cashier@anu.in",
+		Phone:       "9998887776",
+		Password:    "CashierPass#1",
+		RoleName:    "CASHIER",
+	})
+	if err != nil {
+		t.Fatalf("create staff member failed: %v", err)
+	}
+	if mem.UserID == "" || mem.Email != "cashier@anu.in" || mem.RoleName != "CASHIER" {
+		t.Fatalf("unexpected membership: %+v", mem)
+	}
+
+	// Staff member can log in immediately
+	loginRes, err := svc.Login(context.Background(), application.LoginInput{
+		Identifier: "cashier@anu.in",
+		Password:   "CashierPass#1",
+		TenantCode: "anu-clothing",
+		DeviceID:   "pos-1",
+	})
+	if err != nil {
+		t.Fatalf("staff login failed: %v", err)
+	}
+	if loginRes.AccessToken == "" || loginRes.ActiveWorkspace == nil || loginRes.ActiveWorkspace.RoleName != "CASHIER" {
+		t.Fatalf("unexpected login result: %+v", loginRes)
+	}
+
+	// Reassign role by email without password
+	updated, err := svc.AddMembership(ctx, application.AddMemberInput{
+		TenantID: "ten_staff",
+		Email:    "cashier@anu.in",
+		RoleName: "INVENTORY_MANAGER",
+	})
+	if err != nil {
+		t.Fatalf("role reassignment failed: %v", err)
+	}
+	if updated.UserID != mem.UserID || updated.RoleName != "INVENTORY_MANAGER" {
+		t.Fatalf("expected same user with INVENTORY_MANAGER role, got %+v", updated)
+	}
+
+	list, err := svc.ListMembers(ctx)
+	if err != nil || len(list) != 1 || list[0].Email != "cashier@anu.in" {
+		t.Fatalf("unexpected members list: %+v, err=%v", list, err)
 	}
 }

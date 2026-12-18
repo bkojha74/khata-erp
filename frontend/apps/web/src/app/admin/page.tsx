@@ -66,6 +66,8 @@ export default function AdminPage() {
   const [branchState, setBranchState] = useState("27");
 
   const [inviteEmail, setInviteEmail] = useState("");
+  const [invitePhone, setInvitePhone] = useState("");
+  const [invitePassword, setInvitePassword] = useState("");
   const [inviteRole, setInviteRole] = useState("CASHIER");
   const [supportReason, setSupportReason] = useState("");
   const [msg, setMsg] = useState("");
@@ -169,20 +171,37 @@ export default function AdminPage() {
 
       <div className="kh-card" style={{ marginBottom: 16 }}>
         <h3 style={{ marginTop: 0 }}>Team Members &amp; RBAC ({members.length})</h3>
+        <p style={{ fontSize: 12, color: "var(--brand-muted)", marginTop: 0 }}>
+          Enter Email + Password (8+ chars) to create a new staff account and assign a role, or enter an existing user&apos;s Email (leave Password blank) to assign/update their role.
+        </p>
         <form
-          style={{ display: "grid", gridTemplateColumns: "1fr 180px auto", gap: 8, marginBottom: 12 }}
+          style={{ display: "grid", gridTemplateColumns: "1.3fr 1fr 1.1fr 180px auto", gap: 8, marginBottom: 12 }}
           onSubmit={async (e) => {
             e.preventDefault();
-            await api.inviteMember(
-              { email: inviteEmail, role_name: inviteRole, branch_ids: ["*"] },
-              generateIdempotencyKey("mem")
-            );
-            setInviteEmail("");
-            setMsg("Staff member assigned.");
-            void loadAdminData();
+            try {
+              const saved = await api.inviteMember(
+                {
+                  email: inviteEmail.trim(),
+                  phone: invitePhone.trim() || undefined,
+                  password: invitePassword || undefined,
+                  role_name: inviteRole,
+                  branch_ids: ["*"]
+                },
+                generateIdempotencyKey("mem")
+              );
+              setInviteEmail("");
+              setInvitePhone("");
+              setInvitePassword("");
+              setMsg(`Assigned ${saved.email || saved.user_id} as ${saved.role_name}.`);
+              void loadAdminData();
+            } catch (err) {
+              setMsg(err instanceof Error ? err.message : "Failed to create or assign member");
+            }
           }}
         >
-          <input className="kh-input" placeholder="Staff User Email" value={inviteEmail} onChange={(e) => setInviteEmail(e.target.value)} required />
+          <input className="kh-input" type="email" placeholder="Staff Email *" value={inviteEmail} onChange={(e) => setInviteEmail(e.target.value)} required />
+          <input className="kh-input" placeholder="Phone (optional)" value={invitePhone} onChange={(e) => setInvitePhone(e.target.value)} />
+          <input className="kh-input" type="password" placeholder="Password (8+ for new user)" value={invitePassword} onChange={(e) => setInvitePassword(e.target.value)} />
           <select className="kh-select" value={inviteRole} onChange={(e) => setInviteRole(e.target.value)}>
             {Array.from(new Set(["TENANT_ADMIN", "INVENTORY_MANAGER", "CASHIER", "ACCOUNTANT", ...roles.map((r) => r.name)])).map((rn) => (
               <option key={rn} value={rn}>
@@ -191,7 +210,7 @@ export default function AdminPage() {
             ))}
           </select>
           <button className="kh-btn" type="submit">
-            Assign Member
+            Create / Assign
           </button>
         </form>
 
@@ -207,8 +226,36 @@ export default function AdminPage() {
           <tbody>
             {members.map((m) => (
               <tr key={m.user_id}>
-                <td>{m.email || m.user_id}</td>
-                <td>{m.role_name}</td>
+                <td>
+                  <div>{m.email || m.user_id}</div>
+                  {m.phone && <div style={{ fontSize: 11, color: "var(--brand-muted)" }}>{m.phone}</div>}
+                </td>
+                <td>
+                  <select
+                    className="kh-select"
+                    style={{ maxWidth: 200 }}
+                    value={m.role_name}
+                    onChange={async (e) => {
+                      const nextRole = e.target.value;
+                      try {
+                        await api.inviteMember(
+                          { user_id: m.user_id, email: m.email, role_name: nextRole, branch_ids: m.branch_ids || ["*"] },
+                          generateIdempotencyKey("mrole")
+                        );
+                        setMsg(`Updated ${m.email || m.user_id} role to ${nextRole}.`);
+                        void loadAdminData();
+                      } catch (err) {
+                        setMsg(err instanceof Error ? err.message : "Failed to update role");
+                      }
+                    }}
+                  >
+                    {Array.from(new Set(["TENANT_ADMIN", "INVENTORY_MANAGER", "CASHIER", "ACCOUNTANT", m.role_name, ...roles.map((r) => r.name)])).map((rn) => (
+                      <option key={rn} value={rn}>
+                        {rn}
+                      </option>
+                    ))}
+                  </select>
+                </td>
                 <td>
                   <span className="kh-badge">{m.status}</span>
                 </td>
@@ -216,9 +263,13 @@ export default function AdminPage() {
                   <button
                     className="kh-btn kh-btn-secondary"
                     onClick={async () => {
-                      const next = m.status === "ACTIVE" ? "SUSPENDED" : "ACTIVE";
-                      await api.setMemberStatus(m.user_id, next, generateIdempotencyKey("mst"));
-                      void loadAdminData();
+                      try {
+                        const next = m.status === "ACTIVE" ? "SUSPENDED" : "ACTIVE";
+                        await api.setMemberStatus(m.user_id, next, generateIdempotencyKey("mst"));
+                        void loadAdminData();
+                      } catch (err) {
+                        setMsg(err instanceof Error ? err.message : "Failed to update member status");
+                      }
                     }}
                   >
                     {m.status === "ACTIVE" ? "Suspend" : "Activate"}

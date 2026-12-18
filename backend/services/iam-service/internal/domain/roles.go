@@ -27,8 +27,8 @@ var BuiltInRoles = map[string][]string{
 
 type User struct {
 	UserID            string    `json:"user_id" bson:"_id"`
-	Email             string    `json:"email" bson:"email"`
-	Phone             string    `json:"phone" bson:"phone"`
+	Email             string    `json:"email" bson:"email,omitempty"`
+	Phone             string    `json:"phone" bson:"phone,omitempty"`
 	EmailHash         string    `json:"-" bson:"email_hash,omitempty"`
 	PhoneHash         string    `json:"-" bson:"phone_hash,omitempty"`
 	PhoneSearchTokens []string  `json:"-" bson:"phone_search_tokens,omitempty"`
@@ -46,6 +46,8 @@ type TenantMembership struct {
 	TenantCode  string    `json:"tenant_code" bson:"tenant_code"`
 	CompanyName string    `json:"company_name" bson:"company_name"`
 	UserID      string    `json:"user_id" bson:"user_id"`
+	Email       string    `json:"email,omitempty" bson:"email,omitempty"`
+	Phone       string    `json:"phone,omitempty" bson:"phone,omitempty"`
 	BranchIDs   []string  `json:"branch_ids" bson:"branch_ids"`
 	RoleID      string    `json:"role_id" bson:"role_id"`
 	RoleName    string    `json:"role_name" bson:"role_name"`

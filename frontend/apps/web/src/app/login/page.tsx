@@ -197,7 +197,7 @@ export default function LoginPage() {
           </div>
 
           <div>
-            <label style={{ fontSize: 12, fontWeight: 600 }}>Password * (6+ chars)</label>
+            <label style={{ fontSize: 12, fontWeight: 600 }}>Password * (8+ chars)</label>
             <input type="password" className="kh-input" value={password} onChange={(e) => setPassword(e.target.value)} required />
           </div>
 
