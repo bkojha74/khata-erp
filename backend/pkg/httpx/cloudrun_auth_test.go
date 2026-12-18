@@ -24,6 +24,15 @@ func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
 	return f(r)
 }
 
+func mustRoundTrip(t *testing.T, tr http.RoundTripper, req *http.Request) {
+	t.Helper()
+	resp, err := tr.RoundTrip(req)
+	if err != nil {
+		t.Fatalf("roundtrip failed: %v", err)
+	}
+	_ = resp.Body.Close()
+}
+
 func TestCloudRunTransportAttachesAndCachesIDToken(t *testing.T) {
 	var metaCalls atomic.Int32
 	tok := testJWTWithExp(time.Now().Add(30 * time.Minute))
@@ -54,14 +63,10 @@ func TestCloudRunTransportAttachesAndCachesIDToken(t *testing.T) {
 
 	req1, _ := http.NewRequest(http.MethodGet, "https://khata-tenant-service-abc.a.run.app/internal/v1/tenants", nil)
 	req1.Header.Set("Authorization", "Bearer user-jwt")
-	if _, err := tr.RoundTrip(req1); err != nil {
-		t.Fatalf("first roundtrip failed: %v", err)
-	}
+	mustRoundTrip(t, tr, req1)
 
 	req2, _ := http.NewRequest(http.MethodPost, "https://khata-tenant-service-abc.a.run.app/internal/v1/tenants/quota/check", nil)
-	if _, err := tr.RoundTrip(req2); err != nil {
-		t.Fatalf("second roundtrip failed: %v", err)
-	}
+	mustRoundTrip(t, tr, req2)
 
 	if metaCalls.Load() != 1 {
 		t.Fatalf("expected 1 cached metadata fetch, got %d", metaCalls.Load())
@@ -89,9 +94,7 @@ func TestCloudRunTransportSkipsNonCloudRunTargets(t *testing.T) {
 	}
 
 	req, _ := http.NewRequest(http.MethodGet, "http://localhost:8081/internal/v1/tenants", nil)
-	if _, err := tr.RoundTrip(req); err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
+	mustRoundTrip(t, tr, req)
 	if !called.Load() {
 		t.Fatalf("expected downstream transport to run")
 	}

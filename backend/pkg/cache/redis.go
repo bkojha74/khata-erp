@@ -146,11 +146,12 @@ func (s *RedisStore) dialConn(ctx context.Context) (*redisConn, error) {
 	var c net.Conn
 	var err error
 	if s.cfg.UseTLS {
-		tlsCfg, err := s.tlsConfig()
+		var tlsCfg *tls.Config
+		tlsCfg, err = s.tlsConfig()
 		if err != nil {
 			return nil, err
 		}
-		c, err = tls.DialWithDialer(dialer, "tcp", s.cfg.Addr, tlsCfg)
+		c, err = (&tls.Dialer{NetDialer: dialer, Config: tlsCfg}).DialContext(ctx, "tcp", s.cfg.Addr)
 	} else {
 		c, err = dialer.DialContext(ctx, "tcp", s.cfg.Addr)
 	}
