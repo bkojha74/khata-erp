@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/khata-erp/backend/pkg/auth"
+	"github.com/khata-erp/backend/pkg/httpx"
 	"github.com/khata-erp/backend/pkg/telemetry"
 	"github.com/khata-erp/backend/pkg/tenant"
 	"github.com/khata-erp/backend/services/sales-service/internal/application"
@@ -25,7 +26,7 @@ func NewHTTPInventoryClient(baseURL string, internalSecret ...[]byte) *HTTPInven
 	if len(internalSecret) > 0 {
 		sec = internalSecret[0]
 	}
-	return &HTTPInventoryClient{BaseURL: baseURL, InternalSecret: sec, Client: &http.Client{Timeout: 5 * time.Second}}
+	return &HTTPInventoryClient{BaseURL: baseURL, InternalSecret: sec, Client: httpx.NewCloudRunClient(5 * time.Second)}
 }
 
 func (c *HTTPInventoryClient) ReserveStock(ctx context.Context, txnID, policy string, lines []application.ReserveLineReq) ([]application.ReservedLine, error) {
@@ -65,7 +66,7 @@ func NewHTTPKhatabookClient(baseURL string, internalSecret ...[]byte) *HTTPKhata
 	if len(internalSecret) > 0 {
 		sec = internalSecret[0]
 	}
-	return &HTTPKhatabookClient{BaseURL: baseURL, InternalSecret: sec, Client: &http.Client{Timeout: 5 * time.Second}}
+	return &HTTPKhatabookClient{BaseURL: baseURL, InternalSecret: sec, Client: httpx.NewCloudRunClient(5 * time.Second)}
 }
 
 func (c *HTTPKhatabookClient) PostSaleCredit(ctx context.Context, customerID, txnID, invoiceID string, amountPaise int64, enforceLimit bool) error {
@@ -147,7 +148,7 @@ func NewHTTPTenantConfigClient(baseURL string, internalSecret ...[]byte) *HTTPTe
 	if len(internalSecret) > 0 {
 		sec = internalSecret[0]
 	}
-	return &HTTPTenantConfigClient{BaseURL: baseURL, InternalSecret: sec, Client: &http.Client{Timeout: 3 * time.Second}}
+	return &HTTPTenantConfigClient{BaseURL: baseURL, InternalSecret: sec, Client: httpx.NewCloudRunClient(3 * time.Second)}
 }
 
 func (c *HTTPTenantConfigClient) GetTenantConfig(ctx context.Context) (application.TenantConfig, error) {

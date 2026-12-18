@@ -108,6 +108,7 @@ func NewGatewayHandler(cfg Config, tm *auth.TokenManager, rev auth.RevocationChe
 			return nil, err
 		}
 		rp := &httputil.ReverseProxy{
+			Transport: httpx.NewCloudRunTransport(nil),
 			Rewrite: func(pr *httputil.ProxyRequest) {
 				pr.SetURL(u)
 				pr.SetXForwarded()

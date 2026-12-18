@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/khata-erp/backend/pkg/auth"
+	"github.com/khata-erp/backend/pkg/httpx"
 	"github.com/khata-erp/backend/pkg/telemetry"
 	"github.com/khata-erp/backend/pkg/tenant"
 )
@@ -26,7 +27,7 @@ type onboardReq struct {
 }
 
 func handleOnboardClient(cfg Config) http.HandlerFunc {
-	client := &http.Client{Timeout: 8 * time.Second}
+	client := httpx.NewCloudRunClient(8 * time.Second)
 
 	callJSON := func(ctx context.Context, url string, payload any, sc *tenant.SecurityContext) (int, []byte, error) {
 		raw, err := json.Marshal(payload)

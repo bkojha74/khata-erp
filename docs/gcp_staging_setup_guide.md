@@ -107,13 +107,12 @@ gcloud services enable `
 
 ## 5. Staging Safety Checklist Before `terraform apply`
 
-1. **WORM Bucket Lock (`infra/terraform/main.tf` line 83):**
-   - `google_storage_bucket.worm_audit_archive` sets `is_locked = true` with a **7-year** (`220752000s`) retention policy.
-   - If `audit-service` uploads even one test archive to this bucket while `is_locked = true`, GCP blocks deleting that object, the bucket, and the project for 7 years.
-   - **For staging/testing:** set `is_locked = false` before `terraform apply` (restore `is_locked = true` only for real production).
+1. **WORM Bucket Lock (`infra/terraform/main.tf` / `enable_worm_lock`):**
+   - `google_storage_bucket.worm_audit_archive` sets `is_locked = var.enable_worm_lock` with a **7-year** (`220752000s`) retention policy.
+   - `enable_worm_lock` defaults to `false` for safe staging teardown. Only set `-var='enable_worm_lock=true'` in production (once locked, GCP blocks deleting objects, the bucket, and the project for 7 years).
 2. **Admin MFA Flag (`infra/terraform/cloudrun.tf`):**
-   - `iam-service` sets `REQUIRE_ADMIN_MFA = "true"` by default in Terraform.
-   - For first-time UI testing before enrolling TOTP MFA, either set `REQUIRE_ADMIN_MFA = "false"` temporarily or enroll MFA via `/admin` → **Account TOTP 2FA Security**.
+   - `iam-service` sets `REQUIRE_ADMIN_MFA = "false"` by default for initial bootstrap.
+   - Enable `REQUIRE_ADMIN_MFA = "true"` after enrolling TOTP MFA via `/admin` → **Account TOTP 2FA Security**.
 3. **MongoDB Atlas Network Access:**
    - If testing without Private Service Connect (`atlas_psc_service_attachment = ""`), ensure your MongoDB Atlas project Network Access temporarily allows `0.0.0.0/0` (or configure Cloud NAT / Atlas PSC for production).
 
@@ -123,27 +122,34 @@ gcloud services enable `
 
 ```powershell
 # 1. Create the Global Anycast IP and Secret Manager secret definitions first
-terraform -chdir=infra/terraform apply `
-  -var="project_id=$PROJECT_ID" `
-  -target=google_compute_global_address.erp_anycast_ip `
-  -target=google_secret_manager_secret.runtime_secrets
+terraform "-chdir=infra/terraform" apply `
+  "-var=project_id=$PROJECT_ID" `
+  '-target=google_compute_global_address.erp_anycast_ip' `
+  '-target=google_secret_manager_secret.runtime_secrets'
 
-# 2. Populate all 5 Secret Manager secret versions
-"REPLACE_WITH_64_CHAR_JWT_SECRET"            | gcloud secrets versions add khata-jwt-signing-key --data-file=-
-"REPLACE_WITH_64_CHAR_INTERNAL_AUTH_SECRET"  | gcloud secrets versions add khata-internal-auth-secret --data-file=-
-"REPLACE_WITH_64_CHAR_BLIND_INDEX_KEY"       | gcloud secrets versions add khata-hmac-blind-index-key --data-file=-
-"mongodb+srv://USER:PASS@CLUSTER.mongodb.net/khata_erp?retryWrites=true&w=majority" | gcloud secrets versions add khata-mongodb-atlas-uri --data-file=-
-"placeholder-notification-token"             | gcloud secrets versions add khata-notification-provider-token --data-file=-
+# 2. Populate all 5 Secret Manager secret versions (without trailing \r\n newlines)
+function Set-KhataSecret($Name, $Value) {
+  $tmp = [System.IO.Path]::GetTempFileName()
+  [System.IO.File]::WriteAllText($tmp, $Value)
+  gcloud secrets versions add $Name --data-file="$tmp"
+  Remove-Item $tmp -Force
+}
+
+Set-KhataSecret "khata-jwt-signing-key" "REPLACE_WITH_64_CHAR_JWT_SECRET"
+Set-KhataSecret "khata-internal-auth-secret" "REPLACE_WITH_64_CHAR_INTERNAL_AUTH_SECRET"
+Set-KhataSecret "khata-hmac-blind-index-key" "REPLACE_WITH_64_CHAR_BLIND_INDEX_KEY"
+Set-KhataSecret "khata-mongodb-atlas-uri" "mongodb+srv://USER:PASS@CLUSTER.mongodb.net/khata_erp?retryWrites=true&w=majority"
+Set-KhataSecret "khata-notification-provider-token" "placeholder-notification-token"
 
 # 3. Deploy Cloud Run services, Redis, VPC Connector, Pub/Sub, Cloud Armor & Global LB
 $EDGE_IP = (gcloud compute addresses describe khata-erp-global-ip --global --format="value(address)")
 
-terraform -chdir=infra/terraform apply `
-  -var="project_id=$PROJECT_ID" `
-  -var="container_registry=docker.io/YOUR_DOCKERHUB_USERNAME" `
-  -var="image_tag=main" `
-  -var="public_gateway_url=http://$EDGE_IP" `
-  -var="allowed_origins=http://$EDGE_IP"
+terraform "-chdir=infra/terraform" apply `
+  "-var=project_id=$PROJECT_ID" `
+  '-var=container_registry=docker.io/bkojha' `
+  '-var=image_tag=main' `
+  "-var=public_gateway_url=http://$EDGE_IP" `
+  "-var=allowed_origins=http://$EDGE_IP"
 ```
 
 After `apply` completes (wait 2–3 minutes for Global Load Balancer edge propagation):
@@ -157,10 +163,10 @@ After `apply` completes (wait 2–3 minutes for Global Load Balancer edge propag
 HA Memorystore Redis (`STANDARD_HA`), VPC Connector, Global LB, and 9 always-warm (`min_instance_count = 1`) Cloud Run instances incur hourly billing while running. Destroy staging resources when finished testing:
 
 ```powershell
-terraform -chdir=infra/terraform destroy `
-  -var="project_id=$PROJECT_ID" `
-  -var="container_registry=docker.io/YOUR_DOCKERHUB_USERNAME" `
-  -var="image_tag=main" `
-  -var="public_gateway_url=http://$EDGE_IP" `
-  -var="allowed_origins=http://$EDGE_IP"
+terraform "-chdir=infra/terraform" destroy `
+  "-var=project_id=$PROJECT_ID" `
+  '-var=container_registry=docker.io/bkojha' `
+  '-var=image_tag=main' `
+  "-var=public_gateway_url=http://$EDGE_IP" `
+  "-var=allowed_origins=http://$EDGE_IP"
 ```

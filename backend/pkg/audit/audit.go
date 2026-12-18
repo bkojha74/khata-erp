@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/khata-erp/backend/pkg/auth"
+	"github.com/khata-erp/backend/pkg/httpx"
 	"github.com/khata-erp/backend/pkg/telemetry"
 	"github.com/khata-erp/backend/pkg/tenant"
 	"github.com/khata-erp/backend/pkg/ulid"
@@ -153,7 +154,7 @@ type HTTPPublisher struct {
 
 func (h *HTTPPublisher) Publish(ctx context.Context, evt Event) error {
 	if h.Client == nil {
-		h.Client = &http.Client{Timeout: 3 * time.Second}
+		h.Client = httpx.NewCloudRunClient(3 * time.Second)
 	}
 	raw, err := json.Marshal(evt)
 	if err != nil {

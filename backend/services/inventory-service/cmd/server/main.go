@@ -88,11 +88,7 @@ func main() {
 	}
 
 	if redisAddr := os.Getenv("REDIS_ADDR"); redisAddr != "" {
-		rs := cache.NewRedisStore(cache.RedisConfig{
-			Addr:     redisAddr,
-			Password: os.Getenv("REDIS_PASSWORD"),
-			UseTLS:   os.Getenv("REDIS_TLS") == "true",
-		})
+		rs := cache.NewRedisStore(cache.NewRedisConfigFromEnv())
 		if err := rs.Ping(context.Background()); err == nil {
 			idemStore = idempotency.NewCacheStore(rs, 0)
 		}
@@ -116,7 +112,7 @@ func main() {
 		svc.WithQuotaChecker(&httpQuotaChecker{
 			baseURL:        tenURL,
 			internalSecret: secrets.InternalAuthSecret,
-			client:         &http.Client{Timeout: 3 * time.Second},
+			client:         httpx.NewCloudRunClient(3 * time.Second),
 		})
 	}
 
