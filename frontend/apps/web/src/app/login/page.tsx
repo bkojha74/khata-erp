@@ -157,7 +157,7 @@ export default function LoginPage() {
                   required
                 />
               </div>
-              <div style={{ display: "grid", gridTemplateColumns: "90px 1fr 120px", gap: 8 }}>
+              <div className="kh-form-row">
                 <div>
                   <label style={{ fontSize: 12, fontWeight: 600 }}>State *</label>
                   <input className="kh-input" value={stateCode} onChange={(e) => setStateCode(e.target.value)} required />

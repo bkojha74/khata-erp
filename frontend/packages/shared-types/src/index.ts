@@ -523,8 +523,11 @@ export function formatPaiseINR(paise: number): string {
 
 /** Formats integer milli-units (e.g., 2500 = 2.5 units). */
 export function formatMilliQty(milli: number, unit = ""): string {
-  const whole = (milli / 1000).toFixed(milli % 1000 === 0 ? 0 : 3).replace(/\.?0+$/, "");
-  return unit ? `${whole} ${unit}` : whole;
+  const formatted =
+    milli % 1000 === 0
+      ? String(Math.trunc(milli / 1000))
+      : (milli / 1000).toFixed(3).replace(/\.?0+$/, "");
+  return unit ? `${formatted} ${unit}` : formatted;
 }
 
 /** Deterministic integer-only client GST preview matching Go pkg/gst rounding. */

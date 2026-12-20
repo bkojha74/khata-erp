@@ -134,7 +134,7 @@ export default function AdminPage() {
           }}
         >
           <h3 style={{ marginTop: 0 }}>White-Label Theme &amp; Branding</h3>
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginBottom: 10 }}>
+          <div className="kh-form-2" style={{ marginBottom: 10 }}>
             <input className="kh-input" value={companyName} onChange={(e) => setCompanyName(e.target.value)} placeholder="Company Name" />
             <input className="kh-input" value={primaryHex} onChange={(e) => setPrimaryHex(e.target.value)} placeholder="Primary Hex" />
             <input className="kh-input" value={secondaryHex} onChange={(e) => setSecondaryHex(e.target.value)} placeholder="Secondary Hex" />
@@ -156,7 +156,7 @@ export default function AdminPage() {
           }}
         >
           <h3 style={{ marginTop: 0 }}>Branches ({branches.length})</h3>
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 90px auto", gap: 8, marginBottom: 10 }}>
+          <div className="kh-form-row" style={{ marginBottom: 10 }}>
             <input className="kh-input" placeholder="Branch Name" value={branchName} onChange={(e) => setBranchName(e.target.value)} required />
             <input className="kh-input" placeholder="State" value={branchState} onChange={(e) => setBranchState(e.target.value)} required />
             <button className="kh-btn" type="submit">
@@ -175,7 +175,8 @@ export default function AdminPage() {
           Enter Email + Password (8+ chars) to create a new staff account and assign a role, or enter an existing user&apos;s Email (leave Password blank) to assign/update their role.
         </p>
         <form
-          style={{ display: "grid", gridTemplateColumns: "1.3fr 1fr 1.1fr 180px auto", gap: 8, marginBottom: 12 }}
+          className="kh-form-row"
+          style={{ marginBottom: 12 }}
           onSubmit={async (e) => {
             e.preventDefault();
             try {
@@ -314,7 +315,7 @@ export default function AdminPage() {
           }}
         >
           <h3 style={{ marginTop: 0 }}>Tax Profile &amp; Operational Settings</h3>
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginBottom: 10 }}>
+          <div className="kh-form-2" style={{ marginBottom: 10 }}>
             <select className="kh-select" value={gstRegime} onChange={(e) => setGstRegime(e.target.value)}>
               <option value="REGULAR">GST REGULAR</option>
               <option value="COMPOSITION">COMPOSITION</option>

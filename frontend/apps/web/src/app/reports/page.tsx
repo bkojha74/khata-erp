@@ -115,7 +115,7 @@ export default function ReportsPage() {
             Seal Daily EOD
           </button>
         </div>
-        <div style={{ display: "flex", gap: 8 }}>
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
           <button className="kh-btn kh-btn-secondary" onClick={() => void handleExport("csv")}>
             Export CSV
           </button>
@@ -303,7 +303,8 @@ export default function ReportsPage() {
       <div className="kh-card">
         <h3 style={{ marginTop: 0 }}>Operating Expenses ({expenses.length})</h3>
         <form
-          style={{ display: "grid", gridTemplateColumns: "150px 1fr 120px auto", gap: 8, marginBottom: 12 }}
+          className="kh-form-row"
+          style={{ marginBottom: 12 }}
           onSubmit={async (e) => {
             e.preventDefault();
             await api.recordExpense(

@@ -2,12 +2,14 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { SafeAreaView, Text, TouchableOpacity, View } from "react-native";
 import { ErpApiClient } from "@khata/api-client";
 import {
+  generateIdempotencyKey,
   normalizeTenantBranding,
   type AuthSession,
   type Customer,
   type InventoryItem,
   type TenantBranding
 } from "@khata/shared-types";
+import type { CreateCustomerInput } from "./src/components/CustomerPickerModal";
 import { OfflineSyncQueue, type QuarantinedConflict } from "./src/offline/offlineQueue";
 import { ExpoSqliteStorageDriver } from "./src/offline/sqliteDb";
 import { AuthScreen } from "./src/screens/AuthScreen";
@@ -40,6 +42,7 @@ export default function App() {
   const [tab, setTab] = useState<"HOME" | "POS" | "KHATA" | "CONFLICTS">("HOME");
   const [items, setItems] = useState<InventoryItem[]>([]);
   const [customers, setCustomers] = useState<Customer[]>([]);
+  const [selectedCustomerId, setSelectedCustomerId] = useState("");
   const [pendingCount, setPendingCount] = useState(0);
   const [conflicts, setConflicts] = useState<QuarantinedConflict[]>([]);
 
@@ -117,11 +120,12 @@ export default function App() {
   }, [storage, refreshLocal]);
 
   const syncWithClient = useCallback(
-    async (client: ErpApiClient, activeSess: AuthSession | null) => {
+    async (client: ErpApiClient, activeSess: AuthSession | null): Promise<boolean> => {
       if (!activeSess?.access_token) {
         await refreshLocal();
-        return;
+        return false;
       }
+      let ok = false;
       try {
         const flushed = await queue.flush(client);
         const pulled = await queue.syncCatalog(client);
@@ -139,13 +143,40 @@ export default function App() {
         setSyncStatus(
           `Synced ${flushed.synced} queued, ${flushed.quarantined} conflicts; pulled ${pulled.items} SKUs & ${pulled.customers} customers.`
         );
+        ok = true;
       } catch (err) {
         setSyncStatus(err instanceof Error ? `Offline mode (${err.message})` : "Offline mode — local SQLite active");
       }
       await refreshLocal();
+      return ok;
     },
     [queue, refreshLocal, persistBranding]
   );
+
+  const applyOfflineCreditDelta = useCallback(
+    async (customerId: string | undefined, deltaPaise: number) => {
+      if (!customerId || !deltaPaise) return;
+      const cached = await storage.listCustomers();
+      const target = cached.find((c) => c.customer_id === customerId);
+      if (!target) return;
+      await storage.upsertCustomers([
+        {
+          ...target,
+          current_balance_paise: target.current_balance_paise + deltaPaise
+        }
+      ]);
+      setCustomers(await storage.listCustomers());
+    },
+    [storage]
+  );
+
+  async function handleCreateCustomer(input: CreateCustomerInput): Promise<Customer> {
+    const created = await api.createCustomer(input, generateIdempotencyKey("mcust"));
+    await storage.upsertCustomers([created]);
+    setCustomers(await storage.listCustomers());
+    setSelectedCustomerId(created.customer_id);
+    return created;
+  }
 
   useEffect(() => {
     if (booted && session?.access_token) {
@@ -176,6 +207,7 @@ export default function App() {
   async function handleSwitchWorkspace(targetTenantId: string) {
     const next = await api.switchWorkspace(targetTenantId);
     await storage.clearCatalogCache();
+    setSelectedCustomerId("");
     await persistSession(next);
     setTab("HOME");
   }
@@ -186,6 +218,7 @@ export default function App() {
     setBranding(DEFAULT_BRANDING);
     setItems([]);
     setCustomers([]);
+    setSelectedCustomerId("");
     setPendingCount(0);
     setConflicts([]);
     setTodayProfitPaise(0);
@@ -234,9 +267,20 @@ export default function App() {
             branding={branding}
             items={items}
             customers={customers}
+            selectedCustomerId={selectedCustomerId}
+            onSelectCustomer={setSelectedCustomerId}
+            onCreateCustomer={handleCreateCustomer}
+            onRefresh={syncNow}
             onCheckoutSale={async (payload, key, ref) => {
               await queue.enqueue("/api/v1/sales", payload, key, ref);
-              await syncNow();
+              const syncedOnline = await syncWithClient(api, session);
+              if (!syncedOnline) {
+                const payments = payload.payments as { credit_to_khata_paise?: number } | undefined;
+                await applyOfflineCreditDelta(
+                  typeof payload.customer_id === "string" ? payload.customer_id : undefined,
+                  payments?.credit_to_khata_paise ?? 0
+                );
+              }
             }}
           />
         )}
@@ -244,9 +288,17 @@ export default function App() {
           <KhatabookScreen
             branding={branding}
             customers={customers}
+            selectedCustomerId={selectedCustomerId}
+            onSelectCustomer={setSelectedCustomerId}
+            onCreateCustomer={handleCreateCustomer}
+            onRefresh={syncNow}
             onRecordEntry={async (payload, key) => {
               await queue.enqueue("/api/v1/khatabook/entries", payload, key);
-              await syncNow();
+              const syncedOnline = await syncWithClient(api, session);
+              if (!syncedOnline) {
+                const delta = payload.direction === "DEBIT" ? payload.amount_paise : -payload.amount_paise;
+                await applyOfflineCreditDelta(payload.customer_id, delta);
+              }
             }}
           />
         )}

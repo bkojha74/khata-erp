@@ -142,7 +142,7 @@ export default function KhatabookPage() {
       <div className="kh-grid-2">
         <div className="kh-card">
           <h3 style={{ marginTop: 0 }}>Customers</h3>
-          <form onSubmit={handleCreateCustomer} style={{ display: "grid", gridTemplateColumns: "1fr 1fr 100px auto", gap: 8, marginBottom: 12 }}>
+          <form onSubmit={handleCreateCustomer} className="kh-form-row" style={{ marginBottom: 12 }}>
             <input className="kh-input" placeholder="Name" value={newName} onChange={(e) => setNewName(e.target.value)} required />
             <input className="kh-input" placeholder="Phone" value={newPhone} onChange={(e) => setNewPhone(e.target.value)} required />
             <input className="kh-input" placeholder="Limit Rs" value={newLimitRs} onChange={(e) => setNewLimitRs(e.target.value)} />
@@ -241,7 +241,7 @@ export default function KhatabookPage() {
                 </div>
               )}
 
-              <form onSubmit={handlePostEntry} style={{ display: "grid", gridTemplateColumns: "140px 100px 1fr auto", gap: 8, marginBottom: 12 }}>
+              <form onSubmit={handlePostEntry} className="kh-form-row" style={{ marginBottom: 12 }}>
                 <select className="kh-select" value={entryType} onChange={(e) => setEntryType(e.target.value)}>
                   <option value="PAYMENT_IN">PAYMENT_IN (Credit)</option>
                   <option value="POS_SALE">POS_SALE (Debit)</option>

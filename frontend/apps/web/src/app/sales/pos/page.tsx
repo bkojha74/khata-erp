@@ -258,12 +258,12 @@ export default function PosPage() {
 
   return (
     <ErpAppShell>
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 14 }}>
-        <div>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 14, flexWrap: "wrap", gap: 10 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
           <strong>POS Counter Terminal</strong>{" "}
           <span className="kh-badge">F2: Search SKU</span> <span className="kh-badge">F9: Checkout</span>
         </div>
-        <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+        <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
           {openShift ? (
             <>
               <span className="kh-badge">Shift Open: Expected {formatPaiseINR(openShift.expected_cash_paise)}</span>
@@ -324,18 +324,31 @@ export default function PosPage() {
         <div className="kh-card">
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
             <h3 style={{ margin: 0 }}>Catalog Search (F2)</h3>
-            <button
-              type="button"
-              className="kh-btn kh-btn-secondary"
-              title="Add new SKU without leaving POS"
-              onClick={() => {
-                setItemErr("");
-                if (query.trim() && !itemName) setItemName(query.trim());
-                setShowAddItem(true);
-              }}
-            >
-              + New Item
-            </button>
+            <div style={{ display: "flex", gap: 6 }}>
+              <button
+                type="button"
+                className="kh-btn kh-btn-secondary"
+                title="Refresh latest stock & customers"
+                onClick={() => {
+                  void loadData();
+                  setNotice("Refreshed stock & catalog.");
+                }}
+              >
+                Refresh Stock
+              </button>
+              <button
+                type="button"
+                className="kh-btn kh-btn-secondary"
+                title="Add new SKU without leaving POS"
+                onClick={() => {
+                  setItemErr("");
+                  if (query.trim() && !itemName) setItemName(query.trim());
+                  setShowAddItem(true);
+                }}
+              >
+                + New Item
+              </button>
+            </div>
           </div>
           <input
             ref={searchRef}
@@ -409,7 +422,7 @@ export default function PosPage() {
             </div>
           </div>
 
-          <div style={{ display: "grid", gridTemplateColumns: "1fr auto 1fr", gap: 8, marginBottom: 12 }}>
+          <div className="kh-form-row" style={{ marginBottom: 12 }}>
             <select
               className="kh-select"
               value={customerId}
@@ -551,7 +564,7 @@ export default function PosPage() {
               </button>
             </div>
 
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 8, marginBottom: 10 }}>
+            <div className="kh-form-row" style={{ marginBottom: 10 }}>
               <div>
                 <label style={{ fontSize: 11 }}>Cash (paise)</label>
                 <input type="number" className="kh-input" value={cashPaise} onChange={(e) => setCashPaise(Number(e.target.value))} />
@@ -614,7 +627,7 @@ export default function PosPage() {
                   required
                 />
               </div>
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 120px", gap: 8 }}>
+              <div className="kh-form-2">
                 <div>
                   <label style={{ fontSize: 12, fontWeight: 600 }}>Phone *</label>
                   <input
@@ -635,7 +648,7 @@ export default function PosPage() {
                   />
                 </div>
               </div>
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 90px", gap: 8 }}>
+              <div className="kh-form-2">
                 <div>
                   <label style={{ fontSize: 12, fontWeight: 600 }}>GSTIN (optional)</label>
                   <input
@@ -698,7 +711,7 @@ export default function PosPage() {
               </button>
             </div>
 
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+            <div className="kh-form-2" style={{ gap: 10 }}>
               <div>
                 <label style={{ fontSize: 11, fontWeight: 600 }}>SKU *</label>
                 <input

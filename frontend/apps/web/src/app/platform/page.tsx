@@ -53,7 +53,7 @@ export default function PlatformPage() {
         }}
       >
         <h3 style={{ marginTop: 0 }}>Onboard New Client Tenant</h3>
-        <div style={{ display: "grid", gridTemplateColumns: "1fr 90px 1fr auto", gap: 8 }}>
+        <div className="kh-form-row">
           <input className="kh-input" placeholder="Company Name *" value={companyName} onChange={(e) => setCompanyName(e.target.value)} required />
           <input className="kh-input" placeholder="State" value={stateCode} onChange={(e) => setStateCode(e.target.value)} required />
           <input className="kh-input" placeholder="GSTIN (optional)" value={gstin} onChange={(e) => setGstin(e.target.value)} />
@@ -115,7 +115,7 @@ export default function PlatformPage() {
         }}
       >
         <h3 style={{ marginTop: 0 }}>Assume Consent-Gated Support Session</h3>
-        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr auto", gap: 8 }}>
+        <div className="kh-form-row">
           <input className="kh-input" placeholder="Tenant ID" value={targetTenantId} onChange={(e) => setTargetTenantId(e.target.value)} required />
           <input className="kh-input" placeholder="Consent ID (from Tenant Admin)" value={consentId} onChange={(e) => setConsentId(e.target.value)} required />
           <button className="kh-btn" type="submit">

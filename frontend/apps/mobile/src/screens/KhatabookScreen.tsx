@@ -1,11 +1,16 @@
-import React, { useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { Linking, ScrollView, Text, TextInput, TouchableOpacity, View } from "react-native";
 import { formatPaiseINR, generateIdempotencyKey, type Customer, type TenantBranding } from "@khata/shared-types";
 import { buildThemeTokens } from "@khata/theme-tokens";
+import { CustomerPickerModal, type CreateCustomerInput } from "../components/CustomerPickerModal";
 
 export interface KhatabookScreenProps {
   branding: TenantBranding;
   customers: Customer[];
+  selectedCustomerId?: string;
+  onSelectCustomer?: (customerId: string) => void;
+  onCreateCustomer?: (input: CreateCustomerInput) => Promise<Customer>;
+  onRefresh?: () => Promise<void>;
   onRecordEntry: (
     payload: {
       customer_id: string;
@@ -20,16 +25,59 @@ export interface KhatabookScreenProps {
   ) => Promise<void>;
 }
 
-export function KhatabookScreen({ branding, customers, onRecordEntry }: KhatabookScreenProps) {
+export function KhatabookScreen({
+  branding,
+  customers,
+  selectedCustomerId: controlledCustomerId,
+  onSelectCustomer,
+  onCreateCustomer,
+  onRefresh,
+  onRecordEntry
+}: KhatabookScreenProps) {
   const theme = buildThemeTokens(branding);
-  const [selectedId, setSelectedId] = useState(customers[0]?.customer_id ?? "");
+  const [localId, setLocalId] = useState(customers[0]?.customer_id ?? "");
+  const [showCustomerModal, setShowCustomerModal] = useState(false);
   const [mode, setMode] = useState<"GOT" | "GAVE">("GOT");
   const [amountRs, setAmountRs] = useState("");
   const [note, setNote] = useState("");
   const [status, setStatus] = useState("");
 
+  const selectedId =
+    controlledCustomerId && customers.some((c) => c.customer_id === controlledCustomerId)
+      ? controlledCustomerId
+      : localId && customers.some((c) => c.customer_id === localId)
+        ? localId
+        : customers[0]?.customer_id ?? "";
+
+  useEffect(() => {
+    if (controlledCustomerId) {
+      setLocalId(controlledCustomerId);
+    } else if (!localId && customers[0]?.customer_id) {
+      setLocalId(customers[0].customer_id);
+    }
+  }, [controlledCustomerId, customers, localId]);
+
+  const setSelectedId = (cid: string) => {
+    setLocalId(cid);
+    onSelectCustomer?.(cid);
+  };
+
+  const totalCreditPaise = useMemo(
+    () => customers.reduce((sum, c) => sum + (c.current_balance_paise || 0), 0),
+    [customers]
+  );
+  const selectedCustomer = customers.find((c) => c.customer_id === selectedId);
+
   async function submitPayment() {
-    if (!selectedId || !amountRs) return;
+    if (!selectedId) {
+      setStatus("Select or add a customer first.");
+      return;
+    }
+    const amountPaise = Math.round(Number(amountRs || 0) * 100);
+    if (amountPaise <= 0) {
+      setStatus("Enter a valid amount greater than ₹0.");
+      return;
+    }
     const key = generateIdempotencyKey("mkha");
     const isGot = mode === "GOT";
     await onRecordEntry(
@@ -38,7 +86,7 @@ export function KhatabookScreen({ branding, customers, onRecordEntry }: Khataboo
         txn_id: key,
         direction: isGot ? "CREDIT" : "DEBIT",
         source_type: isGot ? "PAYMENT_GOT" : "MANUAL_GAVE",
-        amount_paise: Math.round(Number(amountRs) * 100),
+        amount_paise: amountPaise,
         payment_mode: isGot ? "CASH" : undefined,
         notes: note.trim() || (isGot ? "Mobile Payment Collection" : "Mobile Khata Udhaar")
       },
@@ -46,13 +94,51 @@ export function KhatabookScreen({ branding, customers, onRecordEntry }: Khataboo
     );
     setAmountRs("");
     setNote("");
-    setStatus(`Queued ${isGot ? "You Got (Credit)" : "You Gave (Debit)"} (${key})`);
+    setStatus(
+      `${isGot ? "Payment Got (-Due)" : "Udhaar Given (+Due)"}: ${formatPaiseINR(amountPaise)} for ${selectedCustomer?.name || "customer"}`
+    );
   }
 
   return (
     <ScrollView style={{ flex: 1, backgroundColor: theme.surface, padding: 16 }}>
-      <Text style={{ fontSize: 18, fontWeight: "700", color: theme.textPrimary, marginBottom: 10 }}>Khatabook Due Collections</Text>
-      {status ? <Text style={{ color: theme.primary, marginBottom: 8 }}>{status}</Text> : null}
+      <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
+        <Text style={{ fontSize: 18, fontWeight: "700", color: theme.textPrimary }}>Khatabook Due Collections</Text>
+        <View style={{ flexDirection: "row", gap: 6 }}>
+          {onRefresh && (
+            <TouchableOpacity
+              onPress={() => {
+                setStatus("Refreshing balances...");
+                void onRefresh().then(() => setStatus("Balances refreshed."));
+              }}
+              style={{ backgroundColor: "#E2E8F0", paddingHorizontal: 8, paddingVertical: 6, borderRadius: 6 }}
+            >
+              <Text style={{ color: "#1E293B", fontSize: 11, fontWeight: "700" }}>Refresh</Text>
+            </TouchableOpacity>
+          )}
+          <TouchableOpacity
+            onPress={() => setShowCustomerModal(true)}
+            style={{ backgroundColor: theme.primary, paddingHorizontal: 10, paddingVertical: 6, borderRadius: 6 }}
+          >
+            <Text style={{ color: "#FFF", fontSize: 11, fontWeight: "700" }}>+ Customer</Text>
+          </TouchableOpacity>
+        </View>
+      </View>
+
+      <View style={{ backgroundColor: "#FFF", padding: 12, borderRadius: 8, marginBottom: 12, borderWidth: 1, borderColor: "#E2E8F0" }}>
+        <Text style={{ fontSize: 12, color: "#64748B" }}>Total Khata Credit Receivable ({customers.length} customers)</Text>
+        <Text style={{ fontSize: 22, fontWeight: "800", color: totalCreditPaise > 0 ? "#DC2626" : theme.primary, marginTop: 2 }}>
+          {formatPaiseINR(totalCreditPaise)}
+        </Text>
+        {selectedCustomer && (
+          <Text style={{ fontSize: 12, color: "#334155", marginTop: 6 }}>
+            Active: <Text style={{ fontWeight: "700" }}>{selectedCustomer.name}</Text> • Due:{" "}
+            <Text style={{ fontWeight: "700" }}>{formatPaiseINR(selectedCustomer.current_balance_paise)}</Text> / Limit:{" "}
+            {formatPaiseINR(selectedCustomer.credit_limit_paise)}
+          </Text>
+        )}
+      </View>
+
+      {status ? <Text style={{ color: theme.primary, marginBottom: 8, fontWeight: "600" }}>{status}</Text> : null}
 
       <View style={{ backgroundColor: "#FFF", padding: 12, borderRadius: 8, marginBottom: 14 }}>
         <View style={{ flexDirection: "row", gap: 8, marginBottom: 8 }}>
@@ -60,13 +146,13 @@ export function KhatabookScreen({ branding, customers, onRecordEntry }: Khataboo
             onPress={() => setMode("GOT")}
             style={{ flex: 1, padding: 8, borderRadius: 6, alignItems: "center", backgroundColor: mode === "GOT" ? "#16A34A" : "#E2E8F0" }}
           >
-            <Text style={{ color: mode === "GOT" ? "#FFF" : "#1E293B", fontWeight: "700" }}>You Got (Payment)</Text>
+            <Text style={{ color: mode === "GOT" ? "#FFF" : "#1E293B", fontWeight: "700" }}>You Got (-Due)</Text>
           </TouchableOpacity>
           <TouchableOpacity
             onPress={() => setMode("GAVE")}
             style={{ flex: 1, padding: 8, borderRadius: 6, alignItems: "center", backgroundColor: mode === "GAVE" ? "#DC2626" : "#E2E8F0" }}
           >
-            <Text style={{ color: mode === "GAVE" ? "#FFF" : "#1E293B", fontWeight: "700" }}>You Gave (Udhaar)</Text>
+            <Text style={{ color: mode === "GAVE" ? "#FFF" : "#1E293B", fontWeight: "700" }}>You Gave (+Udhaar)</Text>
           </TouchableOpacity>
         </View>
         <TextInput
@@ -105,8 +191,15 @@ export function KhatabookScreen({ branding, customers, onRecordEntry }: Khataboo
             borderColor: theme.primary
           }}
         >
-          <Text style={{ fontWeight: "700" }}>{c.name}</Text>
-          <Text style={{ fontSize: 12, color: "#64748B" }}>Due: {formatPaiseINR(c.current_balance_paise)}</Text>
+          <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
+            <Text style={{ fontWeight: "700", color: "#0F172A" }}>{c.name}</Text>
+            <Text style={{ fontWeight: "700", color: c.current_balance_paise > 0 ? "#DC2626" : theme.primary }}>
+              Due: {formatPaiseINR(c.current_balance_paise)}
+            </Text>
+          </View>
+          <Text style={{ fontSize: 12, color: "#64748B", marginTop: 2 }}>
+            {c.phone} • Credit Limit: {formatPaiseINR(c.credit_limit_paise)}
+          </Text>
           <TouchableOpacity
             onPress={() => {
               const msg = encodeURIComponent(`Reminder from ${branding.companyName}: Due balance ${formatPaiseINR(c.current_balance_paise)}`);
@@ -118,6 +211,24 @@ export function KhatabookScreen({ branding, customers, onRecordEntry }: Khataboo
           </TouchableOpacity>
         </TouchableOpacity>
       ))}
+
+      <CustomerPickerModal
+        visible={showCustomerModal}
+        branding={branding}
+        customers={customers}
+        selectedCustomerId={selectedId}
+        onClose={() => setShowCustomerModal(false)}
+        onSelectCustomer={(cid) => setSelectedId(cid)}
+        onCreateCustomer={
+          onCreateCustomer
+            ? async (input) => {
+                const created = await onCreateCustomer(input);
+                setStatus(`Added customer: ${created.name}`);
+                return created;
+              }
+            : undefined
+        }
+      />
     </ScrollView>
   );
 }

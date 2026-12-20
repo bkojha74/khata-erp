@@ -91,7 +91,19 @@ export default function SalesPage() {
       {statusMsg && <div className="kh-card" style={{ marginBottom: 14 }}>{statusMsg}</div>}
 
       <div className="kh-card" style={{ marginBottom: 16 }}>
-        <h3 style={{ marginTop: 0 }}>Sales Invoices &amp; Returns</h3>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
+          <h3 style={{ margin: 0 }}>Sales Invoices &amp; Returns</h3>
+          <button
+            type="button"
+            className="kh-btn kh-btn-secondary"
+            onClick={() => {
+              void load();
+              setStatusMsg("Refreshed sales invoices.");
+            }}
+          >
+            Refresh
+          </button>
+        </div>
         <table className="kh-table">
           <thead>
             <tr>
@@ -106,7 +118,14 @@ export default function SalesPage() {
           <tbody>
             {sales.map((inv) => (
               <tr key={inv.invoice_id}>
-                <td>{inv.invoice_number}</td>
+                <td>
+                  <div>{inv.invoice_number}</div>
+                  {inv.offline_receipt_ref && (
+                    <div style={{ fontSize: 11, color: "var(--brand-muted)" }}>
+                      Mobile Ref: {inv.offline_receipt_ref}
+                    </div>
+                  )}
+                </td>
                 <td>{inv.business_date}</td>
                 <td>{formatPaiseINR(inv.grand_total_paise)}</td>
                 <td>{formatPaiseINR(inv.gross_profit_paise)}</td>
@@ -144,7 +163,7 @@ export default function SalesPage() {
       {selectedInvoice && (
         <form onSubmit={handleReturnOrVoid} className="kh-card" style={{ marginBottom: 16 }}>
           <h4 style={{ marginTop: 0 }}>Process Return / Void — {selectedInvoice.invoice_number}</h4>
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 10, marginBottom: 10 }}>
+          <div className="kh-form-row" style={{ gap: 10, marginBottom: 10 }}>
             <select className="kh-select" value={returnType} onChange={(e) => setReturnType(e.target.value as "PARTIAL_RETURN" | "VOID")}>
               <option value="PARTIAL_RETURN">PARTIAL_RETURN</option>
               <option value="VOID">VOID (Requires Supervisor)</option>
@@ -299,6 +318,11 @@ export default function SalesPage() {
               <div style={{ fontSize: 12, marginTop: 4 }}>
                 Tax Invoice: <strong>{receiptInvoice.invoice_number}</strong> • Date: {receiptInvoice.business_date}
               </div>
+              {receiptInvoice.offline_receipt_ref && (
+                <div style={{ fontSize: 11, color: "var(--brand-muted)", marginTop: 2 }}>
+                  Mobile Ref: {receiptInvoice.offline_receipt_ref}
+                </div>
+              )}
             </div>
             <table className="kh-table" style={{ marginBottom: 10 }}>
               <thead>

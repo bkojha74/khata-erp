@@ -38,6 +38,11 @@ export function ErpAppShell({
   const [quickQuery, setQuickQuery] = useState("");
   const [quickItems, setQuickItems] = useState<InventoryItem[]>([]);
   const [quickCustomers, setQuickCustomers] = useState<Customer[]>([]);
+  const [navOpen, setNavOpen] = useState(false);
+
+  useEffect(() => {
+    setNavOpen(false);
+  }, [pathname]);
 
   useEffect(() => {
     setLiveTodayProfit(todayProfitPaise);
@@ -61,6 +66,7 @@ export function ErpAppShell({
         setSearchOpen((v) => !v);
       } else if (e.key === "Escape") {
         setSearchOpen(false);
+        setNavOpen(false);
       }
     };
     window.addEventListener("keydown", onKey);
@@ -98,12 +104,56 @@ export function ErpAppShell({
   });
 
   return (
-    <div style={{ ...cssVars, display: "flex", minHeight: "100vh", background: "var(--brand-surface)" }}>
-      <aside style={{ width: 256, background: "var(--brand-secondary)", color: "#fff", padding: 20, display: "flex", flexDirection: "column" }}>
+    <div className="kh-shell" style={cssVars}>
+      <div className="kh-mobile-bar no-print">
+        <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
+          <button
+            type="button"
+            aria-label="Open navigation menu"
+            onClick={() => setNavOpen(true)}
+            style={{
+              background: "rgba(255,255,255,0.14)",
+              color: "#fff",
+              border: "1px solid rgba(255,255,255,0.25)",
+              borderRadius: 6,
+              padding: "6px 10px",
+              fontSize: 15,
+              fontWeight: 700,
+              cursor: "pointer"
+            }}
+          >
+            ☰
+          </button>
+          <span style={{ fontWeight: 700, fontSize: 15, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+            {branding.companyName}
+          </span>
+        </div>
+        <button
+          type="button"
+          className="kh-btn kh-btn-secondary"
+          style={{ padding: "5px 10px", fontSize: 12 }}
+          onClick={() => setSearchOpen(true)}
+        >
+          Search
+        </button>
+      </div>
+
+      {navOpen && <div className="kh-sidebar-backdrop no-print" onClick={() => setNavOpen(false)} />}
+
+      <aside className={navOpen ? "kh-sidebar open" : "kh-sidebar"}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, marginBottom: 4 }}>
+          {branding.logoLightUrl ? (
+            <img src={branding.logoLightUrl} alt={branding.companyName} style={{ maxHeight: 34, objectFit: "contain" }} />
+          ) : (
+            <div style={{ fontWeight: 700, fontSize: 18 }}>{branding.companyName}</div>
+          )}
+          <button type="button" className="kh-sidebar-close" aria-label="Close navigation menu" onClick={() => setNavOpen(false)}>
+            ×
+          </button>
+        </div>
         {branding.logoLightUrl ? (
-          <img src={branding.logoLightUrl} alt={branding.companyName} style={{ maxHeight: 34, marginBottom: 8, objectFit: "contain" }} />
+          <div style={{ fontWeight: 700, fontSize: 18, marginBottom: 4 }}>{branding.companyName}</div>
         ) : null}
-        <div style={{ fontWeight: 700, fontSize: 18, marginBottom: 4 }}>{branding.companyName}</div>
         <div style={{ fontSize: 12, opacity: 0.75, marginBottom: 12 }}>
           Workspace: {auth.session?.tenant_code || branding.tenantCode}
         </div>
@@ -188,7 +238,7 @@ export function ErpAppShell({
         </div>
       </aside>
 
-      <main style={{ flex: 1, padding: 24, overflowX: "auto" }}>
+      <main className="kh-main">
         {auth.session?.impersonator_id && (
           <div
             style={{
@@ -206,7 +256,7 @@ export function ErpAppShell({
           </div>
         )}
 
-        <header style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 20 }}>
+        <header className="kh-page-header">
           <div>
             <h1 style={{ margin: 0, fontSize: 22, color: "var(--brand-text)" }}>Daily Pulse &amp; Khatabook ERP</h1>
             <div style={{ fontSize: 11, color: auth.session ? "var(--brand-success)" : "var(--brand-muted)", marginTop: 2 }}>
@@ -215,7 +265,7 @@ export function ErpAppShell({
                 : "Not signed in — showing preview layout (Sign In for live backend data)"}
             </div>
           </div>
-          <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+          <div className="kh-header-actions">
             <button type="button" className="kh-btn kh-btn-secondary" onClick={() => setSearchOpen(true)}>
               Quick Search (Ctrl+K)
             </button>
@@ -237,7 +287,7 @@ export function ErpAppShell({
               background: "rgba(15, 23, 42, 0.45)",
               display: "grid",
               placeItems: "start center",
-              paddingTop: 80,
+              padding: "80px 16px 16px",
               zIndex: 70
             }}
           >
