@@ -110,18 +110,51 @@ gcloud services enable `
 1. **WORM Bucket Lock (`infra/terraform/main.tf` / `enable_worm_lock`):**
    - `google_storage_bucket.worm_audit_archive` sets `is_locked = var.enable_worm_lock` with a **7-year** (`220752000s`) retention policy.
    - `enable_worm_lock` defaults to `false` for safe staging teardown. Only set `-var='enable_worm_lock=true'` in production (once locked, GCP blocks deleting objects, the bucket, and the project for 7 years).
-2. **Admin MFA Flag (`infra/terraform/cloudrun.tf`):**
+2. **Cloud Run Deletion Protection (`enable_deletion_protection`):**
+   - Defaults to `false` across all 9 Cloud Run services so `terraform destroy` can cleanly tear down staging. Set `-var='enable_deletion_protection=true'` in production.
+3. **Cloud Armor WAF Quota (`enable_cloud_armor`):**
+   - Free Trial GCP projects often have `SECURITY_POLICY_CEVAL_RULES = 0`, which rejects Cloud Armor WAF/CEL rules during `apply`. `enable_cloud_armor` defaults to `false` for staging; set `-var='enable_cloud_armor=true'` once your production project has Cloud Armor quota enabled.
+4. **Admin MFA Flag (`infra/terraform/cloudrun.tf`):**
    - `iam-service` sets `REQUIRE_ADMIN_MFA = "false"` by default for initial bootstrap.
    - Enable `REQUIRE_ADMIN_MFA = "true"` after enrolling TOTP MFA via `/admin` → **Account TOTP 2FA Security**.
-3. **MongoDB Atlas Network Access:**
-   - If testing without Private Service Connect (`atlas_psc_service_attachment = ""`), ensure your MongoDB Atlas project Network Access temporarily allows `0.0.0.0/0` (or configure Cloud NAT / Atlas PSC for production).
+5. **MongoDB Atlas Cluster & Network Access:**
+   - Confirm your Atlas cluster is **ACTIVE** (not paused) and temporarily allow `0.0.0.0/0` under **Security → Network Access** when `atlas_psc_service_attachment = ""` (Cloud Run routes outbound traffic via VPC `ALL_TRAFFIC` + Cloud NAT).
+6. **Billing Verification Banner:**
+   - If **Billing → Overview** shows *"To avoid losing access to Google Cloud services, an administrator must verify this account"*, click **Verify account** so Free Trial services are not suspended.
 
 ---
 
-## 6. Deploy & Test Staging Stack
+## 6. Mirror Images to Artifact Registry (Recommended)
+
+Google Cloud Run pulls `docker.io/...` images through `mirror.gcr.io`, which can return `not found` if Docker Hub rate-limits shared mirror IPs. Mirroring your release tag into a regional **Artifact Registry** repository in `asia-south1` avoids external mirror failures and speeds up Cloud Run cold pulls:
+
+```powershell
+# 1. Enable Artifact Registry and create a regional Docker repo (run once per project)
+gcloud services enable artifactregistry.googleapis.com
+gcloud artifacts repositories create khata-erp --repository-format=docker --location=asia-south1
+gcloud auth configure-docker asia-south1-docker.pkg.dev --quiet
+
+# 2. Mirror all 9 images from Docker Hub (requires Docker Desktop running locally)
+$TAG = "main" # or an immutable build tag such as main-078f5a9
+$AR_REPO = "asia-south1-docker.pkg.dev/$PROJECT_ID/khata-erp"
+$services = @("web", "gateway-bff", "tenant-service", "iam-service", "inventory-service", "sales-service", "khatabook-service", "reporting-service", "audit-service")
+
+foreach ($svc in $services) {
+  $src = "docker.io/bkojha/khata-erp-$($svc):$TAG"
+  $dst = "$AR_REPO/khata-erp-$($svc):$TAG"
+  docker pull $src ; if ($LASTEXITCODE -ne 0) { break }
+  docker tag $src $dst ; if ($LASTEXITCODE -ne 0) { break }
+  docker push $dst ; if ($LASTEXITCODE -ne 0) { break }
+}
+```
+
+---
+
+## 7. Deploy & Verify Staging Stack
 
 ```powershell
 # 1. Create the Global Anycast IP and Secret Manager secret definitions first
+terraform "-chdir=infra/terraform" init
 terraform "-chdir=infra/terraform" apply `
   "-var=project_id=$PROJECT_ID" `
   '-target=google_compute_global_address.erp_anycast_ip' `
@@ -135,38 +168,87 @@ function Set-KhataSecret($Name, $Value) {
   Remove-Item $tmp -Force
 }
 
-Set-KhataSecret "khata-jwt-signing-key" "REPLACE_WITH_64_CHAR_JWT_SECRET"
-Set-KhataSecret "khata-internal-auth-secret" "REPLACE_WITH_64_CHAR_INTERNAL_AUTH_SECRET"
-Set-KhataSecret "khata-hmac-blind-index-key" "REPLACE_WITH_64_CHAR_BLIND_INDEX_KEY"
+function New-HexSecret {
+  $bytes = New-Object byte[] 32
+  [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
+  ($bytes | ForEach-Object { $_.ToString("x2") }) -join ""
+}
+
+Set-KhataSecret "khata-jwt-signing-key" (New-HexSecret)
+Set-KhataSecret "khata-internal-auth-secret" (New-HexSecret)
+Set-KhataSecret "khata-hmac-blind-index-key" (New-HexSecret)
 Set-KhataSecret "khata-mongodb-atlas-uri" "mongodb+srv://USER:PASS@CLUSTER.mongodb.net/khata_erp?retryWrites=true&w=majority"
 Set-KhataSecret "khata-notification-provider-token" "placeholder-notification-token"
 
-# 3. Deploy Cloud Run services, Redis, VPC Connector, Pub/Sub, Cloud Armor & Global LB
+# 3. Preview and deploy Cloud Run services, Redis, VPC Connector, Cloud NAT, Pub/Sub & Global LB
 $EDGE_IP = (gcloud compute addresses describe khata-erp-global-ip --global --format="value(address)")
+
+terraform "-chdir=infra/terraform" plan `
+  "-var=project_id=$PROJECT_ID" `
+  "-var=container_registry=$AR_REPO" `
+  "-var=image_tag=$TAG" `
+  "-var=public_gateway_url=http://$EDGE_IP" `
+  "-var=allowed_origins=http://$EDGE_IP"
 
 terraform "-chdir=infra/terraform" apply `
   "-var=project_id=$PROJECT_ID" `
-  '-var=container_registry=docker.io/bkojha' `
-  '-var=image_tag=main' `
+  "-var=container_registry=$AR_REPO" `
+  "-var=image_tag=$TAG" `
   "-var=public_gateway_url=http://$EDGE_IP" `
   "-var=allowed_origins=http://$EDGE_IP"
 ```
 
-After `apply` completes (wait 2–3 minutes for Global Load Balancer edge propagation):
-- API Health: `http://$EDGE_IP/healthz` → `{"status":"ok","service":"gateway-bff"}`
-- Web ERP UI: `http://$EDGE_IP/`
+After `apply` completes, wait **3–6 minutes** for Google Global External Application Load Balancer edge propagation, then verify:
+
+```powershell
+# Gateway health check (expected: {"status":"ok","service":"gateway-bff"})
+curl.exe -s "http://$EDGE_IP/healthz"
+
+# Internal service routing check (expected: JSON {"code":"NOT_FOUND",...}, NOT HTML)
+curl.exe -i "http://$EDGE_IP/api/v1/tenants/resolve?code=test"
+
+# Web UI check (expected: HTTP/1.1 200 OK)
+curl.exe -I "http://$EDGE_IP/"
+```
+
+Then run the browser QA suite in [staging_ui_tester_guide.md](./staging_ui_tester_guide.md) against `http://$EDGE_IP`.
 
 ---
 
-## 7. Tear Down Staging Resources When Done
+## 8. Monitor GCP Costs
 
-HA Memorystore Redis (`STANDARD_HA`), VPC Connector, Global LB, and 9 always-warm (`min_instance_count = 1`) Cloud Run instances incur hourly billing while running. Destroy staging resources when finished testing:
+- **Billing Overview & Credits:** `https://console.cloud.google.com/billing/<BILLING_ACCOUNT_ID>?project=<PROJECT_ID>`
+- **Daily Per-Service Reports:** **Billing → Cost management → Reports** (filter **Projects** to `khata-erp-staging`, **Group by → Service**, uncheck **Credits** to monitor gross Free Trial burn; billing metrics lag ~2–6 hours).
+- **Budgets & Caps:** **Billing → Cost control → Budgets & caps** → create a budget scoped to `khata-erp-staging` with 50% / 90% / 100% email alerts.
+
+Main hourly cost drivers while staging runs:
+- HA Memorystore Redis (`STANDARD_HA`, 2 GB)
+- 9 Cloud Run services with `min_instance_count = 1`
+- Serverless VPC Access Connector (`min_instances = 2` `e2-micro` VMs)
+- Cloud NAT + Global External Load Balancer forwarding rule
+
+---
+
+## 9. Tear Down Staging Resources & Verify Zero Billing
 
 ```powershell
+# 1. Destroy all Terraform-managed resources
 terraform "-chdir=infra/terraform" destroy `
   "-var=project_id=$PROJECT_ID" `
-  '-var=container_registry=docker.io/bkojha' `
-  '-var=image_tag=main' `
+  "-var=container_registry=$AR_REPO" `
+  "-var=image_tag=$TAG" `
   "-var=public_gateway_url=http://$EDGE_IP" `
   "-var=allowed_origins=http://$EDGE_IP"
+
+# 2. Delete the Artifact Registry repository created outside Terraform
+gcloud artifacts repositories delete khata-erp --location=asia-south1 --quiet
+
+# 3. Verify 0 billable resources remain
+gcloud run services list --region=asia-south1
+gcloud redis instances list --region=asia-south1
+gcloud compute networks vpc-access connectors list --region=asia-south1
+gcloud compute forwarding-rules list --global
+gcloud artifacts repositories list --location=asia-south1
 ```
+
+*(Optionally remove the temporary `0.0.0.0/0` allowlist entry from MongoDB Atlas **Network Access** when done.)*

@@ -1,6 +1,6 @@
 # Khata-ERP User & Operations Manual
 
-**Related Docs:** [Requirements Document](./requirements_document.md) | [Technical Design](./technical_design.md) | [Manual Testing Guide](./manual_testing_guide.md) | [Troubleshooting & Fixes Log](./troubleshooting_and_fixes_log.md)
+**Related Docs:** [GCP Staging Setup & Deploy Guide](./gcp_staging_setup_guide.md) | [UI E2E Tester Guide](./staging_ui_tester_guide.md) | [Manual API & CLI Testing Guide](./manual_testing_guide.md) | [Requirements Document](./requirements_document.md) | [Technical Design](./technical_design.md)
 
 ---
 
@@ -18,13 +18,13 @@
 ## 2. Starting the Backend Stack
 
 ### Option A: Smart Pre-Check Startup (Recommended)
-`smart_deploy.ps1` inspects your `.env`, running ports, and Docker containers/images **before** starting or pulling anything (skipping MongoDB if Atlas or local MongoDB is already running, restarting stopped containers, and only pulling missing images):
+Ensure `.env` has valid `MONGODB_URI` credentials (or comment it out / uncomment the local replica set URI in `.env`) and Docker Desktop is running. `smart_deploy.ps1` inspects your `.env`, running ports, and Docker containers/images **before** starting or pulling anything:
 
 ```powershell
-# Start dependencies only as needed + run 8 Go services locally with .env loaded:
+# Start Redis (and local MongoDB/OTel if configured) + run 8 Go services locally with .env loaded:
 .\scripts\smart_deploy.ps1 -Mode local
 
-# Or run full Docker Compose stack (reuses/restarts existing images & containers):
+# Or run full Docker Compose stack (requires DOCKERHUB_USERNAME=bkojha in .env):
 .\scripts\smart_deploy.ps1 -Mode docker
 
 # Rebuild images from local source before starting containers:
@@ -109,7 +109,7 @@ npm --workspace=@khata/web run start
 8. **Audit & Traceability (`/audit`)**
    - Browse the immutable audit event log filtered by `Txn ID`, trigger **Verify Hash Chain** (`/api/v1/audit/verify`), and check notification delivery receipts.
 9. **Company, Branding & Users (`/admin`)**
-   - Customize white-label theme hex colors (`primary`, `secondary`, `accent`) and company name, add store branches with GST state codes, assign or suspend team members by role (`TENANT_ADMIN`, `STORE_MANAGER`, `CASHIER`, `ACCOUNTANT`), and issue 60-minute **Support Consent** tokens.
+   - Customize white-label theme hex colors (`primary`, `secondary`, `accent`) and company name, add store branches with GST state codes, create new staff accounts (`Email`, optional `Phone`, `8+` char `Password`, `Role`), assign or update team member roles inline (`TENANT_ADMIN`, `INVENTORY_MANAGER`, `CASHIER`, `ACCOUNTANT`, or custom roles), suspend/activate members, and issue 60-minute **Support Consent** tokens.
 10. **Platform Console (`/platform`)** *(Platform Managers only)*
     - View all tenant workspaces, activate or suspend tenants, and enter consent-gated read-only support impersonation sessions.
 
@@ -163,9 +163,11 @@ go test -v -count=1 ./...
 
 ---
 
-## 6. Configuring GitHub Actions & GCP Release Deployment
+## 6. Deploying to GCP
 
-Releases triggered on version tags (`v*.*.*` via [release-cicd.yml](file:///d:/fromC/workarea/personal/After-equifax/khata-erp/.github/workflows/release-cicd.yml)) run four stages:
+- **Cloud Run + Memorystore Redis + Global Load Balancer (Terraform Staging & Prod):** Follow [gcp_staging_setup_guide.md](./gcp_staging_setup_guide.md) for project setup, Secret Manager, Artifact Registry image mirroring, `terraform apply`, cost monitoring, and `terraform destroy`.
+- **UI End-to-End Test Playbook (Local & GCP):** Follow [staging_ui_tester_guide.md](./staging_ui_tester_guide.md).
+- **Automated Docker VM Release Pipeline (`v*.*.*`):** Releases triggered on version tags (`v*.*.*` via [release-cicd.yml](../.github/workflows/release-cicd.yml)) run four stages:
 1. `release-quality-gate` (`gofmt`, `go vet`, `golangci-lint`, `govulncheck`, `go test -race`)
 2. `build-and-push-release-images` (pushes 8 Docker images to Docker Hub)
 3. `deploy-production` (copies `infra/docker-compose.deploy.yml` & `scripts/e2e_smoke.sh` over SSH/SCP to your GCP VM and starts containers)

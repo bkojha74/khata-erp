@@ -1,14 +1,16 @@
-# Khata-ERP — End-to-End Staging UI Tester Guide
+# Khata-ERP — End-to-End UI Tester Guide (Local & GCP Staging)
 
-**Environment URL:** `http://136.81.116.145`  
-**Health Check:** `http://136.81.116.145/healthz` (expected: `{"status":"ok","service":"gateway-bff"}`)  
+**Target URL:**
+- **Local Development:** Web UI `http://localhost:3000` | Gateway Health `http://localhost:8080/healthz`
+- **GCP Staging:** Web UI `http://<EDGE_IP>` | Gateway Health `http://<EDGE_IP>/healthz` (expected: `{"status":"ok","service":"gateway-bff"}`)
+
 **Audience:** QA Testers, Product Owners, Operations Reviewers
 
 ---
 
 ## 1. Test Preparation & Ground Rules
 
-1. Open a fresh browser window (`Chrome` / `Edge` / `Firefox`) to **`http://136.81.116.145/login`**.
+1. Open a fresh browser window (`Chrome` / `Edge` / `Firefox`) to **`<APP_URL>/login`** (`http://localhost:3000/login` locally or `http://<EDGE_IP>/login` on GCP staging).
 2. Keep **DevTools (`F12`) → Network** open if you want to verify API status codes and `X-Trace-Id` headers.
 3. Passwords must be **at least 8 characters** across onboarding, user registration, and staff creation.
 4. Keep track of the **Workspace Tenant Code** shown in the top-left sidebar (`Workspace: <tenant-code>`) after onboarding — you will need it when signing in across multiple accounts or businesses.
@@ -31,7 +33,7 @@
 ### TC-01: Onboard a New Business & Default Admin
 **Goal:** Verify a new firm can be onboarded and its creator becomes `TENANT_ADMIN` automatically.
 
-1. Open `http://136.81.116.145/login`.
+1. Open `<APP_URL>/login`.
 2. Click the **Onboard Business** tab.
 3. Fill in sample test data (use a unique email/phone if re-testing):
    - **Business / Store Name:** `Anu Fashion Mart`
@@ -46,7 +48,7 @@
 **Expected Result:**
 - API `POST /api/v1/auth/onboard` returns `201 Created`.
 - Redirected to Dashboard (`/`).
-- Top header shows `Connected to Gateway (http://136.81.116.145)`.
+- Top header shows `Connected to Gateway (http://localhost:8080)` locally or `Connected to Gateway (http://<EDGE_IP>)` on GCP.
 - Sidebar shows your company name, `Workspace: <tenant-code>` (copy this code), `Main Branch (27)`, and `Role: TENANT_ADMIN` at the bottom left.
 
 ---
@@ -228,7 +230,7 @@
    - Sign out and attempt to log in as `cashier@anufashion.in` → must be rejected (`ErrMembershipNotFound` / `401`).
    - Log back in as admin and click **Activate** to restore access.
 2. **Unauthorized Route Blocked:**
-   - Sign in as `inventory@anufashion.in` (`INVENTORY_MANAGER`) and navigate directly in the address bar to `http://136.81.116.145/admin`.
+   - Sign in as `inventory@anufashion.in` (`INVENTORY_MANAGER`) and navigate directly in the address bar to `<APP_URL>/admin`.
    - Attempting any admin fetch/mutation must fail with `403 Forbidden` from backend RBAC middleware.
 
 ---
