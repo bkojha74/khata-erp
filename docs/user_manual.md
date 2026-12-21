@@ -45,6 +45,21 @@ docker compose -f infra/docker-compose.deploy.yml --env-file .env up -d
 Invoke-RestMethod http://localhost:8080/healthz
 ```
 
+4. Restart or rebuild containers when needed:
+
+```powershell
+# Quick restart (same images & .env)
+docker compose -f infra/docker-compose.deploy.yml --env-file .env restart
+
+# Full stop & recreate (required after .env edits)
+docker compose -f infra/docker-compose.deploy.yml --env-file .env down
+docker compose -f infra/docker-compose.deploy.yml --env-file .env up -d
+
+# Rebuild & recreate just the web container after local frontend/apps/web changes
+docker build -f frontend/Dockerfile --build-arg NEXT_PUBLIC_GATEWAY_URL=http://localhost:8080 -t bkojha/khata-erp-web:latest frontend
+docker compose -f infra/docker-compose.deploy.yml --env-file .env up -d --force-recreate web
+```
+
 ### Option C: Local Go Development Stack (Direct)
 From the repository root:
 
@@ -95,15 +110,16 @@ npm --workspace=@khata/web run start
    - Displays Daily Net Taxable Sales, Daily Net Profit, Total Khatabook Receivables, Low-Stock SKU count, Offline Sync Alerts, and Accrual Margin vs. Cash Collected split.
 3. **POS Counter Terminal (`/sales/pos`)**
    - **Keyboard Shortcuts:** Press **`F2`** to focus SKU/barcode search; press **`F9`** to submit checkout.
-   - **Cart & GST:** Add SKUs, adjust quantities, hold/park a cart and resume it later, select walk-in or registered Khata customer, and optionally attach Customer GSTIN for B2B invoices.
+   - **Catalog Refresh:** Use **Refresh Stock** in Catalog Search to pull latest quantities after mobile/branch sales without reloading the page.
+   - **Cart & GST:** Add SKUs, adjust quantities, hold/park a cart and resume it later, select walk-in or registered Khata customer (or click **`+ New`** inline), and optionally attach Customer GSTIN for B2B invoices.
    - **Split Payment:** Split total across **Cash**, **Digital / UPI**, and **Credit to Khata**, with optional credit-limit enforcement toggle.
    - **Cash Shift Drawer:** Open a shift with opening float before billing, then enter counted cash to close and reconcile shift variance.
 4. **Sales Invoices, Returns & Offline Quarantine (`/sales`)**
-   - View finalized invoices, process **Partial Return** or supervisor-approved **VOID** (`approved_by` required for voiding), and inspect the **Offline Sync Quarantine Queue**.
+   - View finalized invoices (including **`Mobile Ref: OFFREC-...`** on bills synced from mobile), click **Refresh**, print GST receipts, process **Partial Return** or supervisor-approved **VOID** (`approved_by` required for voiding), and inspect the **Offline Sync Quarantine Queue**.
 5. **Khatabook Ledgers (`/khatabook`)**
    - Add customers with credit limits, inspect customer ledger entries (`CREDIT_SALE`, `PAYMENT_IN`, `DISCOUNT_ADJ`), filter by date range, download branded **Statement PDF**, and send **WhatsApp / SMS / Email** payment reminders.
 6. **Inventory, Adjustments & Purchases (`/inventory`)**
-   - Search SKUs by name/SKU/barcode, create new SKUs with GST rates (`0%`–`28%`), apply stock adjustments or damage write-offs, and record supplier purchase bills (recalculating WAC automatically).
+   - Search SKUs by name/SKU/barcode, create new SKUs with GST rates (`0%`–`28%`), apply decimal stock adjustments or damage write-offs (`ADJUSTMENT_POS`, `ADJUSTMENT_NEG`, `DAMAGE`), manage suppliers, and record supplier purchase bills (auto-generating internal `PUR/...` bill numbers, recalculating WAC, and listing rows in **Recent Purchase Bills**).
 7. **Reports, Daily Close (EOD) & GSTR (`/reports`)**
    - Record operating expenses, seal the Daily EOD Snapshot (`Seal Daily EOD`), review **Profit & Cash Basis Breakdown**, view **GSTR-1 / 3B Rate Summary** (B2B/B2C counts & CGST/SGST/IGST buckets), and export **CSV**, **PDF**, or **XLSX**.
 8. **Audit & Traceability (`/audit`)**
@@ -128,17 +144,31 @@ EXPO_PUBLIC_GATEWAY_URL=http://10.0.2.2:8080
 # EXPO_PUBLIC_GATEWAY_URL=http://192.168.1.50:8080
 ```
 
-### Start Expo
+### Start Android Emulator & Expo (Recommended Port `8090`)
+> Because backend microservices occupy ports **`8080`–`8087`** (for example, `tenant-service` listens on `8081`), always start Expo Metro on a separate port such as **`8090`**.
+
 ```powershell
-cd frontend
-npm run dev:mobile
+# 1. Add Android SDK platform-tools & emulator to PATH for the current PowerShell session
+$env:ANDROID_HOME = "$env:LOCALAPPDATA\Android\Sdk"
+$env:PATH = "$env:ANDROID_HOME\platform-tools;$env:ANDROID_HOME\emulator;$env:PATH"
+
+# 2. List available AVDs and launch one (e.g. Medium_Phone_API_36.1)
+& "$env:ANDROID_HOME\emulator\emulator.exe" -list-avds
+Start-Process "$env:ANDROID_HOME\emulator\emulator.exe" -ArgumentList "-avd", "Medium_Phone_API_36.1"
+
+# 3. Verify the emulator shows as "device" (if "offline", run: adb kill-server; adb start-server)
+adb devices
+
+# 4. Start Metro on port 8090 (if port 8090 was left held by a frozen terminal, free it first)
+Get-NetTCPConnection -LocalPort 8090 -State Listen -ErrorAction SilentlyContinue | ForEach-Object { Stop-Process -Id $_.OwningProcess -Force }
+npm --prefix frontend/apps/mobile run start -- --port 8090 --clear
 ```
-- Scan the QR code with **Expo Go**, or press **`a`** (Android) / **`i`** (iOS).
+- When Metro starts, press **`a`** to launch **Expo Go** on the Android emulator (or press **`r`** to reload). *(A transient boot-time `Unable to connect to adb daemon on port: 5037` warning in the emulator window is normal as long as `* daemon started successfully` appears and `adb devices` lists `device`.)*
 
 ### Mobile Tabs & Offline-First Behavior
-- **HOME:** Shows tenant branding header, Today's Profit, pending offline mutation count, conflict count, and **Sync Queued Entries Now**.
-- **POS:** Search cached catalog (`local_items`), add items, and issue receipts offline with a client-generated `Idempotency-Key` and provisional `offline_receipt_ref` queued in `expo-sqlite` (`pending_mutations`).
-- **KHATA:** View customer balances, record offline `PAYMENT_IN` collections, and launch WhatsApp reminders (`wa.me`).
+- **HOME:** Shows tenant branding header, Today's Profit, pending offline mutation count, conflict count, and **Sync Queue & Pull Catalog**.
+- **POS:** Search cached catalog (`local_items`), tap **Refresh Stock** for live quantities, tap **`+ Add / Search Customer`** (under Customer Account) to search or onboard customers in-flow, select **Full Cash**, **Full UPI**, or **Full Khata Credit**, and tap **Finalize Bill (Works Offline)** (`expo-sqlite` queue + `OFFREC-...` receipt preview & WhatsApp/text share).
+- **KHATA:** Shows **Total Khata Credit Receivable** across all customers (initialized automatically with any customer selected/created on **POS**), records **You Got (-Due)** / **You Gave (+Udhaar)** entries, and launches WhatsApp reminders (`wa.me`).
 - **CONFLICTS:** Non-blocking conflict quarantine (`sync_conflicts`). When syncing with `X-Offline-Origin: true`, any `4xx` server rejection (such as stock shortage or credit-limit conflict) moves only that entry into `sync_conflicts` so subsequent offline sales/payments continue syncing without stalling.
 
 ---

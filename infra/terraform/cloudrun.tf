@@ -494,15 +494,15 @@ resource "google_cloud_run_v2_service" "reporting_service" {
 }
 
 resource "google_cloud_run_v2_service_iam_member" "internal_invoker" {
-  for_each = toset([
-    google_cloud_run_v2_service.audit_service.name,
-    google_cloud_run_v2_service.tenant_service.name,
-    google_cloud_run_v2_service.iam_service.name,
-    google_cloud_run_v2_service.inventory_service.name,
-    google_cloud_run_v2_service.khatabook_service.name,
-    google_cloud_run_v2_service.sales_service.name,
-    google_cloud_run_v2_service.reporting_service.name
-  ])
+  for_each = {
+    "khata-audit-service"     = google_cloud_run_v2_service.audit_service.name
+    "khata-tenant-service"    = google_cloud_run_v2_service.tenant_service.name
+    "khata-iam-service"       = google_cloud_run_v2_service.iam_service.name
+    "khata-inventory-service" = google_cloud_run_v2_service.inventory_service.name
+    "khata-khatabook-service" = google_cloud_run_v2_service.khatabook_service.name
+    "khata-sales-service"     = google_cloud_run_v2_service.sales_service.name
+    "khata-reporting-service" = google_cloud_run_v2_service.reporting_service.name
+  }
   project  = var.project_id
   location = var.region
   name     = each.value
@@ -620,10 +620,10 @@ resource "google_cloud_run_v2_service" "web_frontend" {
 }
 
 resource "google_cloud_run_v2_service_iam_member" "public_edge_invoker" {
-  for_each = toset([
-    google_cloud_run_v2_service.gateway_bff.name,
-    google_cloud_run_v2_service.web_frontend.name
-  ])
+  for_each = {
+    "khata-gateway-bff"  = google_cloud_run_v2_service.gateway_bff.name
+    "khata-web-frontend" = google_cloud_run_v2_service.web_frontend.name
+  }
   project  = var.project_id
   location = var.region
   name     = each.value

@@ -128,25 +128,32 @@ gcloud services enable `
 
 Google Cloud Run pulls `docker.io/...` images through `mirror.gcr.io`, which can return `not found` if Docker Hub rate-limits shared mirror IPs. Mirroring your release tag into a regional **Artifact Registry** repository in `asia-south1` avoids external mirror failures and speeds up Cloud Run cold pulls:
 
-```powershell
-# 1. Enable Artifact Registry and create a regional Docker repo (run once per project)
-gcloud services enable artifactregistry.googleapis.com
-gcloud artifacts repositories create khata-erp --repository-format=docker --location=asia-south1
-gcloud auth configure-docker asia-south1-docker.pkg.dev --quiet
+1. **Check that CI/CD pushed your release tag to Docker Hub:**
+   ```powershell
+   (Invoke-RestMethod "https://hub.docker.com/v2/repositories/bkojha/khata-erp-web/tags?page_size=5").results | Select-Object name, last_updated
+   ```
+2. **Enable Artifact Registry and create a regional Docker repo (run once per project or after teardown):**
+   ```powershell
+   $PROJECT_ID = "khata-erp-staging-bipin" # replace with your Project ID
+   $TAG = "main" # or an immutable build tag such as main-2bb005f
+   $AR_REPO = "asia-south1-docker.pkg.dev/$PROJECT_ID/khata-erp"
 
-# 2. Mirror all 9 images from Docker Hub (requires Docker Desktop running locally)
-$TAG = "main" # or an immutable build tag such as main-078f5a9
-$AR_REPO = "asia-south1-docker.pkg.dev/$PROJECT_ID/khata-erp"
-$services = @("web", "gateway-bff", "tenant-service", "iam-service", "inventory-service", "sales-service", "khatabook-service", "reporting-service", "audit-service")
+   gcloud config set project $PROJECT_ID
+   gcloud services enable artifactregistry.googleapis.com
+   gcloud artifacts repositories create khata-erp --repository-format=docker --location=asia-south1
+   gcloud auth configure-docker asia-south1-docker.pkg.dev --quiet
 
-foreach ($svc in $services) {
-  $src = "docker.io/bkojha/khata-erp-$($svc):$TAG"
-  $dst = "$AR_REPO/khata-erp-$($svc):$TAG"
-  docker pull $src ; if ($LASTEXITCODE -ne 0) { break }
-  docker tag $src $dst ; if ($LASTEXITCODE -ne 0) { break }
-  docker push $dst ; if ($LASTEXITCODE -ne 0) { break }
-}
-```
+   # Mirror all 9 images from Docker Hub (requires Docker Desktop running locally)
+   $services = @("web", "gateway-bff", "tenant-service", "iam-service", "inventory-service", "sales-service", "khatabook-service", "reporting-service", "audit-service")
+
+   foreach ($svc in $services) {
+     $src = "docker.io/bkojha/khata-erp-$($svc):$TAG"
+     $dst = "$AR_REPO/khata-erp-$($svc):$TAG"
+     docker pull $src ; if ($LASTEXITCODE -ne 0) { break }
+     docker tag $src $dst ; if ($LASTEXITCODE -ne 0) { break }
+     docker push $dst ; if ($LASTEXITCODE -ne 0) { break }
+   }
+   ```
 
 ---
 
@@ -174,11 +181,31 @@ function New-HexSecret {
   ($bytes | ForEach-Object { $_.ToString("x2") }) -join ""
 }
 
+$ATLAS_URI = (Select-String -Path .env -Pattern '^MONGODB_URI=').Line -replace '^MONGODB_URI=', ''
 Set-KhataSecret "khata-jwt-signing-key" (New-HexSecret)
 Set-KhataSecret "khata-internal-auth-secret" (New-HexSecret)
 Set-KhataSecret "khata-hmac-blind-index-key" (New-HexSecret)
-Set-KhataSecret "khata-mongodb-atlas-uri" "mongodb+srv://USER:PASS@CLUSTER.mongodb.net/khata_erp?retryWrites=true&w=majority"
+Set-KhataSecret "khata-mongodb-atlas-uri" $ATLAS_URI
 Set-KhataSecret "khata-notification-provider-token" "placeholder-notification-token"
+
+# 2b. Only if re-deploying to an existing project after an earlier `terraform destroy`:
+# GCP Cloud KMS KeyRings cannot be deleted, and their key version enters KEY_DESTROY_SCHEDULED.
+# Import the existing KeyRing/Key and create an enabled primary key version before running `apply`:
+terraform "-chdir=infra/terraform" import `
+  "-var=project_id=$PROJECT_ID" `
+  google_kms_key_ring.erp_keyring `
+  "projects/$PROJECT_ID/locations/asia-south1/keyRings/khata-erp-keyring"
+
+terraform "-chdir=infra/terraform" import `
+  "-var=project_id=$PROJECT_ID" `
+  google_kms_crypto_key.cmek `
+  "projects/$PROJECT_ID/locations/asia-south1/keyRings/khata-erp-keyring/cryptoKeys/khata-erp-cmek"
+
+gcloud kms keys versions create `
+  --location=asia-south1 `
+  --keyring=khata-erp-keyring `
+  --key=khata-erp-cmek `
+  --primary
 
 # 3. Preview and deploy Cloud Run services, Redis, VPC Connector, Cloud NAT, Pub/Sub & Global LB
 $EDGE_IP = (gcloud compute addresses describe khata-erp-global-ip --global --format="value(address)")
@@ -211,7 +238,7 @@ curl.exe -i "http://$EDGE_IP/api/v1/tenants/resolve?code=test"
 curl.exe -I "http://$EDGE_IP/"
 ```
 
-Then run the browser QA suite in [staging_ui_tester_guide.md](./staging_ui_tester_guide.md) against `http://$EDGE_IP`.
+Then run the browser QA suite in [staging_ui_tester_guide.md](./staging_ui_tester_guide.md) against `http://$EDGE_IP` *(and on `@khata/mobile`, set **Gateway API URL** on the Sign In screen to `http://$EDGE_IP` to test mobile against GCP staging)*.
 
 ---
 
@@ -232,6 +259,14 @@ Main hourly cost drivers while staging runs:
 ## 9. Tear Down Staging Resources & Verify Zero Billing
 
 ```powershell
+# 0. Ensure variables are set (safe to run in a brand-new PowerShell window)
+$PROJECT_ID = "khata-erp-staging-bipin" # replace with your Project ID
+$TAG = "main"                           # match the tag you deployed (e.g. main-2bb005f)
+$AR_REPO = "asia-south1-docker.pkg.dev/$PROJECT_ID/khata-erp"
+$EDGE_IP = (gcloud compute addresses describe khata-erp-global-ip --global --format="value(address)")
+
+gcloud config set project $PROJECT_ID
+
 # 1. Destroy all Terraform-managed resources
 terraform "-chdir=infra/terraform" destroy `
   "-var=project_id=$PROJECT_ID" `
@@ -243,11 +278,12 @@ terraform "-chdir=infra/terraform" destroy `
 # 2. Delete the Artifact Registry repository created outside Terraform
 gcloud artifacts repositories delete khata-erp --location=asia-south1 --quiet
 
-# 3. Verify 0 billable resources remain
+# 3. Verify 0 billable resources remain (all commands should return "Listed 0 items.")
 gcloud run services list --region=asia-south1
 gcloud redis instances list --region=asia-south1
 gcloud compute networks vpc-access connectors list --region=asia-south1
 gcloud compute forwarding-rules list --global
+gcloud compute addresses list --global
 gcloud artifacts repositories list --location=asia-south1
 ```
 

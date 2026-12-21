@@ -134,7 +134,7 @@
    - **GST (bps):** `500` *(5%)*
    - Submit the form and verify `Cotton Kurti` appears in **SKU Catalog** with stock `10 pcs`.
 6. Under **Suppliers**, add a supplier (e.g., `Surat Textiles`, Phone `9811100001`, State `27`).
-7. Under **Record Purchase Bill (WAC Recalculation)**, record a purchase of `5` units (`5000` milli-qty) at cost `320` Rs for `Cotton Kurti` and verify stock increases to `15 pcs` and WAC updates.
+7. Under **Record Purchase Bill (WAC Recalculation)**, record a purchase of `5` units (`Qty (pcs)`: `5`) at `Unit Cost (INR)`: `320` for `Cotton Kurti` (leaving **Supplier Invoice #** blank or entering `INV-001`) and verify stock increases to `15 pcs`, WAC updates, and the bill row appears in **Recent Purchase Bills** with an auto-generated `PUR/...` Bill #.
 
 **Expected Result:**
 - Item, supplier, and purchase bill persist after page refresh (`F5`).
