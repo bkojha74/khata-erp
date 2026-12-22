@@ -22,8 +22,12 @@ var (
 	ErrRefreshTokenInvalid      = errors.New("refresh token invalid, expired, or reused")
 	ErrSupportConsentInvalid    = errors.New("valid tenant support consent is required")
 	ErrWorkspaceSelectionNeeded = errors.New("multiple workspaces match; select a tenant_code")
+	ErrNoWorkspaceAssigned      = errors.New("account registered, but not yet assigned to any workspace; ask a Tenant Admin to add your email in Company & Users or use Onboard Business")
+	ErrMembershipPending        = errors.New("your account is pending approval by your Workspace Admin")
+	ErrMembershipSuspended      = errors.New("your workspace access is suspended; contact your Workspace Admin")
 	ErrMFARequired              = errors.New("valid MFA TOTP code required")
 	ErrMFAEnrollmentRequired    = errors.New("MFA enrollment required for admin/platform account")
+	ErrTenantAdminRestricted    = errors.New("only the application owner can create or manage TENANT_ADMIN accounts")
 )
 
 type Repository interface {
@@ -50,9 +54,14 @@ type Repository interface {
 }
 
 type RegisterUserInput struct {
+	Name         string `json:"name,omitempty"`
 	Email        string `json:"email"`
 	Phone        string `json:"phone"`
 	Password     string `json:"password"`
+	PostalCode   string `json:"postal_code,omitempty"`
+	City         string `json:"city,omitempty"`
+	Address      string `json:"address,omitempty"`
+	AccountType  string `json:"account_type,omitempty"`
 	PlatformRole string `json:"platform_role,omitempty"`
 }
 
@@ -66,6 +75,7 @@ type AddMemberInput struct {
 	Password    string   `json:"password,omitempty"`
 	BranchIDs   []string `json:"branch_ids"`
 	RoleName    string   `json:"role_name"`
+	Status      string   `json:"status,omitempty"`
 }
 
 type LoginInput struct {
@@ -78,12 +88,26 @@ type LoginInput struct {
 }
 
 type LoginResult struct {
-	AccessToken        string                    `json:"access_token,omitempty"`
-	RefreshToken       string                    `json:"refresh_token,omitempty"`
-	ExpiresInSeconds   int64                     `json:"expires_in_seconds,omitempty"`
-	NeedsWorkspacePick bool                      `json:"needs_workspace_selection,omitempty"`
-	Workspaces         []domain.TenantMembership `json:"workspaces,omitempty"`
-	ActiveWorkspace    *domain.TenantMembership  `json:"active_workspace,omitempty"`
+	AccessToken         string                    `json:"access_token,omitempty"`
+	RefreshToken        string                    `json:"refresh_token,omitempty"`
+	ExpiresInSeconds    int64                     `json:"expires_in_seconds,omitempty"`
+	NeedsWorkspacePick  bool                      `json:"needs_workspace_selection,omitempty"`
+	NeedsWorkspaceSetup bool                      `json:"needs_workspace_setup,omitempty"`
+	SetupReason         string                    `json:"setup_reason,omitempty"`
+	SetupToken          string                    `json:"setup_token,omitempty"`
+	UserID              string                    `json:"user_id,omitempty"`
+	TenantID            string                    `json:"tenant_id,omitempty"`
+	TenantCode          string                    `json:"tenant_code,omitempty"`
+	RoleName            string                    `json:"role_name,omitempty"`
+	Permissions         []string                  `json:"permissions,omitempty"`
+	UserName            string                    `json:"user_name,omitempty"`
+	UserEmail           string                    `json:"user_email,omitempty"`
+	UserPhone           string                    `json:"user_phone,omitempty"`
+	UserPostalCode      string                    `json:"user_postal_code,omitempty"`
+	UserCity            string                    `json:"user_city,omitempty"`
+	UserAddress         string                    `json:"user_address,omitempty"`
+	Workspaces          []domain.TenantMembership `json:"workspaces,omitempty"`
+	ActiveWorkspace     *domain.TenantMembership  `json:"active_workspace,omitempty"`
 }
 
 type SessionRevoker interface {
@@ -141,10 +165,19 @@ func (s *Service) RegisterUser(ctx context.Context, in RegisterUserInput) (domai
 	}
 	email := strings.ToLower(strings.TrimSpace(in.Email))
 	phone := strings.TrimSpace(in.Phone)
+	acctType := strings.ToUpper(strings.TrimSpace(in.AccountType))
+	if acctType != "CUSTOMER" {
+		acctType = ""
+	}
 	u := domain.User{
 		UserID:       ulid.New(),
+		Name:         strings.TrimSpace(in.Name),
 		Email:        email,
 		Phone:        phone,
+		PostalCode:   strings.TrimSpace(in.PostalCode),
+		City:         strings.TrimSpace(in.City),
+		Address:      strings.TrimSpace(in.Address),
+		AccountType:  acctType,
 		PasswordHash: hash,
 		PlatformRole: prole,
 		TokenVersion: 1,
@@ -224,6 +257,13 @@ func (s *Service) resolveOrCreateMemberUser(ctx context.Context, in AddMemberInp
 }
 
 func (s *Service) AddMembership(ctx context.Context, in AddMemberInput) (domain.TenantMembership, error) {
+	in.RoleName = strings.TrimSpace(in.RoleName)
+	sc, ctxErr := tenant.FromContext(ctx)
+	isPlatformOwner := ctxErr == nil && sc.PlatformRole == "SOFTWARE_MANAGER"
+	if ctxErr == nil && strings.EqualFold(in.RoleName, "TENANT_ADMIN") && !isPlatformOwner {
+		return domain.TenantMembership{}, ErrTenantAdminRestricted
+	}
+
 	roles, err := s.repo.ListRolesByTenant(ctx, in.TenantID)
 	if err != nil {
 		return domain.TenantMembership{}, err
@@ -261,6 +301,9 @@ func (s *Service) AddMembership(ctx context.Context, in AddMemberInput) (domain.
 	for _, em := range existing {
 		if em.UserID == user.UserID {
 			isExisting = true
+			if ctxErr == nil && !isPlatformOwner && strings.EqualFold(em.RoleName, "TENANT_ADMIN") && !strings.EqualFold(in.RoleName, "TENANT_ADMIN") {
+				return domain.TenantMembership{}, ErrTenantAdminRestricted
+			}
 		}
 		if in.CompanyName == "" && em.CompanyName != "" {
 			in.CompanyName = em.CompanyName
@@ -277,6 +320,10 @@ func (s *Service) AddMembership(ctx context.Context, in AddMemberInput) (domain.
 	if len(in.BranchIDs) == 0 {
 		in.BranchIDs = []string{"*"}
 	}
+	memStatus := strings.ToUpper(strings.TrimSpace(in.Status))
+	if memStatus != "PENDING" {
+		memStatus = "ACTIVE"
+	}
 	m := domain.TenantMembership{
 		TenantID:    in.TenantID,
 		TenantCode:  in.TenantCode,
@@ -287,7 +334,7 @@ func (s *Service) AddMembership(ctx context.Context, in AddMemberInput) (domain.
 		BranchIDs:   in.BranchIDs,
 		RoleID:      matchedRole.RoleID,
 		RoleName:    matchedRole.Name,
-		Status:      "ACTIVE",
+		Status:      memStatus,
 		CreatedAt:   time.Now().UTC(),
 	}
 	if err := s.repo.UpsertMembership(ctx, m); err != nil {
@@ -328,8 +375,13 @@ func (s *Service) SetMemberStatus(ctx context.Context, userID, status string) (d
 	if err != nil {
 		return domain.TenantMembership{}, err
 	}
+	sc, ctxErr := tenant.FromContext(ctx)
+	isPlatformOwner := ctxErr == nil && sc.PlatformRole == "SOFTWARE_MANAGER"
 	for _, m := range list {
 		if m.UserID == userID {
+			if ctxErr == nil && !isPlatformOwner && strings.EqualFold(m.RoleName, "TENANT_ADMIN") {
+				return domain.TenantMembership{}, ErrTenantAdminRestricted
+			}
 			m.Status = status
 			if err := s.repo.UpsertMembership(ctx, m); err != nil {
 				return domain.TenantMembership{}, err
@@ -392,7 +444,43 @@ func (s *Service) Login(ctx context.Context, in LoginInput) (LoginResult, error)
 	}
 
 	if len(active) == 0 {
-		return LoginResult{}, ErrMembershipNotFound
+		if u.AccountType == "CUSTOMER" && strings.TrimSpace(in.TenantCode) == "" {
+			return s.issueCustomerSession(u)
+		}
+		setupReason := "NO_WORKSPACE"
+		for _, m := range memberships {
+			if m.Status == "PENDING" {
+				setupReason = "PENDING_APPROVAL"
+				break
+			}
+		}
+		if setupReason == "NO_WORKSPACE" && len(memberships) > 0 {
+			setupReason = "SUSPENDED"
+		}
+		setupTok, tokErr := s.tokens.Sign(auth.Claims{
+			Subject:      u.UserID,
+			TenantID:     "setup",
+			RoleName:     "PENDING_SETUP",
+			TokenVersion: u.TokenVersion,
+			IssuedAt:     time.Now().Unix(),
+			ExpiresAt:    time.Now().Add(10 * time.Minute).Unix(),
+		})
+		if tokErr != nil {
+			return LoginResult{}, tokErr
+		}
+		return LoginResult{
+			NeedsWorkspaceSetup: true,
+			SetupReason:         setupReason,
+			SetupToken:          setupTok,
+			UserID:              u.UserID,
+			UserName:            u.Name,
+			UserEmail:           u.Email,
+			UserPhone:           u.Phone,
+			UserPostalCode:      u.PostalCode,
+			UserCity:            u.City,
+			UserAddress:         u.Address,
+			Workspaces:          memberships,
+		}, nil
 	}
 
 	var chosen *domain.TenantMembership
@@ -420,6 +508,61 @@ func (s *Service) Login(ctx context.Context, in LoginInput) (LoginResult, error)
 		return LoginResult{}, ErrMFAEnrollmentRequired
 	}
 	return s.issueSession(ctx, u, *chosen, in.DeviceID, "")
+}
+
+func (s *Service) issueCustomerSession(u domain.User) (LoginResult, error) {
+	tok, err := s.tokens.Sign(auth.Claims{
+		Subject:      u.UserID,
+		TenantID:     "marketplace",
+		TenantCode:   "marketplace",
+		RoleName:     "CUSTOMER",
+		TokenVersion: u.TokenVersion,
+		Permissions:  []string{"customer:shop"},
+		IssuedAt:     time.Now().Unix(),
+		ExpiresAt:    time.Now().Add(24 * time.Hour).Unix(),
+	})
+	if err != nil {
+		return LoginResult{}, err
+	}
+	return LoginResult{
+		AccessToken:      tok,
+		ExpiresInSeconds: 86400,
+		UserID:           u.UserID,
+		TenantID:         "marketplace",
+		TenantCode:       "marketplace",
+		RoleName:         "CUSTOMER",
+		Permissions:      []string{"customer:shop"},
+		UserName:         u.Name,
+		UserEmail:        u.Email,
+		UserPhone:        u.Phone,
+		UserPostalCode:   u.PostalCode,
+		UserCity:         u.City,
+		UserAddress:      u.Address,
+	}, nil
+}
+
+func (s *Service) EnableCustomerSession(ctx context.Context, userID, name, postalCode, city, address string) (LoginResult, error) {
+	u, err := s.repo.GetUserByID(ctx, userID)
+	if err != nil || !u.Active {
+		return LoginResult{}, ErrUserNotFound
+	}
+	u.AccountType = "CUSTOMER"
+	if n := strings.TrimSpace(name); n != "" {
+		u.Name = n
+	}
+	if p := strings.TrimSpace(postalCode); p != "" {
+		u.PostalCode = p
+	}
+	if c := strings.TrimSpace(city); c != "" {
+		u.City = c
+	}
+	if a := strings.TrimSpace(address); a != "" {
+		u.Address = a
+	}
+	if err := s.repo.UpdateUser(ctx, u); err != nil {
+		return LoginResult{}, err
+	}
+	return s.issueCustomerSession(u)
 }
 
 func (s *Service) SwitchWorkspace(ctx context.Context, userID, targetTenantID, deviceID string) (LoginResult, error) {
@@ -533,13 +676,24 @@ func (s *Service) RevokeUserSessions(ctx context.Context, userID string) error {
 }
 
 func (s *Service) CreateCustomRole(ctx context.Context, name string, perms []string) (domain.Role, error) {
-	tid, err := tenant.MustTenantID(ctx)
+	sc, err := tenant.FromContext(ctx)
 	if err != nil {
 		return domain.Role{}, err
 	}
+	name = strings.TrimSpace(name)
+	if strings.EqualFold(name, "TENANT_ADMIN") {
+		return domain.Role{}, ErrTenantAdminRestricted
+	}
+	if sc.PlatformRole != "SOFTWARE_MANAGER" {
+		for _, p := range perms {
+			if strings.TrimSpace(p) == "*" {
+				return domain.Role{}, ErrTenantAdminRestricted
+			}
+		}
+	}
 	r := domain.Role{
 		RoleID:      ulid.New(),
-		TenantID:    tid,
+		TenantID:    sc.TenantID,
 		Name:        name,
 		IsSystem:    false,
 		Permissions: perms,

@@ -118,6 +118,7 @@ type CreateSaleInput struct {
 	BillDiscountPaise   int64                   `json:"bill_discount_paise,omitempty"`
 	EnableRoundOff      bool                    `json:"enable_round_off,omitempty"`
 	EnforceCreditLimit  bool                    `json:"enforce_credit_limit,omitempty"`
+	AutoFillPaymentMode string                  `json:"auto_fill_payment_mode,omitempty"`
 	Lines               []CreateSaleLineInput   `json:"lines"`
 	Payments            domain.PaymentBreakdown `json:"payments"`
 }
@@ -284,14 +285,15 @@ func (s *Service) CreateSale(ctx context.Context, in CreateSaleInput) (domain.In
 	inv, err := domain.BuildFinalizedInvoiceWithOptions(
 		sc.TenantID, branchID, invNo, in.BusinessDate, in.CustomerID, in.SellerStateCode, in.PlaceOfSupplyState, sc.ActorID,
 		saleReqs, in.Payments, domain.InvoiceOptions{
-			TxnID:             in.TxnID,
-			OfflineReceiptRef: in.OfflineReceiptRef,
-			CustomerGSTIN:     in.CustomerGSTIN,
-			GSTRegime:         in.GSTRegime,
-			BillDiscountPaise: in.BillDiscountPaise,
-			EnableRoundOff:    in.EnableRoundOff,
-			OfflineOrigin:     in.OfflineOrigin,
-			ShiftID:           activeShiftID,
+			TxnID:               in.TxnID,
+			OfflineReceiptRef:   in.OfflineReceiptRef,
+			CustomerGSTIN:       in.CustomerGSTIN,
+			GSTRegime:           in.GSTRegime,
+			BillDiscountPaise:   in.BillDiscountPaise,
+			EnableRoundOff:      in.EnableRoundOff,
+			OfflineOrigin:       in.OfflineOrigin,
+			ShiftID:             activeShiftID,
+			AutoFillPaymentMode: in.AutoFillPaymentMode,
 		},
 	)
 	if err != nil {

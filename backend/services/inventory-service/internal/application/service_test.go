@@ -78,3 +78,60 @@ func TestInventory_PurchaseWAC_ReserveReleaseAndReturn(t *testing.T) {
 		t.Fatalf("expected stock restored to 20000, got %d", items[0].CurrentStockMilli)
 	}
 }
+
+func TestInventory_IsolatesStockByBranch(t *testing.T) {
+	svc := application.NewService(memory.NewRepo(), db.NewMemorySequenceGenerator(), audit.NewMemoryPublisher(), outbox.NewMemoryStore())
+	ctxA := tenant.WithContext(context.Background(), tenant.SecurityContext{
+		TenantID: "ten_1",
+		BranchID: "br_alpha",
+		ActorID:  "usr_1",
+		RoleName: "INVENTORY_MANAGER",
+	})
+	ctxB := tenant.WithContext(context.Background(), tenant.SecurityContext{
+		TenantID: "ten_1",
+		BranchID: "br_beta",
+		ActorID:  "usr_2",
+		RoleName: "CASHIER",
+	})
+
+	itemA, err := svc.CreateItem(ctxA, application.CreateItemInput{
+		SKU:               "RICE-A",
+		Name:              "Alpha Rice",
+		HSNCode:           "1006",
+		GSTRateBps:        0,
+		OpeningStockMilli: 5000,
+		SellingPricePaise: 10000,
+	})
+	if err != nil {
+		t.Fatalf("create branch A item failed: %v", err)
+	}
+
+	itemsA, _ := svc.ListItems(ctxA)
+	itemsB, _ := svc.ListItems(ctxB)
+	if len(itemsA) != 1 || len(itemsB) != 0 {
+		t.Fatalf("expected 1 item in branch A and 0 in branch B, got A=%d B=%d", len(itemsA), len(itemsB))
+	}
+
+	// Branch B inventory management only sees Branch B items, and cannot manually adjust Branch A's item
+	if _, err := svc.AdjustStock(ctxB, application.AdjustStockInput{
+		ItemID:        itemA.ItemID,
+		QtyDeltaMilli: 1000,
+		Type:          "ADJUSTMENT_POS",
+		ReasonCode:    "TEST",
+	}); err != tenant.ErrCrossBranchAccess {
+		t.Fatalf("expected ErrCrossBranchAccess adjusting another branch's item, got %v", err)
+	}
+
+	// POS all-branch lookup at Branch B counter sees Branch A's item and can sell/reserve it cleanly
+	allAtB, _ := svc.SearchItems(ctxB, "", "", true)
+	if len(allAtB) != 1 || allAtB[0].BranchID != "br_alpha" {
+		t.Fatalf("expected all-branch POS lookup to include br_alpha item, got %+v", allAtB)
+	}
+	res, err := svc.ReserveStock(ctxB, application.ReserveStockInput{
+		TxnID: ulid.New(),
+		Lines: []application.ReserveLineInput{{ItemID: itemA.ItemID, QtyMilli: 1000}},
+	})
+	if err != nil || len(res.Lines) != 1 {
+		t.Fatalf("expected POS sale from Branch B counter to reserve Branch A item, got res=%+v err=%v", res, err)
+	}
+}

@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useState } from "react";
 import {
+  formatItemOfferLabel,
   formatMilliQty,
   formatPaiseINR,
   generateIdempotencyKey,
@@ -15,7 +16,7 @@ import { useAuth } from "../../context/AuthContext";
 const UOM_OPTIONS = ["pcs", "bag", "kg", "gm", "ltr", "ml", "box", "pack", "dozen", "meter"];
 
 export default function InventoryPage() {
-  const { api, session } = useAuth();
+  const { api, session, activeBranchId, branches } = useAuth();
   const [items, setItems] = useState<InventoryItem[]>([]);
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
   const [purchases, setPurchases] = useState<PurchaseBill[]>([]);
@@ -37,6 +38,9 @@ export default function InventoryPage() {
   const [reorderQty, setReorderQty] = useState("5");
   const [gstBps, setGstBps] = useState("500");
   const [taxInclusive, setTaxInclusive] = useState(false);
+  const [offerLabel, setOfferLabel] = useState("");
+  const [offerDiscountPct, setOfferDiscountPct] = useState("0");
+  const [offerFlatRs, setOfferFlatRs] = useState("0");
 
   // Edit item modal
   const [editing, setEditing] = useState<InventoryItem | null>(null);
@@ -51,6 +55,9 @@ export default function InventoryPage() {
   const [editPriceRs, setEditPriceRs] = useState("0");
   const [editCostRs, setEditCostRs] = useState("0");
   const [editReorderQty, setEditReorderQty] = useState("0");
+  const [editOfferLabel, setEditOfferLabel] = useState("");
+  const [editOfferDiscountPct, setEditOfferDiscountPct] = useState("0");
+  const [editOfferFlatRs, setEditOfferFlatRs] = useState("0");
   const [editTaxInc, setEditTaxInc] = useState(false);
   const [editActive, setEditActive] = useState(true);
   const [editBusy, setEditBusy] = useState(false);
@@ -98,8 +105,14 @@ export default function InventoryPage() {
   }, [api, session, q]);
 
   useEffect(() => {
+    setItems([]);
+    setPurchases([]);
+    setAdjItemId("");
+    setPurItemId("");
     void load();
-  }, [load]);
+  }, [load, activeBranchId]);
+
+  const activeBranch = branches.find((b) => b.branch_id === activeBranchId);
 
   function openEditModal(it: InventoryItem) {
     const rawUom = (it.uom || "pcs").toLowerCase();
@@ -116,6 +129,9 @@ export default function InventoryPage() {
     setEditPriceRs(String((it.selling_price_paise || 0) / 100));
     setEditCostRs(String((it.wac_cost_paise || 0) / 100));
     setEditReorderQty(String((it.reorder_level_milli || 0) / 1000));
+    setEditOfferLabel(it.offer_label || "");
+    setEditOfferDiscountPct(String((it.offer_discount_bps || 0) / 100));
+    setEditOfferFlatRs(String((it.offer_discount_paise || 0) / 100));
     setEditTaxInc(Boolean(it.tax_inclusive));
     setEditActive(it.active ?? true);
   }
@@ -140,6 +156,9 @@ export default function InventoryPage() {
           selling_price_paise: Math.round(Number(editPriceRs || 0) * 100),
           wac_cost_paise: Math.round(Number(editCostRs || 0) * 100),
           reorder_level_milli: Math.round(Number(editReorderQty || 0) * 1000),
+          offer_label: editOfferLabel.trim(),
+          offer_discount_bps: Math.round(Math.max(0, Number(editOfferDiscountPct || 0)) * 100),
+          offer_discount_paise: Math.round(Math.max(0, Number(editOfferFlatRs || 0)) * 100),
           active: editActive
         },
         generateIdempotencyKey("edtitm")
@@ -168,6 +187,27 @@ export default function InventoryPage() {
 
   return (
     <ErpAppShell>
+      <div
+        className="kh-card"
+        style={{
+          marginBottom: 14,
+          display: "flex",
+          justifyContent: "space-between",
+          alignItems: "center",
+          gap: 10,
+          flexWrap: "wrap",
+          background: "#F0FDFA",
+          borderColor: "#99F6E4"
+        }}
+      >
+        <div style={{ fontSize: 13 }}>
+          <strong>Active Branch Inventory:</strong>{" "}
+          {activeBranch ? `${activeBranch.name} (State ${activeBranch.state_code})` : activeBranchId}
+        </div>
+        <div style={{ fontSize: 12, color: "var(--brand-muted)" }}>
+          SKUs and purchase bills shown below are isolated to this branch.
+        </div>
+      </div>
       {msg && <div className="kh-card" style={{ marginBottom: 14 }}>{msg}</div>}
 
       <div className="kh-grid-2" style={{ marginBottom: 16 }}>
@@ -190,6 +230,9 @@ export default function InventoryPage() {
                   selling_price_paise: Math.round(Number(priceRs || 0) * 100),
                   opening_cost_paise: Math.round(Number(costRs || 0) * 100),
                   reorder_level_milli: Math.round(Number(reorderQty || 0) * 1000),
+                  offer_label: offerLabel.trim() || undefined,
+                  offer_discount_bps: Math.round(Math.max(0, Number(offerDiscountPct || 0)) * 100),
+                  offer_discount_paise: Math.round(Math.max(0, Number(offerFlatRs || 0)) * 100),
                   tax_inclusive: taxInclusive
                 },
                 generateIdempotencyKey("itm")
@@ -197,6 +240,9 @@ export default function InventoryPage() {
               setSku("");
               setName("");
               setBarcode("");
+              setOfferLabel("");
+              setOfferDiscountPct("0");
+              setOfferFlatRs("0");
               setMsg(`Added SKU ${created.sku} (${created.uom})`);
               void load();
             } catch (err) {
@@ -284,6 +330,18 @@ export default function InventoryPage() {
                 <input type="checkbox" checked={taxInclusive} onChange={(e) => setTaxInclusive(e.target.checked)} />
                 Tax-Inclusive Price
               </label>
+            </div>
+            <div>
+              <label style={{ fontSize: 11, fontWeight: 600 }}>Offer Label (optional)</label>
+              <input className="kh-input" placeholder="e.g. Festive Deal, Combo" value={offerLabel} onChange={(e) => setOfferLabel(e.target.value)} />
+            </div>
+            <div>
+              <label style={{ fontSize: 11, fontWeight: 600 }}>Offer Discount %</label>
+              <input type="number" step="0.5" min="0" max="100" className="kh-input" value={offerDiscountPct} onChange={(e) => setOfferDiscountPct(e.target.value)} />
+            </div>
+            <div>
+              <label style={{ fontSize: 11, fontWeight: 600 }}>Flat Offer Discount (INR / unit)</label>
+              <input type="number" step="1" min="0" className="kh-input" value={offerFlatRs} onChange={(e) => setOfferFlatRs(e.target.value)} />
             </div>
           </div>
           <button className="kh-btn" type="submit">
@@ -403,7 +461,14 @@ export default function InventoryPage() {
               <tr key={it.item_id}>
                 <td>{it.sku}</td>
                 <td>
-                  <div style={{ fontWeight: 600 }}>{it.name}</div>
+                  <div style={{ fontWeight: 600, display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
+                    <span>{it.name}</span>
+                    {formatItemOfferLabel(it) && (
+                      <span className="kh-badge" style={{ background: "#FEF3C7", color: "#92400E" }}>
+                        {formatItemOfferLabel(it)}
+                      </span>
+                    )}
+                  </div>
                   <div style={{ fontSize: 11, color: "var(--brand-muted)" }}>
                     {it.category || "General"} • HSN {it.hsn_code || "-"}
                   </div>
@@ -726,6 +791,18 @@ export default function InventoryPage() {
                   <option value="NIL_RATED">NIL_RATED</option>
                   <option value="NON_GST">NON_GST</option>
                 </select>
+              </div>
+              <div>
+                <label style={{ fontSize: 11, fontWeight: 600 }}>Offer Label</label>
+                <input className="kh-input" placeholder="e.g. Weekend 10% Off" value={editOfferLabel} onChange={(e) => setEditOfferLabel(e.target.value)} />
+              </div>
+              <div>
+                <label style={{ fontSize: 11, fontWeight: 600 }}>Offer Discount %</label>
+                <input type="number" step="0.5" min="0" max="100" className="kh-input" value={editOfferDiscountPct} onChange={(e) => setEditOfferDiscountPct(e.target.value)} />
+              </div>
+              <div>
+                <label style={{ fontSize: 11, fontWeight: 600 }}>Flat Offer Discount (INR)</label>
+                <input type="number" step="1" min="0" className="kh-input" value={editOfferFlatRs} onChange={(e) => setEditOfferFlatRs(e.target.value)} />
               </div>
               <div style={{ display: "flex", gap: 14, alignItems: "center", gridColumn: "1 / -1", fontSize: 12 }}>
                 <label style={{ display: "flex", gap: 6, alignItems: "center" }}>

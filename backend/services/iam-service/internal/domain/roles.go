@@ -15,7 +15,7 @@ var BuiltInRoles = map[string][]string{
 	"CASHIER": {
 		"inventory:item:read", "sales:invoice:create", "sales:invoice:read",
 		"sales:shift:manage", "sales:return:create",
-		"khatabook:customer:read", "khatabook:entry:create",
+		"khatabook:customer:read", "khatabook:entry:create", "notifications:read",
 	},
 	"ACCOUNTANT": {
 		"inventory:item:read", "inventory:cost:read", "sales:invoice:read",
@@ -27,8 +27,13 @@ var BuiltInRoles = map[string][]string{
 
 type User struct {
 	UserID            string    `json:"user_id" bson:"_id"`
+	Name              string    `json:"name,omitempty" bson:"name,omitempty"`
 	Email             string    `json:"email" bson:"email,omitempty"`
 	Phone             string    `json:"phone" bson:"phone,omitempty"`
+	PostalCode        string    `json:"postal_code,omitempty" bson:"postal_code,omitempty"`
+	City              string    `json:"city,omitempty" bson:"city,omitempty"`
+	Address           string    `json:"address,omitempty" bson:"address,omitempty"`
+	AccountType       string    `json:"account_type,omitempty" bson:"account_type,omitempty"` // CUSTOMER | STAFF | ""
 	EmailHash         string    `json:"-" bson:"email_hash,omitempty"`
 	PhoneHash         string    `json:"-" bson:"phone_hash,omitempty"`
 	PhoneSearchTokens []string  `json:"-" bson:"phone_search_tokens,omitempty"`

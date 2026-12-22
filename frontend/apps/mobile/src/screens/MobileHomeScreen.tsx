@@ -3,12 +3,22 @@ import { ScrollView, Text, TouchableOpacity, View } from "react-native";
 import { formatPaiseINR, type TenantBranding, type WorkspaceMembership } from "@khata/shared-types";
 import { buildThemeTokens } from "@khata/theme-tokens";
 
+export type MobileTab = "HOME" | "POS" | "ORDERS" | "KHATA" | "STOCK" | "ADMIN" | "CONFLICTS";
+
 export interface MobileHomeProps {
   branding: TenantBranding;
   userRole?: string;
+  canSeeProfit?: boolean;
+  canManageOrders?: boolean;
+  canManageInventory?: boolean;
+  canManageAdmin?: boolean;
   workspaces?: WorkspaceMembership[];
   activeTenantId?: string;
   todayProfitPaise?: number;
+  todaySalesPaise?: number;
+  todayOrdersCount?: number;
+  monthSalesPaise?: number;
+  monthOrdersCount?: number;
   cachedItemsCount?: number;
   cachedCustomersCount?: number;
   pendingSyncCount?: number;
@@ -17,15 +27,23 @@ export interface MobileHomeProps {
   onSyncNow?: () => void;
   onSwitchWorkspace?: (tenantId: string) => void;
   onSignOut?: () => void;
-  onNavigate?: (tab: "HOME" | "POS" | "KHATA" | "CONFLICTS") => void;
+  onNavigate?: (tab: MobileTab) => void;
 }
 
 export function MobileHomeScreen({
   branding,
   userRole,
+  canSeeProfit = true,
+  canManageOrders = false,
+  canManageInventory = false,
+  canManageAdmin = false,
   workspaces = [],
   activeTenantId,
   todayProfitPaise = 0,
+  todaySalesPaise = 0,
+  todayOrdersCount = 0,
+  monthSalesPaise = 0,
+  monthOrdersCount = 0,
   cachedItemsCount = 0,
   cachedCustomersCount = 0,
   pendingSyncCount = 0,
@@ -41,19 +59,10 @@ export function MobileHomeScreen({
   return (
     <ScrollView style={{ flex: 1, backgroundColor: theme.surface, padding: 16 }}>
       <View style={{ backgroundColor: theme.secondary, padding: 16, borderRadius: 12, marginBottom: 16 }}>
-        <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
-          <View style={{ flex: 1 }}>
-            <Text style={{ color: "#FFFFFF", fontSize: 20, fontWeight: "700" }}>{branding.companyName}</Text>
-            <Text style={{ color: "#CBD5E1", fontSize: 12 }}>
-              Workspace: {branding.tenantCode} {userRole ? `• ${userRole}` : ""}
-            </Text>
-          </View>
-          {onSignOut && (
-            <TouchableOpacity onPress={onSignOut} style={{ backgroundColor: "rgba(255,255,255,0.16)", paddingHorizontal: 10, paddingVertical: 6, borderRadius: 6 }}>
-              <Text style={{ color: "#FFF", fontSize: 12, fontWeight: "600" }}>Sign Out</Text>
-            </TouchableOpacity>
-          )}
-        </View>
+        <Text style={{ color: "#FFFFFF", fontSize: 20, fontWeight: "700" }}>{branding.companyName}</Text>
+        <Text style={{ color: "#CBD5E1", fontSize: 12 }}>
+          Workspace: {branding.tenantCode} {userRole ? `• ${userRole}` : ""}
+        </Text>
       </View>
 
       {workspaces.length > 1 && onSwitchWorkspace && (
@@ -83,43 +92,90 @@ export function MobileHomeScreen({
         </View>
       )}
 
-      <View style={{ backgroundColor: "#FFFFFF", padding: 16, borderRadius: 12, marginBottom: 14 }}>
-        <Text style={{ color: theme.textPrimary, fontSize: 14 }}>Today&apos;s Net Profit</Text>
-        <Text style={{ color: theme.primary, fontSize: 24, fontWeight: "700" }}>{formatPaiseINR(todayProfitPaise)}</Text>
-      </View>
+      {canSeeProfit ? (
+        <View style={{ backgroundColor: "#FFFFFF", padding: 16, borderRadius: 12, marginBottom: 14 }}>
+          <Text style={{ color: theme.textPrimary, fontSize: 14 }}>Today&apos;s Net Profit</Text>
+          <Text style={{ color: theme.primary, fontSize: 24, fontWeight: "700" }}>{formatPaiseINR(todayProfitPaise)}</Text>
+        </View>
+      ) : (
+        <View style={{ flexDirection: "row", gap: 10, marginBottom: 14 }}>
+          <View style={{ flex: 1, backgroundColor: "#FFFFFF", padding: 14, borderRadius: 12 }}>
+            <Text style={{ color: "#64748B", fontSize: 12, fontWeight: "600" }}>My Today&apos;s Sales</Text>
+            <Text style={{ color: theme.primary, fontSize: 20, fontWeight: "700", marginTop: 4 }}>
+              {formatPaiseINR(todaySalesPaise)}
+            </Text>
+            <Text style={{ color: "#15803D", fontSize: 11, marginTop: 2 }}>{todayOrdersCount} order(s) today</Text>
+          </View>
+          <View style={{ flex: 1, backgroundColor: "#FFFFFF", padding: 14, borderRadius: 12 }}>
+            <Text style={{ color: "#64748B", fontSize: 12, fontWeight: "600" }}>This Month&apos;s Sales</Text>
+            <Text style={{ color: theme.secondary, fontSize: 20, fontWeight: "700", marginTop: 4 }}>
+              {formatPaiseINR(monthSalesPaise)}
+            </Text>
+            <Text style={{ color: "#64748B", fontSize: 11, marginTop: 2 }}>{monthOrdersCount} order(s) month</Text>
+          </View>
+        </View>
+      )}
 
       <View style={{ backgroundColor: "#FFFFFF", padding: 16, borderRadius: 12, marginBottom: 14 }}>
         <Text style={{ color: theme.textPrimary, fontSize: 14, fontWeight: "600" }}>
-          Offline Sync: {pendingSyncCount} queued / {conflictCount} conflicts
+          Store Catalog: {cachedItemsCount} Item(s) • {cachedCustomersCount} Customer(s)
         </Text>
-        <Text style={{ color: "#64748B", fontSize: 12, marginTop: 4 }}>
-          Local SQLite Cache: {cachedItemsCount} SKUs • {cachedCustomersCount} Customers
-        </Text>
+        {(pendingSyncCount > 0 || conflictCount > 0) && (
+          <Text style={{ color: "#B45309", fontSize: 12, marginTop: 4, fontWeight: "600" }}>
+            {pendingSyncCount > 0 ? `${pendingSyncCount} offline bill(s) waiting to sync` : ""}
+            {pendingSyncCount > 0 && conflictCount > 0 ? " • " : ""}
+            {conflictCount > 0 ? `${conflictCount} conflict(s) need review` : ""}
+          </Text>
+        )}
         {syncStatus ? <Text style={{ color: theme.primary, fontSize: 12, marginTop: 6 }}>{syncStatus}</Text> : null}
         {onSyncNow && (
           <TouchableOpacity
             onPress={onSyncNow}
             style={{ marginTop: 10, backgroundColor: theme.primary, padding: 10, borderRadius: 8, alignItems: "center" }}
           >
-            <Text style={{ color: "#FFFFFF", fontWeight: "700" }}>Sync Queue &amp; Pull Catalog</Text>
+            <Text style={{ color: "#FFFFFF", fontWeight: "700" }}>Refresh Catalog &amp; Sync</Text>
           </TouchableOpacity>
         )}
       </View>
 
       {onNavigate && (
-        <View style={{ flexDirection: "row", gap: 8 }}>
+        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, paddingBottom: 24 }}>
           <TouchableOpacity
             onPress={() => onNavigate("POS")}
-            style={{ flex: 1, backgroundColor: theme.primary, padding: 12, borderRadius: 8, alignItems: "center" }}
+            style={{ minWidth: "47%", flex: 1, backgroundColor: theme.primary, padding: 12, borderRadius: 8, alignItems: "center" }}
           >
             <Text style={{ color: "#FFFFFF", fontWeight: "600" }}>Quick POS</Text>
           </TouchableOpacity>
           <TouchableOpacity
             onPress={() => onNavigate("KHATA")}
-            style={{ flex: 1, backgroundColor: theme.secondary, padding: 12, borderRadius: 8, alignItems: "center" }}
+            style={{ minWidth: "47%", flex: 1, backgroundColor: theme.secondary, padding: 12, borderRadius: 8, alignItems: "center" }}
           >
             <Text style={{ color: "#FFFFFF", fontWeight: "600" }}>Khatabook</Text>
           </TouchableOpacity>
+          {canManageOrders && (
+            <TouchableOpacity
+              onPress={() => onNavigate("ORDERS")}
+              style={{ minWidth: "47%", flex: 1, backgroundColor: "#1D4ED8", padding: 12, borderRadius: 8, alignItems: "center" }}
+            >
+              <Text style={{ color: "#FFFFFF", fontWeight: "600" }}>Online Orders</Text>
+            </TouchableOpacity>
+          )}
+          {canManageInventory && (
+            <TouchableOpacity
+              onPress={() => onNavigate("STOCK")}
+              style={{ minWidth: "47%", flex: 1, backgroundColor: "#0369A1", padding: 12, borderRadius: 8, alignItems: "center" }}
+            >
+              <Text style={{ color: "#FFFFFF", fontWeight: "600" }}>Inventory / Stock</Text>
+            </TouchableOpacity>
+          )}
+          {canManageAdmin && (
+            <TouchableOpacity
+              onPress={() => onNavigate("ADMIN")}
+              style={{ minWidth: "100%", flex: 1, backgroundColor: "#475569", padding: 12, borderRadius: 8, alignItems: "center" }}
+            >
+              <Text style={{ color: "#FFFFFF", fontWeight: "600" }}>Admin: Add Staff, Branches &amp; EOD</Text>
+            </TouchableOpacity>
+          )}
         </View>
       )}
     </ScrollView>

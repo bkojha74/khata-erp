@@ -36,6 +36,18 @@ func RegisterRoutesWithSecret(mux *http.ServeMux, svc *application.Service, tm *
 		_ = json.NewEncoder(w).Encode(t)
 	})
 
+	// Internal storefront discovery endpoint (called by gateway-bff)
+	mux.HandleFunc("GET /internal/v1/marketplace/shops", func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		shops, err := svc.ListMarketplaceShops(r.Context(), q.Get("postal_code"), q.Get("q"))
+		if err != nil {
+			http.Error(w, `{"code":"INTERNAL_ERROR"}`, http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"shops": shops})
+	})
+
 	mux.Handle("POST /internal/v1/tenants", withCtx(auth.RequirePlatformRole("SOFTWARE_MANAGER", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req application.OnboardInput
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -80,6 +92,47 @@ func RegisterRoutesWithSecret(mux *http.ServeMux, svc *application.Service, tm *
 		_ = json.NewEncoder(w).Encode(t)
 	}))))
 
+	mux.Handle("PATCH /internal/v1/tenants/{tenantID}/plan", withCtx(auth.RequirePlatformRole("SOFTWARE_MANAGER", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tid := r.PathValue("tenantID")
+		var body application.UpdatePlanInput
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			http.Error(w, `{"code":"BAD_REQUEST"}`, http.StatusBadRequest)
+			return
+		}
+		t, err := svc.UpdateTenantPlan(r.Context(), tid, body)
+		if err != nil {
+			http.Error(w, `{"code":"BAD_REQUEST","message":"`+err.Error()+`"}`, http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(t)
+	}))))
+
+	mux.Handle("GET /internal/v1/platform/config", withCtx(auth.RequirePlatformRole("SOFTWARE_MANAGER", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cfg, err := svc.GetPlatformConfig(r.Context())
+		if err != nil {
+			http.Error(w, `{"code":"FORBIDDEN","message":"`+err.Error()+`"}`, http.StatusForbidden)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(cfg)
+	}))))
+
+	mux.Handle("PUT /internal/v1/platform/config", withCtx(auth.RequirePlatformRole("SOFTWARE_MANAGER", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body application.UpdatePlatformConfigInput
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			http.Error(w, `{"code":"BAD_REQUEST"}`, http.StatusBadRequest)
+			return
+		}
+		cfg, err := svc.UpdatePlatformConfig(r.Context(), body)
+		if err != nil {
+			http.Error(w, `{"code":"BAD_REQUEST","message":"`+err.Error()+`"}`, http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(cfg)
+	}))))
+
 	mux.Handle("GET /api/v1/tenant/branding", withCtx(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		tid, err := tenant.MustTenantID(r.Context())
 		if err != nil {
@@ -101,12 +154,15 @@ func RegisterRoutesWithSecret(mux *http.ServeMux, svc *application.Service, tm *
 			http.Error(w, `{"code":"UNAUTHORIZED"}`, http.StatusUnauthorized)
 			return
 		}
-		var b domain.Branding
-		if err := json.NewDecoder(r.Body).Decode(&b); err != nil {
+		var body struct {
+			domain.Branding
+			CompanyName string `json:"company_name"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			http.Error(w, `{"code":"BAD_REQUEST"}`, http.StatusBadRequest)
 			return
 		}
-		t, err := svc.Rebrand(r.Context(), tid, b)
+		t, err := svc.Rebrand(r.Context(), tid, body.Branding, body.CompanyName)
 		if err != nil {
 			http.Error(w, `{"code":"NOT_FOUND","message":"`+err.Error()+`"}`, http.StatusNotFound)
 			return
@@ -171,6 +227,27 @@ func RegisterRoutesWithSecret(mux *http.ServeMux, svc *application.Service, tm *
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(b)
+	}))))
+
+	mux.Handle("PATCH /api/v1/tenant/branches/{branchID}", withCtx(auth.RequirePermission("tenant:admin:manage", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tid, err := tenant.MustTenantID(r.Context())
+		if err != nil {
+			http.Error(w, `{"code":"UNAUTHORIZED"}`, http.StatusUnauthorized)
+			return
+		}
+		branchID := r.PathValue("branchID")
+		var in application.UpdateBranchManagerInput
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			http.Error(w, `{"code":"BAD_REQUEST"}`, http.StatusBadRequest)
+			return
+		}
+		b, err := svc.UpdateBranchManager(r.Context(), tid, branchID, in)
+		if err != nil {
+			http.Error(w, `{"code":"NOT_FOUND","message":"`+err.Error()+`"}`, http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(b)
 	}))))
 

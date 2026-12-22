@@ -18,6 +18,7 @@ type Repo struct {
 	returns   *mongo.Collection
 	shifts    *mongo.Collection
 	conflicts *mongo.Collection
+	orders    *mongo.Collection
 }
 
 func NewRepo(database *mongo.Database) *Repo {
@@ -27,6 +28,7 @@ func NewRepo(database *mongo.Database) *Repo {
 		returns:   database.Collection("sales_returns"),
 		shifts:    database.Collection("cash_shifts"),
 		conflicts: database.Collection("offline_conflicts"),
+		orders:    database.Collection("customer_orders"),
 	}
 }
 
@@ -162,5 +164,39 @@ func (r *Repo) ListConflicts(ctx context.Context, tenantID string) ([]domain.Off
 	}
 	defer func() { _ = cur.Close(ctx) }()
 	var out []domain.OfflineConflict
+	return out, cur.All(ctx, &out)
+}
+
+func (r *Repo) SaveOrder(ctx context.Context, order domain.CustomerOrder) error {
+	_, err := r.orders.ReplaceOne(ctx, bson.M{"_id": order.OrderID, "tenant_id": order.TenantID}, order, options.Replace().SetUpsert(true))
+	return err
+}
+
+func (r *Repo) GetOrder(ctx context.Context, tenantID, orderID string) (domain.CustomerOrder, error) {
+	var ord domain.CustomerOrder
+	err := r.orders.FindOne(ctx, bson.M{"_id": orderID, "tenant_id": tenantID}).Decode(&ord)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return domain.CustomerOrder{}, application.ErrOrderNotFound
+	}
+	return ord, err
+}
+
+func (r *Repo) ListOrdersByTenant(ctx context.Context, tenantID string) ([]domain.CustomerOrder, error) {
+	cur, err := r.orders.Find(ctx, bson.M{"tenant_id": tenantID}, options.Find().SetSort(bson.D{{Key: "created_at", Value: -1}}))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = cur.Close(ctx) }()
+	var out []domain.CustomerOrder
+	return out, cur.All(ctx, &out)
+}
+
+func (r *Repo) ListOrdersByCustomer(ctx context.Context, customerUserID string) ([]domain.CustomerOrder, error) {
+	cur, err := r.orders.Find(ctx, bson.M{"customer_user_id": customerUserID}, options.Find().SetSort(bson.D{{Key: "created_at", Value: -1}}))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = cur.Close(ctx) }()
+	var out []domain.CustomerOrder
 	return out, cur.All(ctx, &out)
 }

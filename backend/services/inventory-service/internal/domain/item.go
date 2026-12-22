@@ -38,8 +38,11 @@ type Item struct {
 	CurrentStockMilli int64     `json:"current_stock_milli" bson:"current_stock_milli"`
 	ReorderLevelMilli int64     `json:"reorder_level_milli" bson:"reorder_level_milli"`
 	WACCostPaise      int64     `json:"wac_cost_paise" bson:"wac_cost_paise"`
-	SellingPricePaise int64     `json:"selling_price_paise" bson:"selling_price_paise"`
-	TaxInclusive      bool      `json:"tax_inclusive" bson:"tax_inclusive"`
+	SellingPricePaise  int64     `json:"selling_price_paise" bson:"selling_price_paise"`
+	OfferLabel         string    `json:"offer_label,omitempty" bson:"offer_label,omitempty"`
+	OfferDiscountBps   int64     `json:"offer_discount_bps,omitempty" bson:"offer_discount_bps,omitempty"`
+	OfferDiscountPaise int64     `json:"offer_discount_paise,omitempty" bson:"offer_discount_paise,omitempty"`
+	TaxInclusive       bool      `json:"tax_inclusive" bson:"tax_inclusive"`
 	Active            bool      `json:"active" bson:"active"`
 	SchemaVersion     int       `json:"schema_version" bson:"schema_version"`
 	UpdatedAt         time.Time `json:"updated_at" bson:"updated_at"`

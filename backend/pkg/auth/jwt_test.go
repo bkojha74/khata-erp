@@ -62,6 +62,58 @@ func TestTokenManager_AndRBACMiddleware(t *testing.T) {
 	}
 }
 
+func TestTokenManager_BranchHeaderValidation(t *testing.T) {
+	tm := auth.NewTokenManager([]byte("super-secret-test-key"))
+	wildTok, err := tm.Sign(auth.Claims{
+		Subject:     "usr_cashier",
+		TenantID:    "ten_01",
+		BranchID:    "br_01",
+		BranchIDs:   []string{"*"},
+		RoleName:    "CASHIER",
+		Permissions: []string{"inventory:item:read"},
+		IssuedAt:    time.Now().Unix(),
+		ExpiresAt:   time.Now().Add(time.Hour).Unix(),
+	})
+	if err != nil {
+		t.Fatalf("sign failed: %v", err)
+	}
+	restrictedTok, err := tm.Sign(auth.Claims{
+		Subject:     "usr_cashier_2",
+		TenantID:    "ten_01",
+		BranchID:    "br_01",
+		BranchIDs:   []string{"br_01"},
+		RoleName:    "CASHIER",
+		Permissions: []string{"inventory:item:read"},
+		IssuedAt:    time.Now().Unix(),
+		ExpiresAt:   time.Now().Add(time.Hour).Unix(),
+	})
+	if err != nil {
+		t.Fatalf("sign failed: %v", err)
+	}
+
+	h := tm.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	reqWild := httptest.NewRequest(http.MethodGet, "/api/v1/inventory/items", nil)
+	reqWild.Header.Set("Authorization", "Bearer "+wildTok)
+	reqWild.Header.Set("X-Branch-ID", "br_02")
+	recWild := httptest.NewRecorder()
+	h.ServeHTTP(recWild, reqWild)
+	if recWild.Code != http.StatusOK {
+		t.Fatalf("expected 200 when wildcard user selects br_02 via X-Branch-ID, got %d", recWild.Code)
+	}
+
+	reqDenied := httptest.NewRequest(http.MethodGet, "/api/v1/inventory/items", nil)
+	reqDenied.Header.Set("Authorization", "Bearer "+restrictedTok)
+	reqDenied.Header.Set("X-Branch-ID", "br_02")
+	recDenied := httptest.NewRecorder()
+	h.ServeHTTP(recDenied, reqDenied)
+	if recDenied.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 when restricted user tries unauthorized X-Branch-ID br_02, got %d", recDenied.Code)
+	}
+}
+
 func TestPBKDF2Hasher_AndOpaqueTokens(t *testing.T) {
 	hasher := auth.NewPBKDF2Hasher(10000)
 	h, err := hasher.Hash("SecretPass#2026")

@@ -9,17 +9,20 @@ import (
 	"github.com/khata-erp/backend/services/tenant-service/internal/domain"
 	"go.mongodb.org/mongo-driver/bson"
 	"go.mongodb.org/mongo-driver/mongo"
+	"go.mongodb.org/mongo-driver/mongo/options"
 )
 
 type Repo struct {
-	col      *mongo.Collection
-	branches *mongo.Collection
+	col            *mongo.Collection
+	branches       *mongo.Collection
+	platformConfig *mongo.Collection
 }
 
 func NewRepo(database *mongo.Database) *Repo {
 	return &Repo{
-		col:      database.Collection("tenants"),
-		branches: database.Collection("branches"),
+		col:            database.Collection("tenants"),
+		branches:       database.Collection("branches"),
+		platformConfig: database.Collection("platform_config"),
 	}
 }
 
@@ -93,4 +96,41 @@ func (r *Repo) ListBranches(ctx context.Context, tenantID string) ([]domain.Bran
 	defer func() { _ = cur.Close(ctx) }()
 	var out []domain.Branch
 	return out, cur.All(ctx, &out)
+}
+
+func (r *Repo) GetBranch(ctx context.Context, tenantID, branchID string) (domain.Branch, error) {
+	var b domain.Branch
+	err := r.branches.FindOne(ctx, bson.M{"_id": branchID, "tenant_id": tenantID}).Decode(&b)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return domain.Branch{}, application.ErrBranchNotFound
+	}
+	return b, err
+}
+
+func (r *Repo) UpdateBranch(ctx context.Context, b domain.Branch) error {
+	res, err := r.branches.ReplaceOne(ctx, bson.M{"_id": b.BranchID, "tenant_id": b.TenantID}, b)
+	if err != nil {
+		return err
+	}
+	if res.MatchedCount == 0 {
+		return application.ErrBranchNotFound
+	}
+	return nil
+}
+
+func (r *Repo) GetPlatformConfig(ctx context.Context) (domain.PlatformConfig, error) {
+	var cfg domain.PlatformConfig
+	err := r.platformConfig.FindOne(ctx, bson.M{"_id": "global"}).Decode(&cfg)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return domain.PlatformConfig{}, application.ErrPlatformConfigNotFound
+	}
+	return cfg, err
+}
+
+func (r *Repo) SavePlatformConfig(ctx context.Context, cfg domain.PlatformConfig) error {
+	if cfg.ConfigID == "" {
+		cfg.ConfigID = "global"
+	}
+	_, err := r.platformConfig.ReplaceOne(ctx, bson.M{"_id": cfg.ConfigID}, cfg, options.Replace().SetUpsert(true))
+	return err
 }

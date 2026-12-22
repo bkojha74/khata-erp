@@ -25,10 +25,63 @@ body {
 .kh-card {
   background: var(--brand-card);
   border: 1px solid var(--brand-border);
-  border-radius: 10px;
+  border-radius: 12px;
   padding: 16px;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
   overflow-x: auto;
   max-width: 100%;
+}
+
+.kh-card-clickable {
+  cursor: pointer;
+  text-align: left;
+  width: 100%;
+  font: inherit;
+  color: inherit;
+  transition: transform 0.14s ease, box-shadow 0.14s ease, border-color 0.14s ease;
+}
+
+.kh-card-clickable:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 6px 16px rgba(15, 23, 42, 0.08);
+  border-color: var(--brand-primary);
+}
+
+.kh-card-clickable:focus-visible {
+  outline: 2px solid var(--brand-primary);
+  outline-offset: 2px;
+}
+
+.kh-card-clickable.is-selected {
+  border-color: var(--brand-primary);
+  box-shadow: 0 0 0 2px rgba(15, 118, 110, 0.22);
+}
+
+.kh-tab-bar {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 16px;
+  border-bottom: 1px solid var(--brand-border);
+  padding-bottom: 10px;
+}
+
+.kh-tab-btn {
+  border: 1px solid var(--brand-border);
+  border-radius: 8px;
+  padding: 7px 14px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  background: #fff;
+  color: var(--brand-muted);
+  transition: all 0.15s ease;
+}
+
+.kh-tab-btn.active {
+  background: var(--brand-primary);
+  border-color: var(--brand-primary);
+  color: #fff;
 }
 
 .kh-btn {
@@ -185,6 +238,19 @@ body {
   align-items: center;
   gap: 10px;
   flex-wrap: wrap;
+}
+
+.kh-cashier-main-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+
+@media (max-width: 1080px) {
+  .kh-cashier-main-grid {
+    grid-template-columns: 1fr;
+  }
 }
 
 @media (max-width: 959px) {
