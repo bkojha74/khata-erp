@@ -170,7 +170,8 @@ func NewGatewayHandler(cfg Config, tm *auth.TokenManager, rev auth.RevocationChe
 	}
 
 	// Public auth & tenant resolution endpoints (strict IP rate-limited against brute-force / credential stuffing)
-	mux.Handle("POST /api/v1/auth/register", authLimit(iamProxy))
+	mux.Handle("POST /api/v1/auth/register", authLimit(handleRegisterUser(cfg)))
+	mux.Handle("POST /api/v1/auth/setup-workspace", authLimit(handleSetupWorkspace(cfg, tm)))
 	mux.Handle("POST /api/v1/auth/onboard", authLimit(handleOnboardClient(cfg)))
 	mux.Handle("POST /api/v1/auth/login", authLimit(iamProxy))
 	mux.Handle("POST /api/v1/auth/refresh", authLimit(iamProxy))
@@ -192,15 +193,27 @@ func NewGatewayHandler(cfg Config, tm *auth.TokenManager, rev auth.RevocationChe
 		r.URL.Path = "/internal/v1/tenants/" + r.URL.Path[len("/api/v1/platform/tenants/"):]
 		tenProxy.ServeHTTP(w, r)
 	})))
+	mux.Handle("/api/v1/platform/config", protect(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.URL.Path = "/internal/v1/platform/config"
+		tenProxy.ServeHTTP(w, r)
+	})))
 
 	// Inventory, Suppliers & Purchases
 	mux.Handle("/api/v1/inventory/", protect(invProxy))
 	mux.Handle("/api/v1/suppliers", protect(invProxy))
 	mux.Handle("/api/v1/purchases", protectIdem(invProxy))
 
+	// Public storefront discovery & customer order routes
+	mux.Handle("GET /api/v1/marketplace/shops", authLimit(handleMarketplaceShops(cfg)))
+	mux.Handle("GET /api/v1/marketplace/shops/{tenantCode}/items", authLimit(handleMarketplaceShopItems(cfg)))
+	mux.Handle("POST /api/v1/marketplace/orders", authLimit(handleMarketplacePlaceOrder(cfg, tm)))
+	mux.Handle("GET /api/v1/marketplace/orders", authLimit(handleMarketplaceMyOrders(cfg, tm)))
+
 	// Sales, Returns, Shifts & Offline Conflicts
 	mux.Handle("/api/v1/sales", protectIdem(salProxy))
 	mux.Handle("/api/v1/sales/", protect(salProxy))
+	mux.Handle("/api/v1/orders", protect(salProxy))
+	mux.Handle("/api/v1/orders/", protect(salProxy))
 
 	// Khatabook Ledgers
 	mux.Handle("/api/v1/khatabook/entries", protectIdem(khaProxy))

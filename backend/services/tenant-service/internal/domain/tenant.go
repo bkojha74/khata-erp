@@ -28,6 +28,7 @@ type TaxProfile struct {
 	GSTIN              string `json:"gstin" bson:"gstin"`
 	LegalName          string `json:"legal_name" bson:"legal_name"`
 	StateCode          string `json:"state_code" bson:"state_code"`
+	PostalCode         string `json:"postal_code,omitempty" bson:"postal_code,omitempty"`
 	GSTEnabled         bool   `json:"gst_enabled" bson:"gst_enabled"`
 	TaxInclusiveRetail bool   `json:"tax_inclusive_retail" bson:"tax_inclusive_retail"`
 	EnableRoundOff     bool   `json:"enable_round_off" bson:"enable_round_off"`
@@ -40,12 +41,39 @@ type Settings struct {
 }
 
 type PlanQuota struct {
-	Tier        string   `json:"tier" bson:"tier"`
-	MaxUsers    int      `json:"max_users" bson:"max_users"`
-	MaxSKUs     int      `json:"max_skus" bson:"max_skus"`
-	MaxBranches int      `json:"max_branches" bson:"max_branches"`
-	StorageMB   int      `json:"storage_mb" bson:"storage_mb"`
-	Features    []string `json:"features" bson:"features"`
+	Tier                 string   `json:"tier" bson:"tier"`
+	SlabLabel            string   `json:"slab_label,omitempty" bson:"slab_label,omitempty"`
+	MonthlyRatePaise     int64    `json:"monthly_rate_paise" bson:"monthly_rate_paise"`
+	AnnualRatePaise      int64    `json:"annual_rate_paise,omitempty" bson:"annual_rate_paise,omitempty"`
+	ExtraBranchRatePaise int64    `json:"extra_branch_rate_paise,omitempty" bson:"extra_branch_rate_paise,omitempty"`
+	MaxUsers             int      `json:"max_users" bson:"max_users"`
+	MaxSKUs              int      `json:"max_skus" bson:"max_skus"`
+	MaxBranches          int      `json:"max_branches" bson:"max_branches"`
+	StorageMB            int      `json:"storage_mb" bson:"storage_mb"`
+	Features             []string `json:"features" bson:"features"`
+}
+
+type PricingSlab struct {
+	Tier                 string   `json:"tier" bson:"tier"`
+	Label                string   `json:"label" bson:"label"`
+	MonthlyRatePaise     int64    `json:"monthly_rate_paise" bson:"monthly_rate_paise"`
+	AnnualRatePaise      int64    `json:"annual_rate_paise" bson:"annual_rate_paise"`
+	ExtraBranchRatePaise int64    `json:"extra_branch_rate_paise" bson:"extra_branch_rate_paise"`
+	MaxUsers             int      `json:"max_users" bson:"max_users"`
+	MaxSKUs              int      `json:"max_skus" bson:"max_skus"`
+	MaxBranches          int      `json:"max_branches" bson:"max_branches"`
+	StorageMB            int      `json:"storage_mb" bson:"storage_mb"`
+	Features             []string `json:"features" bson:"features"`
+}
+
+// PlatformConfig holds SaaS-wide governance settings controlled exclusively by SOFTWARE_MANAGER.
+type PlatformConfig struct {
+	ConfigID                 string        `json:"config_id" bson:"_id"`
+	DefaultMaxBranches       int           `json:"default_max_branches" bson:"default_max_branches"`
+	EnforceGlobalBranchLimit bool          `json:"enforce_global_branch_limit" bson:"enforce_global_branch_limit"`
+	Slabs                    []PricingSlab `json:"slabs" bson:"slabs"`
+	UpdatedAt                time.Time     `json:"updated_at" bson:"updated_at"`
+	UpdatedBy                string        `json:"updated_by,omitempty" bson:"updated_by,omitempty"`
 }
 
 // Tenant represents an isolated SaaS client organization.
@@ -71,12 +99,15 @@ type Tenant struct {
 
 // Branch represents a physical store or warehouse under a tenant.
 type Branch struct {
-	BranchID  string    `json:"branch_id" bson:"_id"`
-	TenantID  string    `json:"tenant_id" bson:"tenant_id"`
-	Name      string    `json:"name" bson:"name"`
-	Code      string    `json:"code" bson:"code"`
-	StateCode string    `json:"state_code" bson:"state_code"`
-	IsDefault bool      `json:"is_default" bson:"is_default"`
-	Address   string    `json:"address,omitempty" bson:"address,omitempty"`
-	CreatedAt time.Time `json:"created_at" bson:"created_at"`
+	BranchID      string    `json:"branch_id" bson:"_id"`
+	TenantID      string    `json:"tenant_id" bson:"tenant_id"`
+	Name          string    `json:"name" bson:"name"`
+	Code          string    `json:"code" bson:"code"`
+	StateCode     string    `json:"state_code" bson:"state_code"`
+	IsDefault     bool      `json:"is_default" bson:"is_default"`
+	Address       string    `json:"address,omitempty" bson:"address,omitempty"`
+	ManagerUserID string    `json:"manager_user_id,omitempty" bson:"manager_user_id,omitempty"`
+	ManagerName   string    `json:"manager_name,omitempty" bson:"manager_name,omitempty"`
+	ManagerEmail  string    `json:"manager_email,omitempty" bson:"manager_email,omitempty"`
+	CreatedAt     time.Time `json:"created_at" bson:"created_at"`
 }

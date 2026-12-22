@@ -6,7 +6,7 @@ export interface MobileReceiptSummary {
   receiptRef: string;
   customerName?: string;
   customerPhone?: string;
-  lines: { name: string; qtyMilli: number; unitPricePaise: number }[];
+  lines: { name: string; qtyMilli: number; uom?: string; unitPricePaise: number }[];
   totalPaise: number;
   cashPaise: number;
   digitalPaise: number;
@@ -23,13 +23,14 @@ export function formatThermalReceiptText(rec: MobileReceiptSummary): string {
   ].filter(Boolean);
 
   const items = rec.lines.map(
-    (l) => `${l.name} (${formatMilliQty(l.qtyMilli)}) - ${formatPaiseINR(Math.round((l.unitPricePaise * l.qtyMilli) / 1000))}`
+    (l) =>
+      `${l.name} (${formatMilliQty(l.qtyMilli, l.uom || "")}) @ ${formatPaiseINR(l.unitPricePaise)} - ${formatPaiseINR(Math.round((l.unitPricePaise * l.qtyMilli) / 1000))}`
   );
 
   const footer = [
     "--------------------------------",
-    `TOTAL: ${formatPaiseINR(rec.totalPaise)}`,
-    `Cash: ${formatPaiseINR(rec.cashPaise)} | UPI: ${formatPaiseINR(rec.digitalPaise)} | Khata: ${formatPaiseINR(rec.creditPaise)}`,
+    `Items: ${rec.lines.length} | TOTAL: ${formatPaiseINR(rec.totalPaise)}`,
+    `Cash: ${formatPaiseINR(rec.cashPaise)} | UPI: ${formatPaiseINR(rec.digitalPaise)} | Khata Credit: ${formatPaiseINR(rec.creditPaise)}`,
     rec.branding.invoiceFooter || "Thank you for your business!"
   ];
 

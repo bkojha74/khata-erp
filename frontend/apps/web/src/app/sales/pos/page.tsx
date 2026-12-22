@@ -2,6 +2,8 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  computeCartTotalsPaise,
+  computeItemOfferDiscountPaise,
   computeLinePreviewPaise,
   formatMilliQty,
   formatPaiseINR,
@@ -12,6 +14,8 @@ import {
   type SaleInvoice
 } from "@khata/shared-types";
 import { ErpAppShell } from "../../../components/ErpAppShell";
+import { InvoiceSlipLookupModal } from "../../../components/InvoiceSlipLookupModal";
+import { PosCatalogShelf } from "../../../components/PosCatalogShelf";
 import { useAuth } from "../../../context/AuthContext";
 
 interface CartLine {
@@ -21,11 +25,12 @@ interface CartLine {
 }
 
 export default function PosPage() {
-  const { api, session, branding } = useAuth();
+  const { api, session, branding, taxProfile, branches, activeBranchId } = useAuth();
   const searchRef = useRef<HTMLInputElement>(null);
 
   const [query, setQuery] = useState("");
   const [items, setItems] = useState<InventoryItem[]>([]);
+  const [showSlipLookup, setShowSlipLookup] = useState(false);
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [shifts, setShifts] = useState<CashShift[]>([]);
   const [cart, setCart] = useState<CartLine[]>([]);
@@ -35,6 +40,7 @@ export default function PosPage() {
   const [cashPaise, setCashPaise] = useState(0);
   const [digitalPaise, setDigitalPaise] = useState(0);
   const [creditPaise, setCreditPaise] = useState(0);
+  const [billDiscountRs, setBillDiscountRs] = useState("0");
   const [enforceCredit, setEnforceCredit] = useState(true);
   const [openingFloat, setOpeningFloat] = useState("1000");
   const [countedCash, setCountedCash] = useState("0");
@@ -73,7 +79,7 @@ export default function PosPage() {
     if (!session?.access_token) return;
     try {
       const [itRes, cuRes, shRes] = await Promise.allSettled([
-        api.listItems({ limit: 100 }),
+        api.listItems({ limit: 200, all_branches: true }),
         api.listCustomers(),
         api.listShifts()
       ]);
@@ -86,27 +92,31 @@ export default function PosPage() {
   }, [api, session]);
 
   useEffect(() => {
+    setCart([]);
+    setItems([]);
     void loadData();
-  }, [loadData]);
+  }, [loadData, activeBranchId]);
 
-  const totals = useMemo(() => {
-    let taxable = 0;
-    let tax = 0;
-    let grand = 0;
-    for (const ln of cart) {
-      const p = computeLinePreviewPaise({
-        qtyMilli: ln.qtyMilli,
-        unitPricePaise: ln.item.selling_price_paise,
-        discountPaise: ln.discountPaise,
-        gstRateBps: ln.item.gst_rate_bps,
-        taxInclusive: ln.item.tax_inclusive
-      });
-      taxable += p.taxablePaise;
-      tax += p.taxPaise;
-      grand += p.totalPaise;
-    }
-    return { taxable, tax, grand };
-  }, [cart]);
+  const billDiscountPaise = Math.round(Math.max(0, Number(billDiscountRs || 0)) * 100);
+
+  const totals = useMemo(
+    () =>
+      computeCartTotalsPaise({
+        lines: cart.map((ln) => ({
+          qtyMilli: ln.qtyMilli,
+          unitPricePaise: ln.item.selling_price_paise,
+          discountPaise: ln.discountPaise,
+          gstRateBps: ln.item.gst_rate_bps,
+          cessBps: ln.item.cess_bps,
+          taxInclusive: ln.item.tax_inclusive,
+          taxCategory: ln.item.tax_category
+        })),
+        billDiscountPaise,
+        gstRegime: taxProfile?.gst_regime,
+        enableRoundOff: taxProfile?.enable_round_off
+      }),
+    [cart, billDiscountPaise, taxProfile]
+  );
 
   useEffect(() => {
     setCashPaise(totals.grand);
@@ -119,10 +129,18 @@ export default function PosPage() {
       const idx = prev.findIndex((c) => c.item.item_id === item.item_id);
       if (idx >= 0) {
         const copy = [...prev];
-        copy[idx] = { ...copy[idx], qtyMilli: copy[idx].qtyMilli + 1000 };
+        const nextQty = copy[idx].qtyMilli + 1000;
+        copy[idx] = {
+          ...copy[idx],
+          qtyMilli: nextQty,
+          discountPaise: computeItemOfferDiscountPaise(item, nextQty)
+        };
         return copy;
       }
-      return [...prev, { item, qtyMilli: 1000, discountPaise: 0 }];
+      return [
+        ...prev,
+        { item, qtyMilli: 1000, discountPaise: computeItemOfferDiscountPaise(item, 1000) }
+      ];
     });
   }, []);
 
@@ -135,8 +153,11 @@ export default function PosPage() {
         {
           customer_id: customerId || undefined,
           customer_gstin: customerGstin || undefined,
-          seller_state_code: "27",
+          seller_state_code: taxProfile?.state_code || "27",
+          gst_regime: taxProfile?.gst_regime,
+          enable_round_off: taxProfile?.enable_round_off,
           shift_id: activeShift?.shift_id,
+          bill_discount_paise: billDiscountPaise,
           enforce_credit_limit: enforceCredit,
           lines: cart.map((c) => ({
             item_id: c.item.item_id,
@@ -158,14 +179,16 @@ export default function PosPage() {
         generateIdempotencyKey("pos")
       );
       setCart([]);
+      setBillDiscountRs("0");
       setLastReceipt(inv);
       setShowReceipt(true);
       setNotice(`Invoice finalized: ${inv.invoice_number} (${formatPaiseINR(inv.grand_total_paise)})`);
+      window.dispatchEvent(new Event("khata:sales-updated"));
       void loadData();
     } catch (err) {
       setNotice(err instanceof Error ? err.message : "Checkout failed");
     }
-  }, [api, cart, cashPaise, digitalPaise, creditPaise, customerId, customerGstin, enforceCredit, shifts, loadData]);
+  }, [api, cart, billDiscountPaise, cashPaise, digitalPaise, creditPaise, customerId, customerGstin, enforceCredit, shifts, loadData]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -258,12 +281,12 @@ export default function PosPage() {
 
   return (
     <ErpAppShell>
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 14 }}>
-        <div>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 14, flexWrap: "wrap", gap: 10 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
           <strong>POS Counter Terminal</strong>{" "}
           <span className="kh-badge">F2: Search SKU</span> <span className="kh-badge">F9: Checkout</span>
         </div>
-        <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+        <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
           {openShift ? (
             <>
               <span className="kh-badge">Shift Open: Expected {formatPaiseINR(openShift.expected_cash_paise)}</span>
@@ -324,18 +347,39 @@ export default function PosPage() {
         <div className="kh-card">
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
             <h3 style={{ margin: 0 }}>Catalog Search (F2)</h3>
-            <button
-              type="button"
-              className="kh-btn kh-btn-secondary"
-              title="Add new SKU without leaving POS"
-              onClick={() => {
-                setItemErr("");
-                if (query.trim() && !itemName) setItemName(query.trim());
-                setShowAddItem(true);
-              }}
-            >
-              + New Item
-            </button>
+            <div style={{ display: "flex", gap: 6 }}>
+              <button
+                type="button"
+                className="kh-btn kh-btn-secondary"
+                title="Lookup online or cross-branch invoice slip for payment & handover"
+                onClick={() => setShowSlipLookup(true)}
+              >
+                Invoice / Slip Pickup
+              </button>
+              <button
+                type="button"
+                className="kh-btn kh-btn-secondary"
+                title="Refresh latest stock & customers"
+                onClick={() => {
+                  void loadData();
+                  setNotice("Refreshed stock & catalog across all branches.");
+                }}
+              >
+                Refresh Stock
+              </button>
+              <button
+                type="button"
+                className="kh-btn kh-btn-secondary"
+                title="Add new SKU without leaving POS"
+                onClick={() => {
+                  setItemErr("");
+                  if (query.trim() && !itemName) setItemName(query.trim());
+                  setShowAddItem(true);
+                }}
+              >
+                + New Item
+              </button>
+            </div>
           </div>
           <input
             ref={searchRef}
@@ -345,40 +389,13 @@ export default function PosPage() {
             onChange={(e) => setQuery(e.target.value)}
             style={{ marginBottom: 12 }}
           />
-          <table className="kh-table">
-            <thead>
-              <tr>
-                <th>Item</th>
-                <th>Stock</th>
-                <th>Price</th>
-                <th />
-              </tr>
-            </thead>
-            <tbody>
-              {filteredItems.slice(0, 15).map((it) => (
-                <tr key={it.item_id}>
-                  <td>
-                    <div style={{ fontWeight: 600 }}>{it.name}</div>
-                    <div style={{ fontSize: 11, color: "var(--brand-muted)" }}>{it.sku} • {(it.gst_rate_bps / 100).toFixed(0)}% GST</div>
-                  </td>
-                  <td>{formatMilliQty(it.current_stock_milli, it.uom)}</td>
-                  <td>{formatPaiseINR(it.selling_price_paise)}</td>
-                  <td>
-                    <button className="kh-btn" onClick={() => addItemToCart(it)}>
-                      + Add
-                    </button>
-                  </td>
-                </tr>
-              ))}
-              {filteredItems.length === 0 && (
-                <tr>
-                  <td colSpan={4} style={{ color: "var(--brand-muted)" }}>
-                    No matching SKUs loaded.
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
+          <PosCatalogShelf
+            items={filteredItems}
+            branches={branches}
+            onSelectItem={addItemToCart}
+            maxHeight={420}
+            emptyMessage="No matching SKUs loaded."
+          />
         </div>
 
         <div className="kh-card">
@@ -409,7 +426,7 @@ export default function PosPage() {
             </div>
           </div>
 
-          <div style={{ display: "grid", gridTemplateColumns: "1fr auto 1fr", gap: 8, marginBottom: 12 }}>
+          <div className="kh-form-row" style={{ marginBottom: 12 }}>
             <select
               className="kh-select"
               value={customerId}
@@ -466,13 +483,28 @@ export default function PosPage() {
                 });
                 return (
                   <tr key={c.item.item_id}>
-                    <td>{c.item.name}</td>
+                    <td>
+                      <div>{c.item.name}</div>
+                      {c.discountPaise > 0 && (
+                        <div style={{ fontSize: 11, color: "#15803D", fontWeight: 600 }}>
+                          Offer applied: -{formatPaiseINR(c.discountPaise)}
+                        </div>
+                      )}
+                    </td>
                     <td>
                       <button
                         className="kh-btn kh-btn-secondary"
                         onClick={() =>
                           setCart((prev) =>
-                            prev.map((row, i) => (i === idx ? { ...row, qtyMilli: Math.max(1000, row.qtyMilli - 1000) } : row))
+                            prev.map((row, i) => {
+                              if (i !== idx) return row;
+                              const nextQty = Math.max(1000, row.qtyMilli - 1000);
+                              return {
+                                ...row,
+                                qtyMilli: nextQty,
+                                discountPaise: computeItemOfferDiscountPaise(row.item, nextQty)
+                              };
+                            })
                           )
                         }
                       >
@@ -482,7 +514,17 @@ export default function PosPage() {
                       <button
                         className="kh-btn kh-btn-secondary"
                         onClick={() =>
-                          setCart((prev) => prev.map((row, i) => (i === idx ? { ...row, qtyMilli: row.qtyMilli + 1000 } : row)))
+                          setCart((prev) =>
+                            prev.map((row, i) => {
+                              if (i !== idx) return row;
+                              const nextQty = row.qtyMilli + 1000;
+                              return {
+                                ...row,
+                                qtyMilli: nextQty,
+                                discountPaise: computeItemOfferDiscountPaise(row.item, nextQty)
+                              };
+                            })
+                          )
                         }
                       >
                         +
@@ -510,6 +552,24 @@ export default function PosPage() {
                 {formatPaiseINR(totals.taxable)} + {formatPaiseINR(totals.tax)}
               </span>
             </div>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, marginTop: 4 }}>
+              <span>Extra Bill Discount (INR):</span>
+              <input
+                type="number"
+                min="0"
+                step="1"
+                className="kh-input"
+                style={{ width: 110, padding: "4px 8px" }}
+                value={billDiscountRs}
+                onChange={(e) => setBillDiscountRs(e.target.value)}
+              />
+            </div>
+            {(totals.lineSavings > 0 || billDiscountPaise > 0) && (
+              <div style={{ display: "flex", justifyContent: "space-between", color: "#15803D", marginTop: 4 }}>
+                <span>Total Offer / Discount Savings:</span>
+                <span>-{formatPaiseINR(totals.lineSavings + billDiscountPaise)}</span>
+              </div>
+            )}
             <div style={{ display: "flex", justifyContent: "space-between", fontSize: 18, fontWeight: 700, margin: "6px 0 12px" }}>
               <span>Grand Total:</span>
               <span>{formatPaiseINR(totals.grand)}</span>
@@ -541,6 +601,8 @@ export default function PosPage() {
               <button
                 type="button"
                 className="kh-btn kh-btn-secondary"
+                disabled={!customerId}
+                title={customerId ? "Post full amount to customer Khata" : "Select a customer above for Khata credit"}
                 onClick={() => {
                   setCashPaise(0);
                   setDigitalPaise(0);
@@ -550,8 +612,13 @@ export default function PosPage() {
                 Full Khata Credit
               </button>
             </div>
+            {!customerId && (
+              <div style={{ fontSize: 11, color: "#B45309", marginBottom: 8 }}>
+                Select or + New customer above to enable <strong>Full Khata Credit</strong>.
+              </div>
+            )}
 
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 8, marginBottom: 10 }}>
+            <div className="kh-form-row" style={{ marginBottom: 10 }}>
               <div>
                 <label style={{ fontSize: 11 }}>Cash (paise)</label>
                 <input type="number" className="kh-input" value={cashPaise} onChange={(e) => setCashPaise(Number(e.target.value))} />
@@ -614,7 +681,7 @@ export default function PosPage() {
                   required
                 />
               </div>
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 120px", gap: 8 }}>
+              <div className="kh-form-2">
                 <div>
                   <label style={{ fontSize: 12, fontWeight: 600 }}>Phone *</label>
                   <input
@@ -635,7 +702,7 @@ export default function PosPage() {
                   />
                 </div>
               </div>
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 90px", gap: 8 }}>
+              <div className="kh-form-2">
                 <div>
                   <label style={{ fontSize: 12, fontWeight: 600 }}>GSTIN (optional)</label>
                   <input
@@ -698,7 +765,7 @@ export default function PosPage() {
               </button>
             </div>
 
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+            <div className="kh-form-2" style={{ gap: 10 }}>
               <div>
                 <label style={{ fontSize: 11, fontWeight: 600 }}>SKU *</label>
                 <input
@@ -870,6 +937,14 @@ export default function PosPage() {
           </div>
         </div>
       )}
+      <InvoiceSlipLookupModal
+        open={showSlipLookup}
+        onClose={() => setShowSlipLookup(false)}
+        onSettled={(m) => {
+          setNotice(m);
+          void loadData();
+        }}
+      />
     </ErpAppShell>
   );
 }

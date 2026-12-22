@@ -18,6 +18,7 @@ type Repo struct {
 	reservations *mongo.Collection
 	suppliers    *mongo.Collection
 	bills        *mongo.Collection
+	tenants      *mongo.Collection
 }
 
 func NewRepo(database *mongo.Database) *Repo {
@@ -27,6 +28,7 @@ func NewRepo(database *mongo.Database) *Repo {
 		reservations: database.Collection("stock_reservations"),
 		suppliers:    database.Collection("suppliers"),
 		bills:        database.Collection("purchase_bills"),
+		tenants:      database.Collection("tenants"),
 	}
 }
 
@@ -44,11 +46,36 @@ func (r *Repo) GetItem(ctx context.Context, tenantID, itemID string) (domain.Ite
 	return it, err
 }
 
+func (r *Repo) applyBranchFilter(ctx context.Context, q bson.M, tenantID, branchID string) {
+	if branchID == "" {
+		return
+	}
+	if branchID == "default" {
+		q["$or"] = []bson.M{
+			{"branch_id": "default"},
+			{"branch_id": ""},
+			{"branch_id": bson.M{"$exists": false}},
+		}
+		return
+	}
+	var ten struct {
+		DefaultBranchID string `bson:"default_branch_id"`
+	}
+	if r.tenants != nil && r.tenants.FindOne(ctx, bson.M{"_id": tenantID}, options.FindOne().SetProjection(bson.M{"default_branch_id": 1})).Decode(&ten) == nil && ten.DefaultBranchID == branchID {
+		q["$or"] = []bson.M{
+			{"branch_id": branchID},
+			{"branch_id": "default"},
+			{"branch_id": ""},
+			{"branch_id": bson.M{"$exists": false}},
+		}
+		return
+	}
+	q["branch_id"] = branchID
+}
+
 func (r *Repo) ListItems(ctx context.Context, tenantID, branchID string) ([]domain.Item, error) {
 	q := bson.M{"tenant_id": tenantID}
-	if branchID != "" && branchID != "default" {
-		q["branch_id"] = branchID
-	}
+	r.applyBranchFilter(ctx, q, tenantID, branchID)
 	cur, err := r.items.Find(ctx, q)
 	if err != nil {
 		return nil, err
@@ -63,8 +90,9 @@ func (r *Repo) AppendMovement(ctx context.Context, mov domain.StockMovement) err
 	return err
 }
 
-func (r *Repo) ListMovements(ctx context.Context, tenantID, itemID string) ([]domain.StockMovement, error) {
+func (r *Repo) ListMovements(ctx context.Context, tenantID, branchID, itemID string) ([]domain.StockMovement, error) {
 	q := bson.M{"tenant_id": tenantID}
+	r.applyBranchFilter(ctx, q, tenantID, branchID)
 	if itemID != "" {
 		q["item_id"] = itemID
 	}
@@ -120,8 +148,9 @@ func (r *Repo) SavePurchaseBill(ctx context.Context, bill domain.PurchaseBill) e
 	return err
 }
 
-func (r *Repo) ListPurchaseBills(ctx context.Context, tenantID, businessDate string) ([]domain.PurchaseBill, error) {
+func (r *Repo) ListPurchaseBills(ctx context.Context, tenantID, branchID, businessDate string) ([]domain.PurchaseBill, error) {
 	q := bson.M{"tenant_id": tenantID}
+	r.applyBranchFilter(ctx, q, tenantID, branchID)
 	if businessDate != "" {
 		q["business_date"] = businessDate
 	}

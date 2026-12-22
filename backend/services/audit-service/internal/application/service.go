@@ -21,7 +21,7 @@ import (
 )
 
 var (
-	ErrInvalidChannel = errors.New("unsupported notification channel; expected WHATSAPP, SMS, or EMAIL")
+	ErrInvalidChannel = errors.New("unsupported notification channel; expected WHATSAPP, SMS, EMAIL, or IN_APP")
 	ErrEmptyRecipient = errors.New("recipient is required")
 )
 
@@ -53,6 +53,7 @@ const (
 	ChannelWhatsApp NotificationChannel = "WHATSAPP"
 	ChannelSMS      NotificationChannel = "SMS"
 	ChannelEmail    NotificationChannel = "EMAIL"
+	ChannelInApp    NotificationChannel = "IN_APP"
 )
 
 type ReminderInput struct {
@@ -273,7 +274,7 @@ func (s *Service) SendReminder(ctx context.Context, in ReminderInput) (Notificat
 		return NotificationReceipt{}, err
 	}
 	switch in.Channel {
-	case ChannelWhatsApp, ChannelSMS, ChannelEmail:
+	case ChannelWhatsApp, ChannelSMS, ChannelEmail, ChannelInApp:
 	default:
 		return NotificationReceipt{}, fmt.Errorf("%w: %s", ErrInvalidChannel, in.Channel)
 	}

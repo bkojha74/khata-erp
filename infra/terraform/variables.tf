@@ -39,3 +39,15 @@ variable "enable_worm_lock" {
   type        = bool
   default     = false
 }
+
+variable "enable_cloud_armor" {
+  description = "Attach Cloud Armor WAF, Adaptive Protection, and rate-limiting policy to Load Balancer (requires non-zero Cloud Armor CEL/WAF quota; keep false on Free Trial staging)"
+  type        = bool
+  default     = false
+}
+
+variable "enable_deletion_protection" {
+  description = "Protect Cloud Run services from Terraform destroy (keep false for staging teardown; set true for production)"
+  type        = bool
+  default     = false
+}

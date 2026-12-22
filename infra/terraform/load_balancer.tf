@@ -20,7 +20,7 @@ resource "google_compute_backend_service" "gateway_backend" {
   name                  = "khata-gateway-backend"
   protocol              = "HTTPS"
   load_balancing_scheme = "EXTERNAL_MANAGED"
-  security_policy       = google_compute_security_policy.erp_edge_armor.id
+  security_policy       = var.enable_cloud_armor ? google_compute_security_policy.erp_edge_armor[0].id : null
 
   backend {
     group = google_compute_region_network_endpoint_group.gateway_neg.id
@@ -31,7 +31,7 @@ resource "google_compute_backend_service" "web_backend" {
   name                  = "khata-web-backend"
   protocol              = "HTTPS"
   load_balancing_scheme = "EXTERNAL_MANAGED"
-  security_policy       = google_compute_security_policy.erp_edge_armor.id
+  security_policy       = var.enable_cloud_armor ? google_compute_security_policy.erp_edge_armor[0].id : null
 
   backend {
     group = google_compute_region_network_endpoint_group.web_neg.id
@@ -51,9 +51,20 @@ resource "google_compute_url_map" "erp_url_map" {
     name            = "erp-routes"
     default_service = google_compute_backend_service.web_backend.id
 
-    path_rule {
-      paths   = ["/api/*", "/healthz"]
-      service = google_compute_backend_service.gateway_backend.id
+    route_rules {
+      priority = 1
+      service  = google_compute_backend_service.gateway_backend.id
+      match_rules {
+        prefix_match = "/api/"
+      }
+    }
+
+    route_rules {
+      priority = 2
+      service  = google_compute_backend_service.gateway_backend.id
+      match_rules {
+        full_path_match = "/healthz"
+      }
     }
   }
 }

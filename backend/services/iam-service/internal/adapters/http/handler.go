@@ -2,6 +2,7 @@ package httpadapter
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 
 	"github.com/khata-erp/backend/pkg/auth"
@@ -131,13 +132,15 @@ func RegisterRoutesWithSecret(mux *http.ServeMux, svc *application.Service, tm *
 			http.Error(w, `{"code":"BAD_REQUEST"}`, http.StatusBadRequest)
 			return
 		}
-		in.TenantID = sc.TenantID
-		if in.TenantCode == "" {
+		if sc.PlatformRole != "SOFTWARE_MANAGER" || in.TenantID == "" {
+			in.TenantID = sc.TenantID
+		}
+		if in.TenantCode == "" && in.TenantID == sc.TenantID {
 			in.TenantCode = sc.TenantCode
 		}
 		m, err := svc.AddMembership(r.Context(), in)
 		if err != nil {
-			http.Error(w, `{"code":"BAD_REQUEST","message":"`+err.Error()+`"}`, http.StatusBadRequest)
+			writeIAMActionError(w, err)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -174,7 +177,7 @@ func RegisterRoutesWithSecret(mux *http.ServeMux, svc *application.Service, tm *
 		}
 		role, err := svc.CreateCustomRole(r.Context(), body.Name, body.Permissions)
 		if err != nil {
-			http.Error(w, `{"code":"BAD_REQUEST"}`, http.StatusBadRequest)
+			writeIAMActionError(w, err)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -221,11 +224,28 @@ func RegisterRoutesWithSecret(mux *http.ServeMux, svc *application.Service, tm *
 		}
 		m, err := svc.SetMemberStatus(r.Context(), r.PathValue("userID"), body.Status)
 		if err != nil {
-			http.Error(w, `{"code":"BAD_REQUEST","message":"`+err.Error()+`"}`, http.StatusBadRequest)
+			writeIAMActionError(w, err)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(m)
+	}))))
+
+	mux.Handle("POST /internal/v1/iam/users/{userID}/customer-session", withCtx(auth.RequirePlatformRole("SOFTWARE_MANAGER", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Name       string `json:"name,omitempty"`
+			PostalCode string `json:"postal_code,omitempty"`
+			City       string `json:"city,omitempty"`
+			Address    string `json:"address,omitempty"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		res, err := svc.EnableCustomerSession(r.Context(), r.PathValue("userID"), body.Name, body.PostalCode, body.City, body.Address)
+		if err != nil {
+			http.Error(w, `{"code":"NOT_FOUND","message":"`+err.Error()+`"}`, http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(res)
 	}))))
 
 	mux.Handle("POST /api/v1/iam/support-sessions", withCtx(auth.RequirePlatformRole("SOFTWARE_MANAGER", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -244,4 +264,14 @@ func RegisterRoutesWithSecret(mux *http.ServeMux, svc *application.Service, tm *
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]string{"support_access_token": tok})
 	}))))
+}
+
+func writeIAMActionError(w http.ResponseWriter, err error) {
+	statusCode := http.StatusBadRequest
+	errCode := "BAD_REQUEST"
+	if errors.Is(err, application.ErrTenantAdminRestricted) {
+		statusCode = http.StatusForbidden
+		errCode = "FORBIDDEN"
+	}
+	http.Error(w, `{"code":"`+errCode+`","message":"`+err.Error()+`"}`, statusCode)
 }

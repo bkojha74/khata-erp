@@ -16,6 +16,9 @@ import {
   type OfflineConflict,
   type ProfitBreakdownReport,
   type PurchaseBill,
+  type CustomerOrder,
+  type PublicShopItem,
+  type PublicShopSummary,
   type RoleDefinition,
   type SaleInvoice,
   type Supplier,
@@ -198,6 +201,8 @@ export class ErpApiClient {
     password: string;
     company_name: string;
     state_code: string;
+    postal_code?: string;
+    city?: string;
     gstin?: string;
     gst_regime?: string;
     custom_domain?: string;
@@ -215,6 +220,129 @@ export class ErpApiClient {
       `switch-${Date.now()}`
     );
     return normalizeAuthSession(raw);
+  }
+
+  async setupWorkspace(
+    setupToken: string,
+    body: {
+      action: "join" | "onboard" | "customer";
+      tenant_code?: string;
+      company_name?: string;
+      name?: string;
+      state_code?: string;
+      postal_code?: string;
+      city?: string;
+      address?: string;
+      gstin?: string;
+      gst_regime?: string;
+    }
+  ): Promise<
+    LoginResponse & {
+      membership_status?: string;
+      created?: boolean;
+      tenant_id?: string;
+      tenant_code?: string;
+      company_name?: string;
+    }
+  > {
+    const res = await this.request(
+      "/api/v1/auth/setup-workspace",
+      {
+        method: "POST",
+        headers: { Authorization: `Bearer ${setupToken}` },
+        body: JSON.stringify(body)
+      },
+      { skipAuthRefresh: true, idempotencyKey: `setup-${Date.now()}` }
+    );
+    return (await res.json()) as LoginResponse & {
+      membership_status?: string;
+      created?: boolean;
+      tenant_id?: string;
+      tenant_code?: string;
+      company_name?: string;
+    };
+  }
+
+  // Hyperlocal Marketplace & Customer Order APIs
+  listMarketplaceShops(params?: { postal_code?: string; q?: string }) {
+    const qs = new URLSearchParams();
+    if (params?.postal_code) qs.set("postal_code", params.postal_code);
+    if (params?.q) qs.set("q", params.q);
+    return this.get<{ shops: PublicShopSummary[] }>(`/api/v1/marketplace/shops?${qs.toString()}`, { skipAuthRefresh: true });
+  }
+
+  listShopItems(tenantCode: string) {
+    return this.get<{ items: PublicShopItem[] }>(
+      `/api/v1/marketplace/shops/${encodeURIComponent(tenantCode)}/items`,
+      { skipAuthRefresh: true }
+    );
+  }
+
+  placeMarketplaceOrder(
+    body: {
+      tenant_code: string;
+      branch_id?: string;
+      customer_name: string;
+      customer_phone: string;
+      customer_email?: string;
+      postal_code?: string;
+      delivery_address?: string;
+      fulfillment_type: "DELIVERY" | "PICKUP";
+      payment_method: "PAY_ONLINE" | "PAY_ON_DELIVERY";
+      online_payment_ref?: string;
+      items: { item_id: string; qty_milli: number }[];
+    },
+    idempotencyKey: string
+  ) {
+    return this.mutate<typeof body, CustomerOrder>("/api/v1/marketplace/orders", body, idempotencyKey, "POST", {
+      skipAuthRefresh: true
+    });
+  }
+
+  listMyMarketplaceOrders() {
+    return this.get<{ orders: CustomerOrder[] }>("/api/v1/marketplace/orders", { skipAuthRefresh: true });
+  }
+
+  listStoreOrders() {
+    return this.get<{ orders: CustomerOrder[] }>("/api/v1/orders");
+  }
+
+  updateStoreOrderStatus(
+    orderId: string,
+    body: {
+      status?: string;
+      extra_discount_paise?: number;
+      discount_notes?: string;
+      payment_status?: string;
+      delivery_notes?: string;
+    },
+    idempotencyKey: string
+  ) {
+    return this.mutate<typeof body, CustomerOrder>(
+      `/api/v1/orders/${encodeURIComponent(orderId)}/status`,
+      body,
+      idempotencyKey,
+      "POST"
+    );
+  }
+
+  invoiceStoreOrder(
+    orderId: string,
+    body: {
+      extra_discount_paise?: number;
+      line_discounts?: Record<string, number>;
+      discount_notes?: string;
+      payment_mode?: "DIGITAL" | "CASH";
+      mark_delivered?: boolean;
+    },
+    idempotencyKey: string
+  ) {
+    return this.mutate<typeof body, { order: CustomerOrder; invoice: SaleInvoice }>(
+      `/api/v1/orders/${encodeURIComponent(orderId)}/invoice`,
+      body,
+      idempotencyKey,
+      "POST"
+    );
   }
 
   getTenant(): Promise<Tenant> {
@@ -239,15 +367,36 @@ export class ErpApiClient {
     return this.get<{ branches: Branch[] }>("/api/v1/tenant/branches");
   }
 
-  createBranch(body: { name: string; state_code: string; address?: string }, idempotencyKey: string) {
+  createBranch(
+    body: {
+      name: string;
+      state_code: string;
+      address?: string;
+      manager_user_id?: string;
+      manager_name?: string;
+      manager_email?: string;
+    },
+    idempotencyKey: string
+  ) {
     return this.mutate<typeof body, Branch>("/api/v1/tenant/branches", body, idempotencyKey, "POST");
+  }
+
+  updateBranchManager(
+    branchId: string,
+    body: { manager_user_id: string; manager_name?: string; manager_email?: string },
+    idempotencyKey: string
+  ) {
+    return this.mutate<typeof body, Branch>(`/api/v1/tenant/branches/${branchId}`, body, idempotencyKey, "PATCH");
   }
 
   listMembers() {
     return this.get<{ members: UserMember[]; next_cursor?: string; has_more?: boolean }>("/api/v1/iam/members");
   }
 
-  inviteMember(body: { email?: string; user_id?: string; role_name: string; branch_ids: string[]; password?: string }, key: string) {
+  inviteMember(
+    body: { tenant_id?: string; company_name?: string; email?: string; phone?: string; user_id?: string; role_name: string; branch_ids: string[]; password?: string },
+    key: string
+  ) {
     return this.mutate<typeof body, UserMember>("/api/v1/iam/members", body, key, "POST");
   }
 
@@ -285,10 +434,11 @@ export class ErpApiClient {
     return normalizeAuthSession(raw);
   }
 
-  listItems(params?: { q?: string; barcode?: string; cursor?: string; limit?: number }) {
+  listItems(params?: { q?: string; barcode?: string; all_branches?: boolean; cursor?: string; limit?: number }) {
     const qs = new URLSearchParams();
     if (params?.q) qs.set("q", params.q);
     if (params?.barcode) qs.set("barcode", params.barcode);
+    if (params?.all_branches) qs.set("all_branches", "true");
     if (params?.cursor) qs.set("cursor", params.cursor);
     if (params?.limit) qs.set("limit", String(params.limit));
     return this.get<{ items: InventoryItem[]; next_cursor?: string; has_more?: boolean }>(`/api/v1/inventory/items?${qs.toString()}`);
@@ -307,6 +457,9 @@ export class ErpApiClient {
       reorder_level_milli?: number;
       opening_cost_paise?: number;
       selling_price_paise: number;
+      offer_label?: string;
+      offer_discount_bps?: number;
+      offer_discount_paise?: number;
       tax_inclusive?: boolean;
     },
     key: string
@@ -403,6 +556,10 @@ export class ErpApiClient {
     };
   }
 
+  getSale(invoiceId: string) {
+    return this.get<SaleInvoice>(`/api/v1/sales/${encodeURIComponent(invoiceId)}`);
+  }
+
   createSale(body: Record<string, unknown>, key: string, offlineOrigin = false) {
     return this.mutate<typeof body, SaleInvoice>("/api/v1/sales", body, key, "POST", { offlineOrigin });
   }
@@ -473,12 +630,13 @@ export class ErpApiClient {
     return this.get<{ valid: boolean; checked: number; error?: string }>("/api/v1/audit/verify");
   }
 
-  sendReminder(body: { channel: "WHATSAPP" | "SMS" | "EMAIL"; recipient: string; customer_id: string; message: string }, key: string) {
+  sendReminder(body: { channel: "IN_APP" | "WHATSAPP" | "SMS" | "EMAIL"; recipient: string; customer_id: string; message: string }, key: string) {
     return this.mutate<typeof body, NotificationReceipt>("/api/v1/notifications/reminders", body, key, "POST");
   }
 
-  listNotifications() {
-    return this.get<{ notifications: NotificationReceipt[] }>("/api/v1/notifications");
+  listNotifications(channel?: string) {
+    const qs = channel ? `?channel=${encodeURIComponent(channel)}` : "";
+    return this.get<{ notifications: NotificationReceipt[] }>(`/api/v1/notifications${qs}`);
   }
 
   listPlatformTenants() {
@@ -486,7 +644,7 @@ export class ErpApiClient {
   }
 
   createPlatformTenant(
-    body: { company_name: string; state_code: string; gstin?: string; gst_regime?: string; custom_domain?: string },
+    body: { company_name: string; state_code: string; gstin?: string; gst_regime?: string; custom_domain?: string; plan_tier?: string },
     key: string
   ) {
     return this.mutate<typeof body, Tenant>("/api/v1/platform/tenants", body, key, "POST");
@@ -494,5 +652,38 @@ export class ErpApiClient {
 
   updatePlatformTenantStatus(tenantId: string, status: "ACTIVE" | "SUSPENDED", key: string) {
     return this.mutate<{ status: string }, Tenant>(`/api/v1/platform/tenants/${tenantId}/status`, { status }, key, "PATCH");
+  }
+
+  updatePlatformTenantPlan(
+    tenantId: string,
+    body: {
+      tier: string;
+      slab_label?: string;
+      monthly_rate_paise: number;
+      annual_rate_paise?: number;
+      extra_branch_rate_paise?: number;
+      max_users: number;
+      max_skus: number;
+      max_branches?: number;
+      features?: string[];
+    },
+    key: string
+  ) {
+    return this.mutate<typeof body, Tenant>(`/api/v1/platform/tenants/${tenantId}/plan`, body, key, "PATCH");
+  }
+
+  getPlatformConfig() {
+    return this.get<import("@khata/shared-types").PlatformConfig>("/api/v1/platform/config");
+  }
+
+  updatePlatformConfig(
+    body: {
+      default_max_branches: number;
+      enforce_global_branch_limit?: boolean;
+      slabs?: import("@khata/shared-types").PricingSlab[];
+    },
+    key: string
+  ) {
+    return this.mutate<typeof body, import("@khata/shared-types").PlatformConfig>("/api/v1/platform/config", body, key, "PUT");
   }
 }

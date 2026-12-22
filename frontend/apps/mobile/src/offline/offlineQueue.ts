@@ -90,7 +90,7 @@ export class OfflineSyncQueue {
     const allItems = [];
     let cursor: string | undefined;
     for (let page = 0; page < 10; page++) {
-      const res = await client.listItems({ limit: 200, cursor });
+      const res = await client.listItems({ limit: 200, all_branches: true, cursor });
       if (res.items?.length) {
         allItems.push(...res.items);
       }

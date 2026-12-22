@@ -2,19 +2,27 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { SafeAreaView, Text, TouchableOpacity, View } from "react-native";
 import { ErpApiClient } from "@khata/api-client";
 import {
+  generateIdempotencyKey,
+  hasPermission,
   normalizeTenantBranding,
   type AuthSession,
+  type Branch,
   type Customer,
   type InventoryItem,
   type TenantBranding
 } from "@khata/shared-types";
+import type { CreateCustomerInput } from "./src/components/CustomerPickerModal";
 import { OfflineSyncQueue, type QuarantinedConflict } from "./src/offline/offlineQueue";
 import { ExpoSqliteStorageDriver } from "./src/offline/sqliteDb";
 import { AuthScreen } from "./src/screens/AuthScreen";
-import { MobileHomeScreen } from "./src/screens/MobileHomeScreen";
+import { CustomerShopScreen } from "./src/screens/CustomerShopScreen";
+import { MobileAdminScreen } from "./src/screens/MobileAdminScreen";
+import { MobileHomeScreen, type MobileTab } from "./src/screens/MobileHomeScreen";
+import { MobileInventoryScreen } from "./src/screens/MobileInventoryScreen";
 import { PosScreen } from "./src/screens/PosScreen";
 import { KhatabookScreen } from "./src/screens/KhatabookScreen";
 import { ConflictsScreen } from "./src/screens/ConflictsScreen";
+import { StoreOrdersScreen } from "./src/screens/StoreOrdersScreen";
 
 const DEFAULT_GATEWAY_URL = process.env.EXPO_PUBLIC_GATEWAY_URL || "http://localhost:8080";
 
@@ -36,10 +44,17 @@ export default function App() {
   const [branding, setBranding] = useState<TenantBranding>(DEFAULT_BRANDING);
   const [gatewayUrl, setGatewayUrl] = useState(DEFAULT_GATEWAY_URL);
   const [todayProfitPaise, setTodayProfitPaise] = useState(0);
+  const [todaySalesPaise, setTodaySalesPaise] = useState(0);
+  const [todayOrdersCount, setTodayOrdersCount] = useState(0);
+  const [monthSalesPaise, setMonthSalesPaise] = useState(0);
+  const [monthOrdersCount, setMonthOrdersCount] = useState(0);
+  const [branches, setBranches] = useState<Branch[]>([]);
+  const [sellerStateCode, setSellerStateCode] = useState("27");
   const [syncStatus, setSyncStatus] = useState("");
-  const [tab, setTab] = useState<"HOME" | "POS" | "KHATA" | "CONFLICTS">("HOME");
+  const [tab, setTab] = useState<MobileTab>("HOME");
   const [items, setItems] = useState<InventoryItem[]>([]);
   const [customers, setCustomers] = useState<Customer[]>([]);
+  const [selectedCustomerId, setSelectedCustomerId] = useState("");
   const [pendingCount, setPendingCount] = useState(0);
   const [conflicts, setConflicts] = useState<QuarantinedConflict[]>([]);
 
@@ -117,35 +132,89 @@ export default function App() {
   }, [storage, refreshLocal]);
 
   const syncWithClient = useCallback(
-    async (client: ErpApiClient, activeSess: AuthSession | null) => {
-      if (!activeSess?.access_token) {
+    async (client: ErpApiClient, activeSess: AuthSession | null): Promise<boolean> => {
+      if (!activeSess?.access_token || activeSess.role_name === "CUSTOMER") {
         await refreshLocal();
-        return;
+        return false;
       }
+      let ok = false;
       try {
         const flushed = await queue.flush(client);
         const pulled = await queue.syncCatalog(client);
         const today = new Date().toISOString().slice(0, 10);
-        const [repRes, brdRes] = await Promise.allSettled([
-          client.getProfitBreakdown(today),
-          client.getTenant()
+        const monthPrefix = today.slice(0, 7);
+        const canProfit = hasPermission(activeSess.permissions || [], "reports:profit:read");
+        const [brdRes, brListRes, metricRes] = await Promise.allSettled([
+          client.getTenant(),
+          client.listBranches(),
+          canProfit ? client.getProfitBreakdown(today) : client.listSales()
         ]);
-        if (repRes.status === "fulfilled") {
-          setTodayProfitPaise(repRes.value.summary?.net_profit_paise ?? 0);
-        }
         if (brdRes.status === "fulfilled") {
           await persistBranding(normalizeTenantBranding(brdRes.value));
+          if (brdRes.value.tax_profile?.state_code) {
+            setSellerStateCode(brdRes.value.tax_profile.state_code);
+          }
         }
-        setSyncStatus(
-          `Synced ${flushed.synced} queued, ${flushed.quarantined} conflicts; pulled ${pulled.items} SKUs & ${pulled.customers} customers.`
-        );
-      } catch (err) {
-        setSyncStatus(err instanceof Error ? `Offline mode (${err.message})` : "Offline mode — local SQLite active");
+        if (brListRes.status === "fulfilled" && brListRes.value.branches) {
+          setBranches(brListRes.value.branches);
+        }
+        if (metricRes.status === "fulfilled") {
+          if (canProfit) {
+            const rep = metricRes.value as { summary?: { net_profit_paise?: number } };
+            setTodayProfitPaise(rep.summary?.net_profit_paise ?? 0);
+          } else {
+            const sRes = metricRes.value as { sales?: { cashier_id?: string; status?: string; business_date?: string; created_at?: string; grand_total_paise?: number }[] };
+            const uid = activeSess.user_id;
+            const mySales = (sRes.sales || []).filter(
+              (s) => s.status !== "VOIDED" && s.status !== "FULL_RETURN" && (!uid || s.cashier_id === uid)
+            );
+            const todayList = mySales.filter((s) => (s.business_date || s.created_at || "").startsWith(today));
+            const monthList = mySales.filter((s) => (s.business_date || s.created_at || "").startsWith(monthPrefix));
+            setTodaySalesPaise(todayList.reduce((acc, s) => acc + (s.grand_total_paise || 0), 0));
+            setTodayOrdersCount(todayList.length);
+            setMonthSalesPaise(monthList.reduce((acc, s) => acc + (s.grand_total_paise || 0), 0));
+            setMonthOrdersCount(monthList.length);
+          }
+        }
+        if (flushed.synced > 0 || flushed.quarantined > 0) {
+          setSyncStatus(`Synced ${flushed.synced} queued bill(s), ${flushed.quarantined} conflict(s).`);
+        } else {
+          setSyncStatus("");
+        }
+        ok = true;
+      } catch {
+        setSyncStatus("Offline mode active — bills will sync automatically when back online.");
       }
       await refreshLocal();
+      return ok;
     },
     [queue, refreshLocal, persistBranding]
   );
+
+  const applyOfflineCreditDelta = useCallback(
+    async (customerId: string | undefined, deltaPaise: number) => {
+      if (!customerId || !deltaPaise) return;
+      const cached = await storage.listCustomers();
+      const target = cached.find((c) => c.customer_id === customerId);
+      if (!target) return;
+      await storage.upsertCustomers([
+        {
+          ...target,
+          current_balance_paise: target.current_balance_paise + deltaPaise
+        }
+      ]);
+      setCustomers(await storage.listCustomers());
+    },
+    [storage]
+  );
+
+  async function handleCreateCustomer(input: CreateCustomerInput): Promise<Customer> {
+    const created = await api.createCustomer(input, generateIdempotencyKey("mcust"));
+    await storage.upsertCustomers([created]);
+    setCustomers(await storage.listCustomers());
+    setSelectedCustomerId(created.customer_id);
+    return created;
+  }
 
   useEffect(() => {
     if (booted && session?.access_token) {
@@ -154,7 +223,10 @@ export default function App() {
   }, [booted, session?.tenant_id]);
 
   async function syncNow() {
-    await syncWithClient(api, session);
+    const ok = await syncWithClient(api, session);
+    if (ok) {
+      setSyncStatus("Catalog and sales synced.");
+    }
   }
 
   async function handleAuthenticated(nextSession: AuthSession, nextBranding: TenantBranding, nextGw: string) {
@@ -176,6 +248,7 @@ export default function App() {
   async function handleSwitchWorkspace(targetTenantId: string) {
     const next = await api.switchWorkspace(targetTenantId);
     await storage.clearCatalogCache();
+    setSelectedCustomerId("");
     await persistSession(next);
     setTab("HOME");
   }
@@ -186,6 +259,7 @@ export default function App() {
     setBranding(DEFAULT_BRANDING);
     setItems([]);
     setCustomers([]);
+    setSelectedCustomerId("");
     setPendingCount(0);
     setConflicts([]);
     setTodayProfitPaise(0);
@@ -208,6 +282,31 @@ export default function App() {
     );
   }
 
+  if (session.role_name === "CUSTOMER") {
+    return (
+      <SafeAreaView style={{ flex: 1 }}>
+        <CustomerShopScreen api={api} session={session} onSignOut={() => void handleSignOut()} />
+      </SafeAreaView>
+    );
+  }
+
+  const perms = session.permissions || [];
+  const canPos = hasPermission(perms, "sales:invoice:create");
+  const canOrders = hasPermission(perms, "sales:invoice:read");
+  const canKhata = hasPermission(perms, "khatabook:customer:read");
+  const canStock = hasPermission(perms, "inventory:item:create") || hasPermission(perms, "inventory:stock:adjust");
+  const canAdmin = hasPermission(perms, "tenant:admin:manage");
+
+  const visibleTabs: { key: MobileTab; icon: string; label: string }[] = [
+    { key: "HOME", icon: "🏠", label: "Home" },
+    ...(canPos ? [{ key: "POS" as const, icon: "🧾", label: "POS" }] : []),
+    ...(canOrders ? [{ key: "ORDERS" as const, icon: "📦", label: "Orders" }] : []),
+    ...(canKhata ? [{ key: "KHATA" as const, icon: "📒", label: "Khata" }] : []),
+    ...(canStock ? [{ key: "STOCK" as const, icon: "🏷", label: "Stock" }] : []),
+    ...(canAdmin ? [{ key: "ADMIN" as const, icon: "⚙", label: "Admin" }] : []),
+    { key: "CONFLICTS", icon: "⚠", label: conflicts.length > 0 ? `Sync(${conflicts.length})` : "Sync" }
+  ];
+
   return (
     <SafeAreaView style={{ flex: 1 }}>
       <View style={{ flex: 1 }}>
@@ -215,9 +314,17 @@ export default function App() {
           <MobileHomeScreen
             branding={branding}
             userRole={session.role_name}
+            canSeeProfit={hasPermission(perms, "reports:profit:read")}
+            canManageOrders={canOrders}
+            canManageInventory={canStock}
+            canManageAdmin={canAdmin}
             workspaces={session.workspaces}
             activeTenantId={session.tenant_id}
             todayProfitPaise={todayProfitPaise}
+            todaySalesPaise={todaySalesPaise}
+            todayOrdersCount={todayOrdersCount}
+            monthSalesPaise={monthSalesPaise}
+            monthOrdersCount={monthOrdersCount}
             cachedItemsCount={items.length}
             cachedCustomersCount={customers.length}
             pendingSyncCount={pendingCount}
@@ -233,10 +340,23 @@ export default function App() {
           <PosScreen
             branding={branding}
             items={items}
+            branches={branches}
+            sellerStateCode={sellerStateCode}
             customers={customers}
+            selectedCustomerId={selectedCustomerId}
+            onSelectCustomer={setSelectedCustomerId}
+            onCreateCustomer={handleCreateCustomer}
+            onRefresh={syncNow}
             onCheckoutSale={async (payload, key, ref) => {
               await queue.enqueue("/api/v1/sales", payload, key, ref);
-              await syncNow();
+              const syncedOnline = await syncWithClient(api, session);
+              if (!syncedOnline) {
+                const payments = payload.payments as { credit_to_khata_paise?: number } | undefined;
+                await applyOfflineCreditDelta(
+                  typeof payload.customer_id === "string" ? payload.customer_id : undefined,
+                  payments?.credit_to_khata_paise ?? 0
+                );
+              }
             }}
           />
         )}
@@ -244,10 +364,45 @@ export default function App() {
           <KhatabookScreen
             branding={branding}
             customers={customers}
+            selectedCustomerId={selectedCustomerId}
+            onSelectCustomer={setSelectedCustomerId}
+            onCreateCustomer={handleCreateCustomer}
+            onRefresh={syncNow}
             onRecordEntry={async (payload, key) => {
               await queue.enqueue("/api/v1/khatabook/entries", payload, key);
-              await syncNow();
+              const syncedOnline = await syncWithClient(api, session);
+              if (!syncedOnline) {
+                const delta = payload.direction === "DEBIT" ? payload.amount_paise : -payload.amount_paise;
+                await applyOfflineCreditDelta(payload.customer_id, delta);
+              }
             }}
+          />
+        )}
+        {tab === "ORDERS" && (
+          <StoreOrdersScreen
+            api={api}
+            branding={branding}
+            onOrderInvoiced={() => {
+              void syncNow();
+            }}
+          />
+        )}
+        {tab === "STOCK" && (
+          <MobileInventoryScreen
+            api={api}
+            branding={branding}
+            items={items}
+            branches={branches}
+            onSynced={syncNow}
+          />
+        )}
+        {tab === "ADMIN" && (
+          <MobileAdminScreen
+            api={api}
+            session={session}
+            branding={branding}
+            branches={branches}
+            onRefreshWorkspace={syncNow}
           />
         )}
         {tab === "CONFLICTS" && (
@@ -263,22 +418,54 @@ export default function App() {
       </View>
 
       <View style={{ flexDirection: "row", borderTopWidth: 1, borderColor: "#E2E8F0", backgroundColor: "#FFF" }}>
-        {(["HOME", "POS", "KHATA", "CONFLICTS"] as const).map((t) => (
-          <TouchableOpacity
-            key={t}
-            onPress={() => setTab(t)}
-            style={{
-              flex: 1,
-              paddingVertical: 12,
-              alignItems: "center",
-              backgroundColor: tab === t ? branding.primaryHex : "#FFF"
-            }}
+        {visibleTabs.map((t) => {
+          const active = tab === t.key;
+          return (
+            <TouchableOpacity
+              key={t.key}
+              onPress={() => setTab(t.key)}
+              style={{
+                flex: 1,
+                paddingHorizontal: 2,
+                paddingVertical: 8,
+                alignItems: "center",
+                justifyContent: "center",
+                backgroundColor: active ? branding.primaryHex : "#FFF"
+              }}
+            >
+              <Text style={{ fontSize: 13 }}>{t.icon}</Text>
+              <Text
+                numberOfLines={1}
+                adjustsFontSizeToFit
+                style={{ color: active ? "#FFF" : "#1E293B", fontWeight: "700", fontSize: 10, marginTop: 2 }}
+              >
+                {t.label}
+              </Text>
+            </TouchableOpacity>
+          );
+        })}
+        <TouchableOpacity
+          onPress={() => void handleSignOut()}
+          style={{
+            flex: 1,
+            paddingHorizontal: 2,
+            paddingVertical: 8,
+            alignItems: "center",
+            justifyContent: "center",
+            backgroundColor: "#FEF2F2",
+            borderLeftWidth: 1,
+            borderColor: "#E2E8F0"
+          }}
+        >
+          <Text style={{ fontSize: 13 }}>🚪</Text>
+          <Text
+            numberOfLines={1}
+            adjustsFontSizeToFit
+            style={{ color: "#DC2626", fontWeight: "700", fontSize: 10, marginTop: 2 }}
           >
-            <Text style={{ color: tab === t ? "#FFF" : "#1E293B", fontWeight: "700", fontSize: 12 }}>
-              {t === "CONFLICTS" ? `CONFLICTS (${conflicts.length})` : t}
-            </Text>
-          </TouchableOpacity>
-        ))}
+            Sign Out
+          </Text>
+        </TouchableOpacity>
       </View>
     </SafeAreaView>
   );

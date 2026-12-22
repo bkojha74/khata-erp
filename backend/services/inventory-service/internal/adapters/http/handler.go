@@ -37,7 +37,8 @@ func RegisterRoutesWithIdempotency(mux *http.ServeMux, svc *application.Service,
 
 	mux.Handle("GET /api/v1/inventory/items", withCtx(auth.RequirePermission("inventory:item:read", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
-		items, err := svc.SearchItems(r.Context(), q.Get("q"), q.Get("barcode"))
+		allBranches := q.Get("all_branches") == "true" || q.Get("all_branches") == "1"
+		items, err := svc.SearchItems(r.Context(), q.Get("q"), q.Get("barcode"), allBranches)
 		if err != nil {
 			http.Error(w, `{"code":"INTERNAL_ERROR"}`, http.StatusInternalServerError)
 			return

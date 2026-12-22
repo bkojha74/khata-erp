@@ -162,4 +162,77 @@ func RegisterRoutesWithSecret(mux *http.ServeMux, svc *application.Service, tm *
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(c)
 	}))))
+
+	// Shop owner / cashier online order management routes
+	mux.Handle("GET /api/v1/orders", withCtx(auth.RequirePermission("sales:invoice:read", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		list, err := svc.ListTenantOrders(r.Context())
+		if err != nil {
+			http.Error(w, `{"code":"INTERNAL_ERROR"}`, http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"orders": list})
+	}))))
+
+	mux.Handle("POST /api/v1/orders/{orderID}/status", withCtx(auth.RequirePermission("sales:invoice:create", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var in application.UpdateOrderStatusInput
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			http.Error(w, `{"code":"BAD_REQUEST"}`, http.StatusBadRequest)
+			return
+		}
+		ord, err := svc.UpdateCustomerOrderStatus(r.Context(), r.PathValue("orderID"), in)
+		if err != nil {
+			http.Error(w, `{"code":"CONFLICT","message":"`+err.Error()+`"}`, http.StatusConflict)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(ord)
+	}))))
+
+	mux.Handle("POST /api/v1/orders/{orderID}/invoice", withCtx(auth.RequirePermission("sales:invoice:create", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var in application.InvoiceOrderInput
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			http.Error(w, `{"code":"BAD_REQUEST"}`, http.StatusBadRequest)
+			return
+		}
+		ord, inv, err := svc.InvoiceCustomerOrder(r.Context(), r.PathValue("orderID"), in)
+		if err != nil {
+			http.Error(w, `{"code":"CONFLICT","message":"`+err.Error()+`"}`, http.StatusConflict)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"order": ord, "invoice": inv})
+	}))))
+
+	// Internal marketplace customer order endpoints (called by gateway-bff after verifying customer session)
+	mux.Handle("POST /internal/v1/orders", withCtx(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var in application.CreateOrderInput
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			http.Error(w, `{"code":"BAD_REQUEST"}`, http.StatusBadRequest)
+			return
+		}
+		ord, err := svc.CreateCustomerOrder(r.Context(), in)
+		if err != nil {
+			http.Error(w, `{"code":"BAD_REQUEST","message":"`+err.Error()+`"}`, http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(ord)
+	})))
+
+	mux.Handle("GET /internal/v1/orders/my", withCtx(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		uid := r.URL.Query().Get("user_id")
+		if uid == "" {
+			http.Error(w, `{"code":"BAD_REQUEST","message":"user_id is required"}`, http.StatusBadRequest)
+			return
+		}
+		list, err := svc.ListCustomerOrders(r.Context(), uid)
+		if err != nil {
+			http.Error(w, `{"code":"INTERNAL_ERROR"}`, http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"orders": list})
+	})))
 }

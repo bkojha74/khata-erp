@@ -14,11 +14,11 @@ resource "google_service_account_iam_member" "pubsub_token_creator" {
 }
 
 resource "google_cloud_run_v2_service_iam_member" "pubsub_push_invoker" {
-  for_each = toset([
-    google_cloud_run_v2_service.gateway_bff.name,
-    google_cloud_run_v2_service.reporting_service.name,
-    google_cloud_run_v2_service.audit_service.name
-  ])
+  for_each = {
+    "khata-gateway-bff"       = google_cloud_run_v2_service.gateway_bff.name
+    "khata-reporting-service" = google_cloud_run_v2_service.reporting_service.name
+    "khata-audit-service"     = google_cloud_run_v2_service.audit_service.name
+  }
   project  = var.project_id
   location = var.region
   name     = each.value

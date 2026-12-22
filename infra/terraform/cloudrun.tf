@@ -60,15 +60,16 @@ locals {
 
 # Layer 1: Audit & Notification Service
 resource "google_cloud_run_v2_service" "audit_service" {
-  name     = "khata-audit-service"
-  location = var.region
-  ingress  = "INGRESS_TRAFFIC_INTERNAL_ONLY"
+  name                = "khata-audit-service"
+  location            = var.region
+  ingress             = "INGRESS_TRAFFIC_INTERNAL_ONLY"
+  deletion_protection = var.enable_deletion_protection
 
   template {
     service_account = google_service_account.erp_runtime.email
     vpc_access {
       connector = google_vpc_access_connector.erp_connector[var.region].id
-      egress    = "PRIVATE_RANGES_ONLY"
+      egress    = "ALL_TRAFFIC"
     }
     containers {
       image = "${var.container_registry}/khata-erp-audit-service:${var.image_tag}"
@@ -112,19 +113,21 @@ resource "google_cloud_run_v2_service" "audit_service" {
       max_instance_count = 5
     }
   }
+  depends_on = [google_compute_router_nat.erp_nat]
 }
 
 # Layer 2: Tenant & Platform Service
 resource "google_cloud_run_v2_service" "tenant_service" {
-  name     = "khata-tenant-service"
-  location = var.region
-  ingress  = "INGRESS_TRAFFIC_INTERNAL_ONLY"
+  name                = "khata-tenant-service"
+  location            = var.region
+  ingress             = "INGRESS_TRAFFIC_INTERNAL_ONLY"
+  deletion_protection = var.enable_deletion_protection
 
   template {
     service_account = google_service_account.erp_runtime.email
     vpc_access {
       connector = google_vpc_access_connector.erp_connector[var.region].id
-      egress    = "PRIVATE_RANGES_ONLY"
+      egress    = "ALL_TRAFFIC"
     }
     containers {
       image = "${var.container_registry}/khata-erp-tenant-service:${var.image_tag}"
@@ -166,19 +169,21 @@ resource "google_cloud_run_v2_service" "tenant_service" {
       max_instance_count = 5
     }
   }
+  depends_on = [google_compute_router_nat.erp_nat]
 }
 
 # Layer 3: IAM, Inventory & Khatabook Services
 resource "google_cloud_run_v2_service" "iam_service" {
-  name     = "khata-iam-service"
-  location = var.region
-  ingress  = "INGRESS_TRAFFIC_INTERNAL_ONLY"
+  name                = "khata-iam-service"
+  location            = var.region
+  ingress             = "INGRESS_TRAFFIC_INTERNAL_ONLY"
+  deletion_protection = var.enable_deletion_protection
 
   template {
     service_account = google_service_account.erp_runtime.email
     vpc_access {
       connector = google_vpc_access_connector.erp_connector[var.region].id
-      egress    = "PRIVATE_RANGES_ONLY"
+      egress    = "ALL_TRAFFIC"
     }
     containers {
       image = "${var.container_registry}/khata-erp-iam-service:${var.image_tag}"
@@ -227,19 +232,23 @@ resource "google_cloud_run_v2_service" "iam_service" {
       max_instance_count = 10
     }
   }
-  depends_on = [google_secret_manager_secret_version.redis_auth_string_ver]
+  depends_on = [
+    google_secret_manager_secret_version.redis_auth_string_ver,
+    google_compute_router_nat.erp_nat
+  ]
 }
 
 resource "google_cloud_run_v2_service" "inventory_service" {
-  name     = "khata-inventory-service"
-  location = var.region
-  ingress  = "INGRESS_TRAFFIC_INTERNAL_ONLY"
+  name                = "khata-inventory-service"
+  location            = var.region
+  ingress             = "INGRESS_TRAFFIC_INTERNAL_ONLY"
+  deletion_protection = var.enable_deletion_protection
 
   template {
     service_account = google_service_account.erp_runtime.email
     vpc_access {
       connector = google_vpc_access_connector.erp_connector[var.region].id
-      egress    = "PRIVATE_RANGES_ONLY"
+      egress    = "ALL_TRAFFIC"
     }
     containers {
       image = "${var.container_registry}/khata-erp-inventory-service:${var.image_tag}"
@@ -288,19 +297,23 @@ resource "google_cloud_run_v2_service" "inventory_service" {
       max_instance_count = 10
     }
   }
-  depends_on = [google_secret_manager_secret_version.redis_auth_string_ver]
+  depends_on = [
+    google_secret_manager_secret_version.redis_auth_string_ver,
+    google_compute_router_nat.erp_nat
+  ]
 }
 
 resource "google_cloud_run_v2_service" "khatabook_service" {
-  name     = "khata-khatabook-service"
-  location = var.region
-  ingress  = "INGRESS_TRAFFIC_INTERNAL_ONLY"
+  name                = "khata-khatabook-service"
+  location            = var.region
+  ingress             = "INGRESS_TRAFFIC_INTERNAL_ONLY"
+  deletion_protection = var.enable_deletion_protection
 
   template {
     service_account = google_service_account.erp_runtime.email
     vpc_access {
       connector = google_vpc_access_connector.erp_connector[var.region].id
-      egress    = "PRIVATE_RANGES_ONLY"
+      egress    = "ALL_TRAFFIC"
     }
     containers {
       image = "${var.container_registry}/khata-erp-khatabook-service:${var.image_tag}"
@@ -348,20 +361,24 @@ resource "google_cloud_run_v2_service" "khatabook_service" {
       max_instance_count = 10
     }
   }
-  depends_on = [google_secret_manager_secret_version.redis_auth_string_ver]
+  depends_on = [
+    google_secret_manager_secret_version.redis_auth_string_ver,
+    google_compute_router_nat.erp_nat
+  ]
 }
 
 # Layer 4: Sales Saga & Reporting Services
 resource "google_cloud_run_v2_service" "sales_service" {
-  name     = "khata-sales-service"
-  location = var.region
-  ingress  = "INGRESS_TRAFFIC_INTERNAL_ONLY"
+  name                = "khata-sales-service"
+  location            = var.region
+  ingress             = "INGRESS_TRAFFIC_INTERNAL_ONLY"
+  deletion_protection = var.enable_deletion_protection
 
   template {
     service_account = google_service_account.erp_runtime.email
     vpc_access {
       connector = google_vpc_access_connector.erp_connector[var.region].id
-      egress    = "PRIVATE_RANGES_ONLY"
+      egress    = "ALL_TRAFFIC"
     }
     containers {
       image = "${var.container_registry}/khata-erp-sales-service:${var.image_tag}"
@@ -411,19 +428,23 @@ resource "google_cloud_run_v2_service" "sales_service" {
       max_instance_count = 15
     }
   }
-  depends_on = [google_secret_manager_secret_version.redis_auth_string_ver]
+  depends_on = [
+    google_secret_manager_secret_version.redis_auth_string_ver,
+    google_compute_router_nat.erp_nat
+  ]
 }
 
 resource "google_cloud_run_v2_service" "reporting_service" {
-  name     = "khata-reporting-service"
-  location = var.region
-  ingress  = "INGRESS_TRAFFIC_INTERNAL_ONLY"
+  name                = "khata-reporting-service"
+  location            = var.region
+  ingress             = "INGRESS_TRAFFIC_INTERNAL_ONLY"
+  deletion_protection = var.enable_deletion_protection
 
   template {
     service_account = google_service_account.erp_runtime.email
     vpc_access {
       connector = google_vpc_access_connector.erp_connector[var.region].id
-      egress    = "PRIVATE_RANGES_ONLY"
+      egress    = "ALL_TRAFFIC"
     }
     containers {
       image = "${var.container_registry}/khata-erp-reporting-service:${var.image_tag}"
@@ -469,18 +490,19 @@ resource "google_cloud_run_v2_service" "reporting_service" {
       max_instance_count = 5
     }
   }
+  depends_on = [google_compute_router_nat.erp_nat]
 }
 
 resource "google_cloud_run_v2_service_iam_member" "internal_invoker" {
-  for_each = toset([
-    google_cloud_run_v2_service.audit_service.name,
-    google_cloud_run_v2_service.tenant_service.name,
-    google_cloud_run_v2_service.iam_service.name,
-    google_cloud_run_v2_service.inventory_service.name,
-    google_cloud_run_v2_service.khatabook_service.name,
-    google_cloud_run_v2_service.sales_service.name,
-    google_cloud_run_v2_service.reporting_service.name
-  ])
+  for_each = {
+    "khata-audit-service"     = google_cloud_run_v2_service.audit_service.name
+    "khata-tenant-service"    = google_cloud_run_v2_service.tenant_service.name
+    "khata-iam-service"       = google_cloud_run_v2_service.iam_service.name
+    "khata-inventory-service" = google_cloud_run_v2_service.inventory_service.name
+    "khata-khatabook-service" = google_cloud_run_v2_service.khatabook_service.name
+    "khata-sales-service"     = google_cloud_run_v2_service.sales_service.name
+    "khata-reporting-service" = google_cloud_run_v2_service.reporting_service.name
+  }
   project  = var.project_id
   location = var.region
   name     = each.value
@@ -490,15 +512,16 @@ resource "google_cloud_run_v2_service_iam_member" "internal_invoker" {
 
 # API Gateway / BFF (behind External HTTPS Load Balancer + Cloud Armor WAF)
 resource "google_cloud_run_v2_service" "gateway_bff" {
-  name     = "khata-gateway-bff"
-  location = var.region
-  ingress  = "INGRESS_TRAFFIC_INTERNAL_LOAD_BALANCER"
+  name                = "khata-gateway-bff"
+  location            = var.region
+  ingress             = "INGRESS_TRAFFIC_INTERNAL_LOAD_BALANCER"
+  deletion_protection = var.enable_deletion_protection
 
   template {
     service_account = google_service_account.erp_runtime.email
     vpc_access {
       connector = google_vpc_access_connector.erp_connector[var.region].id
-      egress    = "PRIVATE_RANGES_ONLY"
+      egress    = "ALL_TRAFFIC"
     }
     containers {
       image = "${var.container_registry}/khata-erp-gateway-bff:${var.image_tag}"
@@ -554,14 +577,18 @@ resource "google_cloud_run_v2_service" "gateway_bff" {
       max_instance_count = 20
     }
   }
-  depends_on = [google_secret_manager_secret_version.redis_auth_string_ver]
+  depends_on = [
+    google_secret_manager_secret_version.redis_auth_string_ver,
+    google_compute_router_nat.erp_nat
+  ]
 }
 
 # Next.js 15 Web Application
 resource "google_cloud_run_v2_service" "web_frontend" {
-  name     = "khata-web-frontend"
-  location = var.region
-  ingress  = "INGRESS_TRAFFIC_INTERNAL_LOAD_BALANCER"
+  name                = "khata-web-frontend"
+  location            = var.region
+  ingress             = "INGRESS_TRAFFIC_INTERNAL_LOAD_BALANCER"
+  deletion_protection = var.enable_deletion_protection
 
   template {
     service_account = google_service_account.erp_runtime.email
@@ -593,10 +620,10 @@ resource "google_cloud_run_v2_service" "web_frontend" {
 }
 
 resource "google_cloud_run_v2_service_iam_member" "public_edge_invoker" {
-  for_each = toset([
-    google_cloud_run_v2_service.gateway_bff.name,
-    google_cloud_run_v2_service.web_frontend.name
-  ])
+  for_each = {
+    "khata-gateway-bff"  = google_cloud_run_v2_service.gateway_bff.name
+    "khata-web-frontend" = google_cloud_run_v2_service.web_frontend.name
+  }
   project  = var.project_id
   location = var.region
   name     = each.value

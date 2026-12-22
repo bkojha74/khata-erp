@@ -121,3 +121,46 @@ func TestSales_SagaCompensation_ShiftAndReturn(t *testing.T) {
 		t.Fatalf("expected 0 variance (100000 float + 50000 cash sale), got %d", closed.VariancePaise)
 	}
 }
+
+func TestSales_CustomerOrderDiscountInvoiceAndDelivery(t *testing.T) {
+	ctx := tenant.WithContext(context.Background(), tenant.SecurityContext{
+		TenantID: "ten_shop", TenantCode: "kirana-01", BranchID: "br_main", ActorID: "usr_owner", RoleName: "TENANT_ADMIN",
+	})
+	inv := &stubInv{}
+	kha := &stubKha{}
+	svc := application.NewService(memory.NewRepo(), inv, kha, db.NewMemorySequenceGenerator(), audit.NewMemoryPublisher(), outbox.NewMemoryStore())
+
+	ord, err := svc.CreateCustomerOrder(ctx, application.CreateOrderInput{
+		TenantID:        "ten_shop",
+		TenantCode:      "kirana-01",
+		CompanyName:     "Kirana 01",
+		CustomerUserID:  "cust_1",
+		CustomerName:    "Ananya",
+		CustomerPhone:   "9811112222",
+		DeliveryAddress: "14 MG Road, Mumbai",
+		FulfillmentType: "DELIVERY",
+		PaymentMethod:   "PAY_ON_DELIVERY",
+		Lines: []domain.CustomerOrderLine{{
+			ItemID: "itm_1", SKU: "RICE", Name: "Basmati Rice", QtyMilli: 2000, UnitPricePaise: 50000, GSTRateBps: 0, TaxInclusive: true, LineTotalPaise: 100000,
+		}},
+	})
+	if err != nil || ord.Status != domain.OrderPlaced || ord.PaymentStatus != "PENDING_ON_DELIVERY" {
+		t.Fatalf("create customer order failed: %+v err=%v", ord, err)
+	}
+
+	// Owner applies ₹50 bill offer discount and generates GST invoice
+	updatedOrd, generatedInv, err := svc.InvoiceCustomerOrder(ctx, ord.OrderID, application.InvoiceOrderInput{
+		ExtraDiscountPaise: 5000,
+		DiscountNotes:      "Festive amount discount",
+		PaymentMode:        "CASH",
+	})
+	if err != nil || updatedOrd.InvoiceID == "" || generatedInv.GrandTotalPaise != 95000 || updatedOrd.FinalTotalPaise != 95000 {
+		t.Fatalf("expected invoiced order with ₹950.00 final total, got ord=%+v inv=%+v err=%v", updatedOrd, generatedInv, err)
+	}
+
+	// Owner marks delivered -> collects payment cleanly
+	delivered, err := svc.UpdateCustomerOrderStatus(ctx, ord.OrderID, application.UpdateOrderStatusInput{Status: "DELIVERED"})
+	if err != nil || delivered.Status != domain.OrderDelivered || delivered.PaymentStatus != "COLLECTED" {
+		t.Fatalf("expected DELIVERED and COLLECTED payment, got %+v err=%v", delivered, err)
+	}
+}

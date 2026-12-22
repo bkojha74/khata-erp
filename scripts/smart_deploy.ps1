@@ -137,6 +137,7 @@ foreach ($svc in $services) {
   if ($BuildLocal) {
     Write-Host "[BUILD] Building ${img} from ./backend..."
     docker build -f (Join-Path $repoRoot "backend\Dockerfile") --build-arg "SERVICE=$svc" -t $img (Join-Path $repoRoot "backend")
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
   } elseif (Test-DockerImageExists $img) {
     Write-Host "[OK] Image ${img} already present locally - will restart/reuse without pulling."
   } else {
@@ -145,5 +146,23 @@ foreach ($svc in $services) {
   }
 }
 
+$webImg = "${dockerUser}/khata-erp-web:${tag}"
+$gwUrl = [Environment]::GetEnvironmentVariable("NEXT_PUBLIC_GATEWAY_URL", "Process")
+if (-not $gwUrl) { $gwUrl = "http://localhost:8080" }
+if ($BuildLocal) {
+  Write-Host "[BUILD] Building ${webImg} from ./frontend (NEXT_PUBLIC_GATEWAY_URL=${gwUrl})..."
+  docker build -f (Join-Path $repoRoot "frontend\Dockerfile") --build-arg "NEXT_PUBLIC_GATEWAY_URL=$gwUrl" -t $webImg (Join-Path $repoRoot "frontend")
+  if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+} elseif (Test-DockerImageExists $webImg) {
+  Write-Host "[OK] Image ${webImg} already present locally - will restart/reuse without pulling."
+} else {
+  Write-Host "[PULL] Missing ${webImg} locally - pulling from registry..."
+  docker pull $webImg
+}
+
 Write-Host "[UP] Starting/updating compose stack with --pull never..."
-docker compose -f $deployCompose --env-file $envFile up -d --pull never
+if ($BuildLocal) {
+  docker compose -f $deployCompose --env-file $envFile up -d --pull never --force-recreate
+} else {
+  docker compose -f $deployCompose --env-file $envFile up -d --pull never
+}

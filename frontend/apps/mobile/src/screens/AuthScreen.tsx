@@ -1,7 +1,7 @@
 import React, { useState } from "react";
 import { ScrollView, Text, TextInput, TouchableOpacity, View } from "react-native";
 import { ErpApiClient } from "@khata/api-client";
-import { normalizeTenantBranding, type AuthSession, type TenantBranding, type WorkspaceMembership } from "@khata/shared-types";
+import { normalizeAuthSession, normalizeTenantBranding, type AuthSession, type TenantBranding, type WorkspaceMembership } from "@khata/shared-types";
 
 export interface AuthScreenProps {
   initialGatewayUrl: string;
@@ -18,7 +18,10 @@ export function AuthScreen({ initialGatewayUrl, onAuthenticated }: AuthScreenPro
   const [mfaCode, setMfaCode] = useState("");
   const [companyName, setCompanyName] = useState("");
   const [stateCode, setStateCode] = useState("27");
+  const [postalCode, setPostalCode] = useState("");
   const [gstin, setGstin] = useState("");
+  const [mfaPrompted, setMfaPrompted] = useState(false);
+  const [setupToken, setSetupToken] = useState("");
   const [workspaces, setWorkspaces] = useState<WorkspaceMembership[]>([]);
   const [status, setStatus] = useState("");
   const [busy, setBusy] = useState(false);
@@ -60,10 +63,24 @@ export function AuthScreen({ initialGatewayUrl, onAuthenticated }: AuthScreenPro
         setStatus("Select a workspace below to sign in.");
         return;
       }
+      if (sess.needs_workspace_setup) {
+        setSetupToken(sess.setup_token || "");
+        setStatus(
+          sess.setup_reason === "PENDING_APPROVAL"
+            ? "Account pending approval by your Workspace Admin, or tap Browse Nearby Shops below to shop online."
+            : "Account verified! Tap Browse Nearby Shops below to order from local stores."
+        );
+        return;
+      }
+      setSetupToken("");
       setWorkspaces([]);
       await onAuthenticated(sess, branding, gatewayUrl.trim() || initialGatewayUrl);
     } catch (err) {
-      setStatus(err instanceof Error ? err.message : "Login failed");
+      const msg = err instanceof Error ? err.message : "Login failed";
+      if (msg.toLowerCase().includes("mfa")) {
+        setMfaPrompted(true);
+      }
+      setStatus(msg);
     } finally {
       setBusy(false);
     }
@@ -79,6 +96,7 @@ export function AuthScreen({ initialGatewayUrl, onAuthenticated }: AuthScreenPro
         password,
         company_name: companyName.trim(),
         state_code: stateCode.trim() || "27",
+        postal_code: postalCode.trim() || undefined,
         gstin: gstin.trim() || undefined,
         gst_regime: "REGULAR"
       });
@@ -109,7 +127,12 @@ export function AuthScreen({ initialGatewayUrl, onAuthenticated }: AuthScreenPro
 
       <View style={{ flexDirection: "row", gap: 8, marginBottom: 14 }}>
         <TouchableOpacity
-          onPress={() => setMode("login")}
+          onPress={() => {
+            setMode("login");
+            setStatus("");
+            setMfaPrompted(false);
+            setWorkspaces([]);
+          }}
           style={{
             flex: 1,
             padding: 10,
@@ -121,7 +144,12 @@ export function AuthScreen({ initialGatewayUrl, onAuthenticated }: AuthScreenPro
           <Text style={{ color: mode === "login" ? "#FFF" : "#1E293B", fontWeight: "700" }}>Sign In</Text>
         </TouchableOpacity>
         <TouchableOpacity
-          onPress={() => setMode("onboard")}
+          onPress={() => {
+            setMode("onboard");
+            setStatus("");
+            setMfaPrompted(false);
+            setWorkspaces([]);
+          }}
           style={{
             flex: 1,
             padding: 10,
@@ -135,24 +163,8 @@ export function AuthScreen({ initialGatewayUrl, onAuthenticated }: AuthScreenPro
       </View>
 
       <View style={{ backgroundColor: "#FFF", padding: 14, borderRadius: 10, gap: 10 }}>
-        <Text style={{ fontSize: 11, fontWeight: "700", color: "#64748B" }}>Gateway API URL</Text>
-        <TextInput
-          value={gatewayUrl}
-          onChangeText={setGatewayUrl}
-          autoCapitalize="none"
-          placeholder="http://localhost:8080"
-          style={{ borderWidth: 1, borderColor: "#CBD5E1", borderRadius: 6, padding: 9 }}
-        />
-
         {mode === "login" ? (
           <>
-            <TextInput
-              value={tenantCode}
-              onChangeText={setTenantCode}
-              autoCapitalize="none"
-              placeholder="Workspace Tenant Code (optional if single workspace)"
-              style={{ borderWidth: 1, borderColor: "#CBD5E1", borderRadius: 6, padding: 9 }}
-            />
             <TextInput
               value={identifier}
               onChangeText={setIdentifier}
@@ -167,20 +179,37 @@ export function AuthScreen({ initialGatewayUrl, onAuthenticated }: AuthScreenPro
               placeholder="Password *"
               style={{ borderWidth: 1, borderColor: "#CBD5E1", borderRadius: 6, padding: 9 }}
             />
-            <TextInput
-              value={mfaCode}
-              onChangeText={setMfaCode}
-              keyboardType="numeric"
-              placeholder="TOTP MFA Code (if enabled)"
-              style={{ borderWidth: 1, borderColor: "#CBD5E1", borderRadius: 6, padding: 9 }}
-            />
+            {mfaPrompted && (
+              <TextInput
+                value={mfaCode}
+                onChangeText={setMfaCode}
+                keyboardType="numeric"
+                placeholder="TOTP MFA Code (6 digits)"
+                style={{ borderWidth: 1, borderColor: "#CBD5E1", borderRadius: 6, padding: 9 }}
+              />
+            )}
           </>
         ) : (
           <>
+            <Text style={{ fontSize: 11, fontWeight: "700", color: "#64748B" }}>Gateway API URL</Text>
+            <TextInput
+              value={gatewayUrl}
+              onChangeText={setGatewayUrl}
+              autoCapitalize="none"
+              placeholder="http://10.0.2.2:8080"
+              style={{ borderWidth: 1, borderColor: "#CBD5E1", borderRadius: 6, padding: 9 }}
+            />
             <TextInput
               value={companyName}
               onChangeText={setCompanyName}
               placeholder="Business / Store Name *"
+              style={{ borderWidth: 1, borderColor: "#CBD5E1", borderRadius: 6, padding: 9 }}
+            />
+            <TextInput
+              value={postalCode}
+              onChangeText={setPostalCode}
+              keyboardType="numeric"
+              placeholder="Local ZIP / PIN Code (e.g. 400001)"
               style={{ borderWidth: 1, borderColor: "#CBD5E1", borderRadius: 6, padding: 9 }}
             />
             <TextInput
@@ -218,10 +247,56 @@ export function AuthScreen({ initialGatewayUrl, onAuthenticated }: AuthScreenPro
                 style={{ flex: 2, borderWidth: 1, borderColor: "#CBD5E1", borderRadius: 6, padding: 9 }}
               />
             </View>
+            <TextInput
+              value={tenantCode}
+              onChangeText={setTenantCode}
+              autoCapitalize="none"
+              placeholder="Workspace Tenant Code (optional)"
+              style={{ borderWidth: 1, borderColor: "#CBD5E1", borderRadius: 6, padding: 9 }}
+            />
+            <TextInput
+              value={mfaCode}
+              onChangeText={setMfaCode}
+              keyboardType="numeric"
+              placeholder="TOTP MFA Code (optional)"
+              style={{ borderWidth: 1, borderColor: "#CBD5E1", borderRadius: 6, padding: 9 }}
+            />
           </>
         )}
 
         {status ? <Text style={{ color: "#DC2626", fontSize: 12 }}>{status}</Text> : null}
+
+        {setupToken ? (
+          <TouchableOpacity
+            disabled={busy}
+            onPress={async () => {
+              setBusy(true);
+              try {
+                const res = await client.setupWorkspace(setupToken, { action: "customer" });
+                const custSess = normalizeAuthSession(res);
+                setSetupToken("");
+                await onAuthenticated(
+                  custSess,
+                  {
+                    companyName: "Nearby Shops",
+                    tenantCode: "marketplace",
+                    primaryHex: "#0F766E",
+                    secondaryHex: "#1E293B",
+                    accentHex: "#F59E0B"
+                  },
+                  gatewayUrl.trim() || initialGatewayUrl
+                );
+              } catch (err) {
+                setStatus(err instanceof Error ? err.message : "Failed to open shops");
+              } finally {
+                setBusy(false);
+              }
+            }}
+            style={{ backgroundColor: "#1D4ED8", padding: 12, borderRadius: 8, alignItems: "center" }}
+          >
+            <Text style={{ color: "#FFF", fontWeight: "700" }}>Browse Nearby Shops ›</Text>
+          </TouchableOpacity>
+        ) : null}
 
         {workspaces.map((ws) => (
           <TouchableOpacity

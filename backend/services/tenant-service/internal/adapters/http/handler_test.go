@@ -68,4 +68,42 @@ func TestTenantHTTP_OnboardResolveAndRebrand(t *testing.T) {
 	if recBrand.Code != http.StatusOK {
 		t.Fatalf("expected 200 on rebrand, got %d", recBrand.Code)
 	}
+
+	// 5. Non-platform user cannot update platform config or tenant plan
+	reqNonPlat := httptest.NewRequest(http.MethodPut, "/internal/v1/platform/config", bytes.NewBufferString(`{"default_max_branches":10}`))
+	auth.InjectSecurityHeaders(reqNonPlat.Header, tenant.SecurityContext{
+		TenantID:     created.TenantID,
+		ActorID:      "usr_admin",
+		PlatformRole: "NONE",
+	})
+	recNonPlat := httptest.NewRecorder()
+	mux.ServeHTTP(recNonPlat, reqNonPlat)
+	if recNonPlat.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for non-SOFTWARE_MANAGER on platform config, got %d", recNonPlat.Code)
+	}
+
+	// 6. Software Manager sets global branch limit to 3 and updates tenant slab rate
+	reqCfg := httptest.NewRequest(http.MethodPut, "/internal/v1/platform/config", bytes.NewBufferString(`{"default_max_branches":3}`))
+	auth.InjectSecurityHeaders(reqCfg.Header, tenant.SecurityContext{
+		TenantID:     "platform",
+		ActorID:      "sm_1",
+		PlatformRole: "SOFTWARE_MANAGER",
+	})
+	recCfg := httptest.NewRecorder()
+	mux.ServeHTTP(recCfg, reqCfg)
+	if recCfg.Code != http.StatusOK {
+		t.Fatalf("expected 200 on platform config update, got %d body=%s", recCfg.Code, recCfg.Body.String())
+	}
+
+	reqPlan := httptest.NewRequest(http.MethodPatch, "/internal/v1/tenants/"+created.TenantID+"/plan", bytes.NewBufferString(`{"tier":"PRO","monthly_rate_paise":249900,"max_users":75,"max_skus":25000}`))
+	auth.InjectSecurityHeaders(reqPlan.Header, tenant.SecurityContext{
+		TenantID:     "platform",
+		ActorID:      "sm_1",
+		PlatformRole: "SOFTWARE_MANAGER",
+	})
+	recPlan := httptest.NewRecorder()
+	mux.ServeHTTP(recPlan, reqPlan)
+	if recPlan.Code != http.StatusOK {
+		t.Fatalf("expected 200 on tenant plan update, got %d body=%s", recPlan.Code, recPlan.Body.String())
+	}
 }
