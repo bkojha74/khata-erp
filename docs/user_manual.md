@@ -165,11 +165,33 @@ npm --prefix frontend/apps/mobile run start -- --port 8090 --clear
 ```
 - When Metro starts, press **`a`** to launch **Expo Go** on the Android emulator (or press **`r`** to reload). *(A transient boot-time `Unable to connect to adb daemon on port: 5037` warning in the emulator window is normal as long as `* daemon started successfully` appears and `adb devices` lists `device`.)*
 
+### Stop Android Emulator & Expo
+```powershell
+# 1. Gracefully shut down the running Android emulator (or click the X close button)
+& "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe" -s emulator-5554 emu kill
+
+# 2. Force-stop if the emulator window is frozen/unresponsive
+Get-Process -Name "qemu-system-x86_64*", "emulator*" -ErrorAction SilentlyContinue | Stop-Process -Force
+& "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe" kill-server
+
+# 3. Stop Expo Metro (press Ctrl + C in its PowerShell terminal, or kill port 8090 if stuck)
+Get-NetTCPConnection -LocalPort 8090 -ErrorAction SilentlyContinue | ForEach-Object { Stop-Process -Id $_.OwningProcess -Force }
+```
+
 ### Mobile Tabs & Offline-First Behavior
-- **HOME:** Shows tenant branding header, Today's Profit, pending offline mutation count, conflict count, and **Sync Queue & Pull Catalog**.
-- **POS:** Search cached catalog (`local_items`), tap **Refresh Stock** for live quantities, tap **`+ Add / Search Customer`** (under Customer Account) to search or onboard customers in-flow, select **Full Cash**, **Full UPI**, or **Full Khata Credit**, and tap **Finalize Bill (Works Offline)** (`expo-sqlite` queue + `OFFREC-...` receipt preview & WhatsApp/text share).
-- **KHATA:** Shows **Total Khata Credit Receivable** across all customers (initialized automatically with any customer selected/created on **POS**), records **You Got (-Due)** / **You Gave (+Udhaar)** entries, and launches WhatsApp reminders (`wa.me`).
-- **CONFLICTS:** Non-blocking conflict quarantine (`sync_conflicts`). When syncing with `X-Offline-Origin: true`, any `4xx` server rejection (such as stock shortage or credit-limit conflict) moves only that entry into `sync_conflicts` so subsequent offline sales/payments continue syncing without stalling.
+- **Merchant / Staff Bottom Tabs (role-gated):**
+  - **Home:** Shows tenant branding header, Today's Net Profit / Sales summary, live catalog & customer counts, and **Refresh Catalog & Sync**.
+  - **POS:** Search cached catalog (`local_items`), tap **Refresh Stock** for live quantities, tap **`+ Add / Search Customer`** (under Customer Account) to search or onboard customers in-flow, select **Full Cash**, **Full UPI**, or **Full Khata Credit**, and tap **Finalize Bill (Works Offline)** (`expo-sqlite` queue + `OFFREC-...` receipt preview & WhatsApp/text share).
+  - **Orders:** View incoming storefront orders and update order status / fulfillment.
+  - **Khata:** Shows **Total Khata Credit Receivable** across all customers (initialized automatically with any customer selected/created on **POS**), records **You Got (-Due)** / **You Gave (+Udhaar)** entries, and launches WhatsApp reminders (`wa.me`).
+  - **Stock:** Browse and add/update inventory items and opening stock.
+  - **Admin:** Manage tenant company profile, branches, and staff users/roles.
+  - **Sync (`CONFLICTS`):** Non-blocking conflict quarantine (`sync_conflicts`). When syncing with `X-Offline-Origin: true`, any `4xx` server rejection (such as stock shortage or credit-limit conflict) moves only that entry into `sync_conflicts` so subsequent offline sales/payments continue syncing without stalling.
+  - **Sign Out:** Signs out cleanly from the bottom tab bar back to the mobile login screen.
+- **Customer Storefront Bottom Tabs (`CUSTOMER` role):**
+  - **NEARBY SHOPS:** Filter shops by Postal/PIN code, browse store catalogs, and place cash-on-delivery or online orders.
+  - **MY ORDERS:** Track submitted order status and pickup/delivery details.
+  - **Sign Out:** Signs out from the bottom tab bar.
 
 ---
 
