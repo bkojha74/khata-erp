@@ -41,12 +41,12 @@ type SaleLineRequest struct {
 }
 
 type InvoiceOptions struct {
-	TxnID              string
-	OfflineReceiptRef  string
-	CustomerGSTIN      string
-	GSTRegime          gst.Regime
-	BillDiscountPaise  int64
-	EnableRoundOff     bool
+	TxnID               string
+	OfflineReceiptRef   string
+	CustomerGSTIN       string
+	GSTRegime           gst.Regime
+	BillDiscountPaise   int64
+	EnableRoundOff      bool
 	OfflineOrigin       bool
 	PriceDriftDetected  bool
 	ShiftID             string

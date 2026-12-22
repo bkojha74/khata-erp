@@ -23,29 +23,29 @@ const (
 )
 
 type Item struct {
-	ItemID            string    `json:"item_id" bson:"_id"`
-	TenantID          string    `json:"tenant_id" bson:"tenant_id"`
-	BranchID          string    `json:"branch_id" bson:"branch_id"`
-	SKU               string    `json:"sku" bson:"sku"`
-	Barcode           string    `json:"barcode,omitempty" bson:"barcode,omitempty"`
-	Name              string    `json:"name" bson:"name"`
-	Category          string    `json:"category,omitempty" bson:"category,omitempty"`
-	HSNCode           string    `json:"hsn_code" bson:"hsn_code"`
-	TaxCategory       string    `json:"tax_category" bson:"tax_category"` // TAXABLE | EXEMPT | NIL_RATED | NON_GST
-	GSTRateBps        int64     `json:"gst_rate_bps" bson:"gst_rate_bps"`
-	CessBps           int64     `json:"cess_bps,omitempty" bson:"cess_bps,omitempty"`
-	UOM               string    `json:"uom" bson:"uom"`
-	CurrentStockMilli int64     `json:"current_stock_milli" bson:"current_stock_milli"`
-	ReorderLevelMilli int64     `json:"reorder_level_milli" bson:"reorder_level_milli"`
-	WACCostPaise      int64     `json:"wac_cost_paise" bson:"wac_cost_paise"`
+	ItemID             string    `json:"item_id" bson:"_id"`
+	TenantID           string    `json:"tenant_id" bson:"tenant_id"`
+	BranchID           string    `json:"branch_id" bson:"branch_id"`
+	SKU                string    `json:"sku" bson:"sku"`
+	Barcode            string    `json:"barcode,omitempty" bson:"barcode,omitempty"`
+	Name               string    `json:"name" bson:"name"`
+	Category           string    `json:"category,omitempty" bson:"category,omitempty"`
+	HSNCode            string    `json:"hsn_code" bson:"hsn_code"`
+	TaxCategory        string    `json:"tax_category" bson:"tax_category"` // TAXABLE | EXEMPT | NIL_RATED | NON_GST
+	GSTRateBps         int64     `json:"gst_rate_bps" bson:"gst_rate_bps"`
+	CessBps            int64     `json:"cess_bps,omitempty" bson:"cess_bps,omitempty"`
+	UOM                string    `json:"uom" bson:"uom"`
+	CurrentStockMilli  int64     `json:"current_stock_milli" bson:"current_stock_milli"`
+	ReorderLevelMilli  int64     `json:"reorder_level_milli" bson:"reorder_level_milli"`
+	WACCostPaise       int64     `json:"wac_cost_paise" bson:"wac_cost_paise"`
 	SellingPricePaise  int64     `json:"selling_price_paise" bson:"selling_price_paise"`
 	OfferLabel         string    `json:"offer_label,omitempty" bson:"offer_label,omitempty"`
 	OfferDiscountBps   int64     `json:"offer_discount_bps,omitempty" bson:"offer_discount_bps,omitempty"`
 	OfferDiscountPaise int64     `json:"offer_discount_paise,omitempty" bson:"offer_discount_paise,omitempty"`
 	TaxInclusive       bool      `json:"tax_inclusive" bson:"tax_inclusive"`
-	Active            bool      `json:"active" bson:"active"`
-	SchemaVersion     int       `json:"schema_version" bson:"schema_version"`
-	UpdatedAt         time.Time `json:"updated_at" bson:"updated_at"`
+	Active             bool      `json:"active" bson:"active"`
+	SchemaVersion      int       `json:"schema_version" bson:"schema_version"`
+	UpdatedAt          time.Time `json:"updated_at" bson:"updated_at"`
 }
 
 // StockMovement is an immutable ledger row recording every inventory change.
