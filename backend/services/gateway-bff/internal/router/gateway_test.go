@@ -240,3 +240,173 @@ func TestGateway_SelfServeOnboardClient(t *testing.T) {
 		t.Fatalf("unexpected onboard response: %s", rec.Body.String())
 	}
 }
+
+func TestGateway_PropagatesRequestedBranchHeaderSigned(t *testing.T) {
+	tm := auth.NewTokenManager([]byte("gateway-secret"))
+	memCache := cache.NewMemoryStore()
+	rev := auth.NewCacheRevocationChecker(memCache, false)
+	idem := idempotency.NewCacheStore(memCache, time.Hour)
+	secret := []byte("internal-hmac-secret-32bytes-min")
+
+	var gotBranch string
+	invInner := auth.InternalContextMiddlewareWithSigning(tm, secret, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotBranch = r.Header.Get(auth.HeaderBranchID)
+		if !auth.VerifySignedSecurityHeaders(r.Header, secret, time.Now().UTC()) {
+			t.Fatalf("expected valid signed internal headers")
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	invSrv := httptest.NewServer(invInner)
+	defer invSrv.Close()
+
+	dummy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer dummy.Close()
+
+	gw, err := router.NewGatewayHandler(router.Config{
+		TenantURL: dummy.URL, IAMURL: dummy.URL, InventoryURL: invSrv.URL,
+		SalesURL: dummy.URL, KhatabookURL: dummy.URL, ReportingURL: dummy.URL, AuditURL: dummy.URL,
+		InternalSecret: secret,
+	}, tm, rev, idem)
+	if err != nil {
+		t.Fatalf("gateway init: %v", err)
+	}
+
+	tok, _ := tm.Sign(auth.Claims{
+		Subject:     "usr_1",
+		TenantID:    "ten_01",
+		BranchID:    "default",
+		BranchIDs:   []string{"*"},
+		RoleName:    "TENANT_ADMIN",
+		Permissions: []string{"inventory:item:read"},
+		IssuedAt:    time.Now().Unix(),
+		ExpiresAt:   time.Now().Add(time.Hour).Unix(),
+	})
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/inventory/items", nil)
+	req.Header.Set("Authorization", "Bearer "+tok)
+	req.Header.Set("X-Branch-ID", "br_koramangala")
+	rec := httptest.NewRecorder()
+	gw.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || gotBranch != "br_koramangala" {
+		t.Fatalf("expected 200 and branch br_koramangala, got code=%d branch=%q", rec.Code, gotBranch)
+	}
+}
+
+func TestGateway_SelfRegisterWithTenantCreatesPendingMembership(t *testing.T) {
+	tm := auth.NewTokenManager([]byte("gateway-secret"))
+	memCache := cache.NewMemoryStore()
+	rev := auth.NewCacheRevocationChecker(memCache, false)
+	idem := idempotency.NewCacheStore(memCache, time.Hour)
+	secret := []byte("hmac-internal-secret-32chars-min")
+
+	var gotMemberStatus string
+	iamMock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/v1/auth/register":
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(map[string]any{"user_id": "usr_reg_1"})
+		case "/api/v1/iam/members":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			gotMemberStatus, _ = body["status"].(string)
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(map[string]any{"user_id": "usr_reg_1", "status": gotMemberStatus})
+		}
+	}))
+	defer iamMock.Close()
+
+	tenMock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/internal/v1/tenants/resolve" && r.URL.Query().Get("code") == "gupta-mart-01" {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"tenant_id":    "ten_01",
+				"tenant_code":  "gupta-mart-01",
+				"company_name": "Gupta Mart",
+			})
+			return
+		}
+		http.Error(w, `{"code":"NOT_FOUND"}`, http.StatusNotFound)
+	}))
+	defer tenMock.Close()
+
+	gw, err := router.NewGatewayHandler(router.Config{
+		TenantURL: tenMock.URL, IAMURL: iamMock.URL, InventoryURL: tenMock.URL,
+		SalesURL: tenMock.URL, KhatabookURL: tenMock.URL, ReportingURL: tenMock.URL, AuditURL: tenMock.URL,
+		InternalSecret: secret,
+	}, tm, rev, idem)
+	if err != nil {
+		t.Fatalf("gateway init: %v", err)
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/register", bytes.NewBufferString(`{"email":"cashier@gupta.in","phone":"9988776655","password":"StrongPass#1","tenant_code":"gupta-mart-01"}`))
+	rec := httptest.NewRecorder()
+	gw.ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated || gotMemberStatus != "PENDING" {
+		t.Fatalf("expected 201 + PENDING membership, got code=%d status=%q body=%s", rec.Code, gotMemberStatus, rec.Body.String())
+	}
+
+	// Setup-workspace endpoint validates short-lived setup token and allows join request
+	setupTok, _ := tm.Sign(auth.Claims{
+		Subject:   "usr_reg_1",
+		TenantID:  "setup",
+		RoleName:  "PENDING_SETUP",
+		IssuedAt:  time.Now().Unix(),
+		ExpiresAt: time.Now().Add(5 * time.Minute).Unix(),
+	})
+	setupReq := httptest.NewRequest(http.MethodPost, "/api/v1/auth/setup-workspace", bytes.NewBufferString(`{"action":"join","tenant_code":"gupta-mart-01"}`))
+	setupReq.Header.Set("Authorization", "Bearer "+setupTok)
+	setupRec := httptest.NewRecorder()
+	gw.ServeHTTP(setupRec, setupReq)
+	if setupRec.Code != http.StatusCreated {
+		t.Fatalf("expected 201 on setup-workspace join, got %d body=%s", setupRec.Code, setupRec.Body.String())
+	}
+}
+
+func TestGateway_MarketplaceShopItemsStripsWACCost(t *testing.T) {
+	tm := auth.NewTokenManager([]byte("gateway-secret"))
+	memCache := cache.NewMemoryStore()
+	rev := auth.NewCacheRevocationChecker(memCache, false)
+	idem := idempotency.NewCacheStore(memCache, time.Hour)
+	secret := []byte("hmac-internal-secret-32chars-min")
+
+	tenMock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"tenant_id": "ten_01", "tenant_code": "kirana-01", "company_name": "Kirana 01", "status": "ACTIVE",
+		})
+	}))
+	defer tenMock.Close()
+
+	invMock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"items": []map[string]any{{
+				"item_id": "itm_1", "sku": "RICE", "name": "Basmati Rice", "uom": "kg",
+				"selling_price_paise": 10000, "wac_cost_paise": 6500, "current_stock_milli": 50000,
+			}},
+		})
+	}))
+	defer invMock.Close()
+
+	gw, err := router.NewGatewayHandler(router.Config{
+		TenantURL: tenMock.URL, IAMURL: tenMock.URL, InventoryURL: invMock.URL,
+		SalesURL: tenMock.URL, KhatabookURL: tenMock.URL, ReportingURL: tenMock.URL, AuditURL: tenMock.URL,
+		InternalSecret: secret,
+	}, tm, rev, idem)
+	if err != nil {
+		t.Fatalf("gateway init: %v", err)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/marketplace/shops/kirana-01/items", nil)
+	rec := httptest.NewRecorder()
+	gw.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d body=%s", rec.Code, rec.Body.String())
+	}
+	if bytes.Contains(rec.Body.Bytes(), []byte("wac_cost_paise")) || !bytes.Contains(rec.Body.Bytes(), []byte("Basmati Rice")) {
+		t.Fatalf("expected wholesale wac_cost_paise stripped from public catalog, got %s", rec.Body.String())
+	}
+}

@@ -48,12 +48,15 @@ func (r *Repo) GetItem(_ context.Context, tenantID, itemID string) (domain.Item,
 	return it, nil
 }
 
-func (r *Repo) ListItems(_ context.Context, tenantID, _ string) ([]domain.Item, error) {
+func (r *Repo) ListItems(_ context.Context, tenantID, branchID string) ([]domain.Item, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	m := r.items[tenantID]
 	out := make([]domain.Item, 0, len(m))
 	for _, it := range m {
+		if branchID != "" && branchID != "default" && it.BranchID != branchID {
+			continue
+		}
 		out = append(out, it)
 	}
 	return out, nil
@@ -66,11 +69,14 @@ func (r *Repo) AppendMovement(_ context.Context, mov domain.StockMovement) error
 	return nil
 }
 
-func (r *Repo) ListMovements(_ context.Context, tenantID, itemID string) ([]domain.StockMovement, error) {
+func (r *Repo) ListMovements(_ context.Context, tenantID, branchID, itemID string) ([]domain.StockMovement, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	var out []domain.StockMovement
 	for _, m := range r.movements[tenantID] {
+		if branchID != "" && branchID != "default" && m.BranchID != branchID {
+			continue
+		}
 		if itemID == "" || m.ItemID == itemID {
 			out = append(out, m)
 		}
@@ -136,11 +142,14 @@ func (r *Repo) SavePurchaseBill(_ context.Context, bill domain.PurchaseBill) err
 	return nil
 }
 
-func (r *Repo) ListPurchaseBills(_ context.Context, tenantID, businessDate string) ([]domain.PurchaseBill, error) {
+func (r *Repo) ListPurchaseBills(_ context.Context, tenantID, branchID, businessDate string) ([]domain.PurchaseBill, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	var out []domain.PurchaseBill
 	for _, b := range r.bills[tenantID] {
+		if branchID != "" && branchID != "default" && b.BranchID != branchID {
+			continue
+		}
 		if businessDate == "" || b.BusinessDate == businessDate {
 			out = append(out, b)
 		}

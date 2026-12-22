@@ -89,7 +89,7 @@ func RegisterRoutesWithSecret(mux *http.ServeMux, svc *application.Service, tm *
 		_ = json.NewEncoder(w).Encode(map[string]any{"archive_uri": uri, "archived_events": count})
 	}))))
 
-	mux.Handle("POST /api/v1/notifications/reminders", withCtx(auth.RequirePermission("khatabook:entry:read", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	mux.Handle("POST /api/v1/notifications/reminders", withCtx(auth.RequireAnyPermission([]string{"khatabook:entry:read", "tenant:admin:manage"}, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var in application.ReminderInput
 		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 			http.Error(w, `{"code":"BAD_REQUEST"}`, http.StatusBadRequest)
@@ -105,7 +105,7 @@ func RegisterRoutesWithSecret(mux *http.ServeMux, svc *application.Service, tm *
 		_ = json.NewEncoder(w).Encode(rec)
 	}))))
 
-	mux.Handle("GET /api/v1/notifications", withCtx(auth.RequirePermission("khatabook:entry:read", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	mux.Handle("GET /api/v1/notifications", withCtx(auth.RequireAuthenticated(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
 		page := db.ParsePageParams(q.Get("limit"), q.Get("cursor"))
 		list, err := svc.ListNotifications(r.Context(), q.Get("channel"), 0)

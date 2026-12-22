@@ -29,7 +29,7 @@ type Repository interface {
 	ListItems(ctx context.Context, tenantID, branchID string) ([]domain.Item, error)
 
 	AppendMovement(ctx context.Context, mov domain.StockMovement) error
-	ListMovements(ctx context.Context, tenantID, itemID string) ([]domain.StockMovement, error)
+	ListMovements(ctx context.Context, tenantID, branchID, itemID string) ([]domain.StockMovement, error)
 
 	SaveReservation(ctx context.Context, res domain.StockReservation) error
 	GetReservationByTxn(ctx context.Context, tenantID, txnID string) (domain.StockReservation, error)
@@ -40,7 +40,7 @@ type Repository interface {
 	ListSuppliers(ctx context.Context, tenantID string) ([]domain.Supplier, error)
 
 	SavePurchaseBill(ctx context.Context, bill domain.PurchaseBill) error
-	ListPurchaseBills(ctx context.Context, tenantID, businessDate string) ([]domain.PurchaseBill, error)
+	ListPurchaseBills(ctx context.Context, tenantID, branchID, businessDate string) ([]domain.PurchaseBill, error)
 }
 
 type QuotaChecker interface {
@@ -57,26 +57,32 @@ type UpdateItemInput struct {
 	GSTRateBps        *int64  `json:"gst_rate_bps,omitempty"`
 	TaxInclusive      *bool   `json:"tax_inclusive,omitempty"`
 	WACCostPaise      *int64  `json:"wac_cost_paise,omitempty"`
-	SellingPricePaise *int64  `json:"selling_price_paise,omitempty"`
-	ReorderLevelMilli *int64  `json:"reorder_level_milli,omitempty"`
-	Active            *bool   `json:"active,omitempty"`
+	SellingPricePaise  *int64  `json:"selling_price_paise,omitempty"`
+	OfferLabel         *string `json:"offer_label,omitempty"`
+	OfferDiscountBps   *int64  `json:"offer_discount_bps,omitempty"`
+	OfferDiscountPaise *int64  `json:"offer_discount_paise,omitempty"`
+	ReorderLevelMilli  *int64  `json:"reorder_level_milli,omitempty"`
+	Active             *bool   `json:"active,omitempty"`
 }
 
 type CreateItemInput struct {
-	SKU               string `json:"sku"`
-	Barcode           string `json:"barcode,omitempty"`
-	Name              string `json:"name"`
-	Category          string `json:"category,omitempty"`
-	HSNCode           string `json:"hsn_code"`
-	TaxCategory       string `json:"tax_category,omitempty"`
-	GSTRateBps        int64  `json:"gst_rate_bps"`
-	CessBps           int64  `json:"cess_bps,omitempty"`
-	UOM               string `json:"uom"`
-	OpeningStockMilli int64  `json:"opening_stock_milli"`
-	ReorderLevelMilli int64  `json:"reorder_level_milli"`
-	OpeningCostPaise  int64  `json:"opening_cost_paise"`
-	SellingPricePaise int64  `json:"selling_price_paise"`
-	TaxInclusive      bool   `json:"tax_inclusive"`
+	SKU                string `json:"sku"`
+	Barcode            string `json:"barcode,omitempty"`
+	Name               string `json:"name"`
+	Category           string `json:"category,omitempty"`
+	HSNCode            string `json:"hsn_code"`
+	TaxCategory        string `json:"tax_category,omitempty"`
+	GSTRateBps         int64  `json:"gst_rate_bps"`
+	CessBps            int64  `json:"cess_bps,omitempty"`
+	UOM                string `json:"uom"`
+	OpeningStockMilli  int64  `json:"opening_stock_milli"`
+	ReorderLevelMilli  int64  `json:"reorder_level_milli"`
+	OpeningCostPaise   int64  `json:"opening_cost_paise"`
+	SellingPricePaise  int64  `json:"selling_price_paise"`
+	OfferLabel         string `json:"offer_label,omitempty"`
+	OfferDiscountBps   int64  `json:"offer_discount_bps,omitempty"`
+	OfferDiscountPaise int64  `json:"offer_discount_paise,omitempty"`
+	TaxInclusive       bool   `json:"tax_inclusive"`
 }
 
 type CreateSupplierInput struct {
@@ -204,8 +210,11 @@ func (s *Service) CreateItem(ctx context.Context, in CreateItemInput) (domain.It
 		CurrentStockMilli: in.OpeningStockMilli,
 		ReorderLevelMilli: in.ReorderLevelMilli,
 		WACCostPaise:      in.OpeningCostPaise,
-		SellingPricePaise: in.SellingPricePaise,
-		TaxInclusive:      in.TaxInclusive,
+		SellingPricePaise:  in.SellingPricePaise,
+		OfferLabel:         strings.TrimSpace(in.OfferLabel),
+		OfferDiscountBps:   in.OfferDiscountBps,
+		OfferDiscountPaise: in.OfferDiscountPaise,
+		TaxInclusive:       in.TaxInclusive,
 		Active:            true,
 		SchemaVersion:     2,
 		UpdatedAt:         now,
@@ -241,8 +250,24 @@ func (s *Service) ListItems(ctx context.Context) ([]domain.Item, error) {
 	return s.repo.ListItems(ctx, sc.TenantID, sc.BranchID)
 }
 
-func (s *Service) SearchItems(ctx context.Context, query, barcode string) ([]domain.Item, error) {
-	items, err := s.ListItems(ctx)
+func (s *Service) ListItemsAllBranches(ctx context.Context) ([]domain.Item, error) {
+	sc, err := tenant.FromContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return s.repo.ListItems(ctx, sc.TenantID, "")
+}
+
+func (s *Service) SearchItems(ctx context.Context, query, barcode string, allBranches ...bool) ([]domain.Item, error) {
+	var (
+		items []domain.Item
+		err   error
+	)
+	if len(allBranches) > 0 && allBranches[0] {
+		items, err = s.ListItemsAllBranches(ctx)
+	} else {
+		items, err = s.ListItems(ctx)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -264,6 +289,13 @@ func (s *Service) SearchItems(ctx context.Context, query, barcode string) ([]dom
 	return out, nil
 }
 
+func ensureBranchMatch(sc tenant.SecurityContext, item domain.Item) error {
+	if sc.BranchID != "" && sc.BranchID != "default" && item.BranchID != "" && item.BranchID != "default" && item.BranchID != sc.BranchID {
+		return tenant.ErrCrossBranchAccess
+	}
+	return nil
+}
+
 func (s *Service) UpdateItem(ctx context.Context, itemID string, in UpdateItemInput) (domain.Item, error) {
 	sc, err := tenant.FromContext(ctx)
 	if err != nil {
@@ -271,6 +303,9 @@ func (s *Service) UpdateItem(ctx context.Context, itemID string, in UpdateItemIn
 	}
 	it, err := s.repo.GetItem(ctx, sc.TenantID, itemID)
 	if err != nil {
+		return domain.Item{}, err
+	}
+	if err := ensureBranchMatch(sc, it); err != nil {
 		return domain.Item{}, err
 	}
 	before := it
@@ -303,6 +338,15 @@ func (s *Service) UpdateItem(ctx context.Context, itemID string, in UpdateItemIn
 	}
 	if in.SellingPricePaise != nil {
 		it.SellingPricePaise = *in.SellingPricePaise
+	}
+	if in.OfferLabel != nil {
+		it.OfferLabel = strings.TrimSpace(*in.OfferLabel)
+	}
+	if in.OfferDiscountBps != nil {
+		it.OfferDiscountBps = *in.OfferDiscountBps
+	}
+	if in.OfferDiscountPaise != nil {
+		it.OfferDiscountPaise = *in.OfferDiscountPaise
 	}
 	if in.ReorderLevelMilli != nil {
 		it.ReorderLevelMilli = *in.ReorderLevelMilli
@@ -405,6 +449,9 @@ func (s *Service) RecordPurchaseBill(ctx context.Context, in RecordPurchaseInput
 			if err != nil {
 				return err
 			}
+			if err := ensureBranchMatch(sc, item); err != nil {
+				return err
+			}
 			taxRes, err := gst.CalculateLineWithRegime(gst.LineInput{
 				ItemID:         item.ItemID,
 				HSNCode:        item.HSNCode,
@@ -475,6 +522,9 @@ func (s *Service) AdjustStock(ctx context.Context, in AdjustStockInput) (domain.
 	}
 	item, err := s.repo.GetItem(ctx, sc.TenantID, in.ItemID)
 	if err != nil {
+		return domain.StockMovement{}, err
+	}
+	if err := ensureBranchMatch(sc, item); err != nil {
 		return domain.StockMovement{}, err
 	}
 	if in.TxnID == "" {
@@ -595,10 +645,14 @@ func (s *Service) ConfirmReservation(ctx context.Context, txnID string) (domain.
 		if err != nil {
 			return domain.StockReservation{}, err
 		}
+		movBranchID := item.BranchID
+		if movBranchID == "" {
+			movBranchID = res.BranchID
+		}
 		_ = s.repo.AppendMovement(ctx, domain.StockMovement{
 			MovementID:        ulid.New(),
 			TenantID:          sc.TenantID,
-			BranchID:          res.BranchID,
+			BranchID:          movBranchID,
 			ItemID:            l.ItemID,
 			TxnID:             txnID,
 			Type:              domain.MoveSaleOut,
@@ -680,19 +734,19 @@ func (s *Service) RestoreReturnStock(ctx context.Context, txnID string, lines []
 }
 
 func (s *Service) ListMovements(ctx context.Context, itemID string) ([]domain.StockMovement, error) {
-	tid, err := tenant.MustTenantID(ctx)
+	sc, err := tenant.FromContext(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return s.repo.ListMovements(ctx, tid, itemID)
+	return s.repo.ListMovements(ctx, sc.TenantID, sc.BranchID, itemID)
 }
 
 func (s *Service) ListPurchaseBills(ctx context.Context, businessDate string) ([]domain.PurchaseBill, error) {
-	tid, err := tenant.MustTenantID(ctx)
+	sc, err := tenant.FromContext(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return s.repo.ListPurchaseBills(ctx, tid, businessDate)
+	return s.repo.ListPurchaseBills(ctx, sc.TenantID, sc.BranchID, businessDate)
 }
 
 // ReleaseExpiredReservations releases timed-out stock reservations whose Saga never completed.

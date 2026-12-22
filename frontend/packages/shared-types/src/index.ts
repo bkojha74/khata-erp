@@ -31,6 +31,7 @@ export interface TaxProfile {
   gstin?: string;
   legal_name?: string;
   state_code: string;
+  postal_code?: string;
   gst_enabled: boolean;
   tax_inclusive_retail: boolean;
   enable_round_off: boolean;
@@ -58,15 +59,53 @@ export interface Tenant {
     max_users: number;
     max_skus: number;
   };
+  plan?: {
+    tier: string;
+    slab_label?: string;
+    monthly_rate_paise?: number;
+    annual_rate_paise?: number;
+    extra_branch_rate_paise?: number;
+    max_branches: number;
+    max_users: number;
+    max_skus: number;
+    storage_mb?: number;
+    features?: string[];
+  };
   created_at: string;
+}
+
+export interface PricingSlab {
+  tier: string;
+  label: string;
+  monthly_rate_paise: number;
+  annual_rate_paise?: number;
+  extra_branch_rate_paise?: number;
+  max_branches: number;
+  max_users: number;
+  max_skus: number;
+  storage_mb?: number;
+  features?: string[];
+}
+
+export interface PlatformConfig {
+  config_id: string;
+  default_max_branches: number;
+  enforce_global_branch_limit: boolean;
+  slabs: PricingSlab[];
+  updated_at?: string;
+  updated_by?: string;
 }
 
 export interface Branch {
   branch_id: string;
   tenant_id: string;
   name: string;
+  code?: string;
   state_code: string;
   address?: string;
+  manager_user_id?: string;
+  manager_name?: string;
+  manager_email?: string;
   is_default: boolean;
   created_at: string;
 }
@@ -87,6 +126,9 @@ export interface LoginResponse {
   expires_in_seconds?: number;
   expires_in?: number;
   needs_workspace_selection?: boolean;
+  needs_workspace_setup?: boolean;
+  setup_reason?: "NO_WORKSPACE" | "PENDING_APPROVAL" | "SUSPENDED" | string;
+  setup_token?: string;
   workspaces?: WorkspaceMembership[];
   active_workspace?: WorkspaceMembership;
   user_id?: string;
@@ -97,6 +139,12 @@ export interface LoginResponse {
   permissions?: string[];
   is_platform_manager?: boolean;
   impersonator_id?: string;
+  user_name?: string;
+  user_email?: string;
+  user_phone?: string;
+  user_postal_code?: string;
+  user_city?: string;
+  user_address?: string;
 }
 
 export interface AuthSession {
@@ -111,7 +159,16 @@ export interface AuthSession {
   permissions: string[];
   is_platform_manager?: boolean;
   impersonator_id?: string;
+  user_name?: string;
+  user_email?: string;
+  user_phone?: string;
+  user_postal_code?: string;
+  user_city?: string;
+  user_address?: string;
   needs_workspace_selection?: boolean;
+  needs_workspace_setup?: boolean;
+  setup_reason?: "NO_WORKSPACE" | "PENDING_APPROVAL" | "SUSPENDED" | string;
+  setup_token?: string;
   workspaces?: WorkspaceMembership[];
 }
 
@@ -122,7 +179,7 @@ export interface UserMember {
   phone?: string;
   role_name: string;
   branch_ids: string[];
-  status: "ACTIVE" | "SUSPENDED";
+  status: "ACTIVE" | "SUSPENDED" | "PENDING";
   created_at: string;
 }
 
@@ -157,6 +214,9 @@ export interface InventoryItem {
   cess_bps?: number;
   tax_inclusive: boolean;
   selling_price_paise: number;
+  offer_label?: string;
+  offer_discount_bps?: number;
+  offer_discount_paise?: number;
   wac_cost_paise: number;
   current_stock_milli: number;
   reorder_level_milli: number;
@@ -406,7 +466,7 @@ export interface AuditEvent {
 export interface NotificationReceipt {
   notification_id: string;
   tenant_id: string;
-  channel: "WHATSAPP" | "SMS" | "EMAIL";
+  channel: "IN_APP" | "WHATSAPP" | "SMS" | "EMAIL";
   recipient: string;
   customer_id: string;
   message: string;
@@ -422,15 +482,114 @@ export interface MenuItem {
   platformOnly?: boolean;
 }
 
+export interface PublicBranchSummary {
+  branch_id: string;
+  name: string;
+  state_code: string;
+  address?: string;
+}
+
+export interface PublicShopSummary {
+  tenant_id: string;
+  tenant_code: string;
+  company_name: string;
+  postal_code?: string;
+  state_code: string;
+  address?: string;
+  primary_hex?: string;
+  logo_light_url?: string;
+  locality_match: "EXACT_PIN" | "SAME_PIN_PREFIX" | "ALL" | string;
+  branches: PublicBranchSummary[];
+}
+
+export interface PublicShopItem {
+  item_id: string;
+  branch_id?: string;
+  sku: string;
+  name: string;
+  category?: string;
+  uom: string;
+  hsn_code?: string;
+  tax_category: string;
+  gst_rate_bps: number;
+  cess_bps?: number;
+  tax_inclusive: boolean;
+  selling_price_paise: number;
+  offer_label?: string;
+  offer_discount_bps?: number;
+  offer_discount_paise?: number;
+  current_stock_milli: number;
+}
+
+export type OrderStatus =
+  | "PLACED"
+  | "PACKING"
+  | "INVOICED"
+  | "OUT_FOR_DELIVERY"
+  | "READY_FOR_PICKUP"
+  | "DELIVERED"
+  | "PICKED_UP"
+  | "CANCELLED";
+
+export interface CustomerOrderLine {
+  item_id: string;
+  branch_id?: string;
+  sku: string;
+  name: string;
+  uom?: string;
+  hsn_code?: string;
+  tax_category?: string;
+  qty_milli: number;
+  unit_price_paise: number;
+  offer_discount_paise: number;
+  gst_rate_bps: number;
+  cess_bps?: number;
+  tax_inclusive: boolean;
+  line_total_paise: number;
+}
+
+export interface CustomerOrder {
+  order_id: string;
+  order_number: string;
+  tenant_id: string;
+  tenant_code: string;
+  company_name: string;
+  branch_id?: string;
+  customer_user_id: string;
+  customer_name: string;
+  customer_phone: string;
+  customer_email?: string;
+  customer_postal_code?: string;
+  delivery_address?: string;
+  fulfillment_type: "DELIVERY" | "PICKUP" | string;
+  payment_method: "PAY_ONLINE" | "PAY_ON_DELIVERY" | string;
+  payment_status: "PAID_ONLINE" | "PENDING_ON_DELIVERY" | "COLLECTED" | string;
+  online_payment_ref?: string;
+  lines: CustomerOrderLine[];
+  extra_discount_paise?: number;
+  discount_notes?: string;
+  estimated_total_paise: number;
+  final_total_paise: number;
+  status: OrderStatus | string;
+  invoice_id?: string;
+  invoice_number?: string;
+  delivery_notes?: string;
+  created_at: string;
+  updated_at: string;
+  completed_at?: string;
+}
+
 export const WORLD_STANDARD_MENU: MenuItem[] = [
   { id: "dashboard", label: "Dashboard", route: "/" },
   { id: "pos", label: "Quick Sale (POS)", route: "/sales/pos", requiredPermission: "sales:invoice:create" },
+  { id: "orders", label: "Online Orders", route: "/orders", requiredPermission: "sales:invoice:read" },
   { id: "sales", label: "Sales & Returns", route: "/sales", requiredPermission: "sales:invoice:read" },
   { id: "khatabook", label: "Khatabook Ledgers", route: "/khatabook", requiredPermission: "khatabook:customer:read" },
   { id: "inventory", label: "Inventory", route: "/inventory", requiredPermission: "inventory:item:read" },
   { id: "eod", label: "Daily Close & Reports", route: "/reports", requiredPermission: "reports:sales:read" },
   { id: "audit", label: "Audit & Traceability", route: "/audit", requiredPermission: "audit:log:read" },
   { id: "admin", label: "Company & Users", route: "/admin", requiredPermission: "tenant:admin:manage" },
+  { id: "settings", label: "Settings", route: "/settings" },
   { id: "platform", label: "Platform Console", route: "/platform", platformOnly: true }
 ];
 
@@ -507,7 +666,16 @@ export function normalizeAuthSession(raw: LoginResponse): AuthSession {
       raw.is_platform_manager ??
       (prole === "SOFTWARE_MANAGER" || roleName === "SOFTWARE_MANAGER" || roleName === "PLATFORM_MANAGER"),
     impersonator_id: raw.impersonator_id || (typeof claims.imp === "string" ? claims.imp : undefined),
+    user_name: raw.user_name,
+    user_email: raw.user_email,
+    user_phone: raw.user_phone,
+    user_postal_code: raw.user_postal_code,
+    user_city: raw.user_city,
+    user_address: raw.user_address,
     needs_workspace_selection: raw.needs_workspace_selection,
+    needs_workspace_setup: raw.needs_workspace_setup,
+    setup_reason: raw.setup_reason,
+    setup_token: raw.setup_token,
     workspaces: raw.workspaces
   };
 }
@@ -530,26 +698,183 @@ export function formatMilliQty(milli: number, unit = ""): string {
   return unit ? `${formatted} ${unit}` : formatted;
 }
 
+function divRoundHalfUp(numerator: number, denominator: number): number {
+  if (denominator === 0) return 0;
+  const q = Math.trunc(numerator / denominator);
+  const rem = Math.abs(numerator % denominator);
+  if (rem * 2 >= denominator) {
+    return numerator >= 0 ? q + 1 : q - 1;
+  }
+  return q;
+}
+
 /** Deterministic integer-only client GST preview matching Go pkg/gst rounding. */
 export function computeLinePreviewPaise(params: {
   qtyMilli: number;
   unitPricePaise: number;
   discountPaise?: number;
+  billDiscountPaise?: number;
   gstRateBps: number;
+  cessBps?: number;
   taxInclusive?: boolean;
+  taxCategory?: string;
+  gstRegime?: string;
   gstEnabled?: boolean;
 }): { taxablePaise: number; taxPaise: number; totalPaise: number } {
-  const gross = Math.round((params.qtyMilli * params.unitPricePaise) / 1000);
-  const afterDisc = Math.max(0, gross - (params.discountPaise ?? 0));
-  if (params.gstEnabled === false || params.gstRateBps <= 0) {
+  const gross = divRoundHalfUp(params.qtyMilli * params.unitPricePaise, 1000);
+  const afterDisc = Math.max(0, gross - (params.discountPaise ?? 0) - (params.billDiscountPaise ?? 0));
+  const regime = (params.gstRegime || "REGULAR").toUpperCase();
+  const cat = (params.taxCategory || "TAXABLE").toUpperCase();
+  if (params.gstEnabled === false || regime !== "REGULAR" || cat !== "TAXABLE" || params.gstRateBps <= 0) {
     return { taxablePaise: afterDisc, taxPaise: 0, totalPaise: afterDisc };
   }
+  const combinedRate = params.gstRateBps + (params.cessBps ?? 0);
   if (params.taxInclusive) {
-    const taxable = Math.round((afterDisc * 10000) / (10000 + params.gstRateBps));
+    const taxable = divRoundHalfUp(afterDisc * 10000, 10000 + combinedRate);
     return { taxablePaise: taxable, taxPaise: afterDisc - taxable, totalPaise: afterDisc };
   }
-  const tax = Math.round((afterDisc * params.gstRateBps) / 10000);
-  return { taxablePaise: afterDisc, taxPaise: tax, totalPaise: afterDisc + tax };
+  const gstPaise = divRoundHalfUp(afterDisc * params.gstRateBps, 10000);
+  const cessPaise = params.cessBps ? divRoundHalfUp(afterDisc * params.cessBps, 10000) : 0;
+  return { taxablePaise: afterDisc, taxPaise: gstPaise + cessPaise, totalPaise: afterDisc + gstPaise + cessPaise };
+}
+
+/** Allocates bill-level discount proportionally across lines matching Go gst.AllocateBillDiscount. */
+export function allocateBillDiscountPaise(lineNets: number[], billDiscountPaise: number): number[] {
+  const alloc = lineNets.map(() => 0);
+  if (billDiscountPaise <= 0 || lineNets.length === 0) return alloc;
+  let total = 0;
+  for (const n of lineNets) {
+    if (n > 0) total += n;
+  }
+  if (total <= 0) return alloc;
+  const target = Math.min(billDiscountPaise, total);
+  let assigned = 0;
+  for (let i = 0; i < lineNets.length; i++) {
+    const n = lineNets[i];
+    if (n <= 0) continue;
+    const share = Math.trunc((n * target) / total);
+    alloc[i] = share;
+    assigned += share;
+  }
+  let rem = target - assigned;
+  for (let i = 0; i < lineNets.length && rem > 0; i++) {
+    if (alloc[i] < lineNets[i]) {
+      alloc[i]++;
+      rem--;
+    }
+  }
+  return alloc;
+}
+
+/** Rounds total paise to the nearest ₹1 (100 paise) matching Go gst.RoundToNearestRupee. */
+export function roundToNearestRupeePaise(paise: number): { roundedTotalPaise: number; roundOffPaise: number } {
+  const rem = paise % 100;
+  if (rem === 0) return { roundedTotalPaise: paise, roundOffPaise: 0 };
+  let roundOff = 0;
+  if (rem >= 50) roundOff = 100 - rem;
+  else if (rem <= -50) roundOff = -100 - rem;
+  else roundOff = -rem;
+  return { roundedTotalPaise: paise + roundOff, roundOffPaise: roundOff };
+}
+
+/** Exact client-side cart calculation matching sales-service BuildFinalizedInvoiceWithOptions. */
+export function computeCartTotalsPaise(params: {
+  lines: {
+    qtyMilli: number;
+    unitPricePaise: number;
+    discountPaise?: number;
+    gstRateBps: number;
+    cessBps?: number;
+    taxInclusive?: boolean;
+    taxCategory?: string;
+  }[];
+  billDiscountPaise?: number;
+  gstRegime?: string;
+  enableRoundOff?: boolean;
+}): { taxable: number; tax: number; grand: number; roundOff: number; lineSavings: number } {
+  const billDisc = Math.max(0, Math.trunc(params.billDiscountPaise ?? 0));
+  const lineNets = params.lines.map((l) => {
+    const gross = Math.trunc((l.qtyMilli * l.unitPricePaise) / 1000);
+    return Math.max(0, gross - (l.discountPaise ?? 0));
+  });
+  const billShares = allocateBillDiscountPaise(lineNets, billDisc);
+
+  let taxable = 0;
+  let tax = 0;
+  let grand = 0;
+  let lineSavings = 0;
+  for (let i = 0; i < params.lines.length; i++) {
+    const ln = params.lines[i];
+    const p = computeLinePreviewPaise({
+      qtyMilli: ln.qtyMilli,
+      unitPricePaise: ln.unitPricePaise,
+      discountPaise: ln.discountPaise,
+      billDiscountPaise: billShares[i],
+      gstRateBps: ln.gstRateBps,
+      cessBps: ln.cessBps,
+      taxInclusive: ln.taxInclusive,
+      taxCategory: ln.taxCategory,
+      gstRegime: params.gstRegime
+    });
+    taxable += p.taxablePaise;
+    tax += p.taxPaise;
+    grand += p.totalPaise;
+    lineSavings += ln.discountPaise ?? 0;
+  }
+  let roundOff = 0;
+  if (params.enableRoundOff) {
+    const r = roundToNearestRupeePaise(grand);
+    grand = r.roundedTotalPaise;
+    roundOff = r.roundOffPaise;
+  }
+  return { taxable, tax, grand, roundOff, lineSavings };
+}
+
+/** Computes total integer paise discount from item-level percentage/flat offers. */
+export function computeItemOfferDiscountPaise(
+  item: Pick<InventoryItem, "selling_price_paise" | "offer_discount_bps" | "offer_discount_paise">,
+  qtyMilli: number
+): number {
+  const gross = Math.round(((item.selling_price_paise || 0) * qtyMilli) / 1000);
+  if (gross <= 0) return 0;
+  let disc = 0;
+  if ((item.offer_discount_bps || 0) > 0) {
+    disc += Math.round((gross * (item.offer_discount_bps || 0)) / 10000);
+  }
+  if ((item.offer_discount_paise || 0) > 0) {
+    disc += Math.round(((item.offer_discount_paise || 0) * qtyMilli) / 1000);
+  }
+  return Math.min(gross, Math.max(0, disc));
+}
+
+/** Formats an active item offer into a concise badge label. */
+export function formatItemOfferLabel(
+  item: Pick<InventoryItem, "offer_label" | "offer_discount_bps" | "offer_discount_paise">
+): string {
+  const parts: string[] = [];
+  if (item.offer_label?.trim()) parts.push(item.offer_label.trim());
+  if ((item.offer_discount_bps || 0) > 0) {
+    const bps = item.offer_discount_bps || 0;
+    parts.push(`${(bps / 100).toFixed(bps % 100 === 0 ? 0 : 1)}% OFF`);
+  }
+  if ((item.offer_discount_paise || 0) > 0) {
+    parts.push(`₹${((item.offer_discount_paise || 0) / 100).toFixed(0)} OFF`);
+  }
+  return parts.join(" • ");
+}
+
+/** Resolves a branch display name from branch_id using workspace branches. */
+export function resolveBranchName(
+  branchId: string | undefined,
+  branches: Pick<Branch, "branch_id" | "name" | "is_default">[]
+): string {
+  if (branchId && branchId !== "default") {
+    const found = branches.find((b) => b.branch_id === branchId);
+    if (found) return found.name;
+    return branchId;
+  }
+  const def = branches.find((b) => b.is_default) ?? branches[0];
+  return def?.name || "Main Branch";
 }
 
 /** Generates a sortable 26-char ULID-like client idempotency key / provisional ref. */

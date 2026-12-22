@@ -18,6 +18,7 @@ type Repo struct {
 	returns   map[string][]domain.SalesReturn
 	shifts    map[string]map[string]domain.CashShift
 	conflicts map[string]map[string]domain.OfflineConflict
+	orders    map[string]map[string]domain.CustomerOrder
 }
 
 func NewRepo() *Repo {
@@ -28,6 +29,7 @@ func NewRepo() *Repo {
 		returns:   make(map[string][]domain.SalesReturn),
 		shifts:    make(map[string]map[string]domain.CashShift),
 		conflicts: make(map[string]map[string]domain.OfflineConflict),
+		orders:    make(map[string]map[string]domain.CustomerOrder),
 	}
 }
 
@@ -186,6 +188,51 @@ func (r *Repo) ListConflicts(_ context.Context, tenantID string) ([]domain.Offli
 	out := make([]domain.OfflineConflict, 0, len(m))
 	for _, c := range m {
 		out = append(out, c)
+	}
+	return out, nil
+}
+
+func (r *Repo) SaveOrder(_ context.Context, order domain.CustomerOrder) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.orders[order.TenantID] == nil {
+		r.orders[order.TenantID] = make(map[string]domain.CustomerOrder)
+	}
+	r.orders[order.TenantID][order.OrderID] = order
+	return nil
+}
+
+func (r *Repo) GetOrder(_ context.Context, tenantID, orderID string) (domain.CustomerOrder, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	ord, ok := r.orders[tenantID][orderID]
+	if !ok {
+		return domain.CustomerOrder{}, application.ErrOrderNotFound
+	}
+	return ord, nil
+}
+
+func (r *Repo) ListOrdersByTenant(_ context.Context, tenantID string) ([]domain.CustomerOrder, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	m := r.orders[tenantID]
+	out := make([]domain.CustomerOrder, 0, len(m))
+	for _, o := range m {
+		out = append(out, o)
+	}
+	return out, nil
+}
+
+func (r *Repo) ListOrdersByCustomer(_ context.Context, customerUserID string) ([]domain.CustomerOrder, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	var out []domain.CustomerOrder
+	for _, byOrd := range r.orders {
+		for _, o := range byOrd {
+			if o.CustomerUserID == customerUserID {
+				out = append(out, o)
+			}
+		}
 	}
 	return out, nil
 }

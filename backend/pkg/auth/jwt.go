@@ -230,6 +230,13 @@ func (tm *TokenManager) MiddlewareWithRevocation(rev RevocationChecker, next htt
 		}
 
 		sc := claims.ToSecurityContext(r.Context())
+		if reqBranch := strings.TrimSpace(r.Header.Get("X-Branch-ID")); reqBranch != "" && reqBranch != "*" && reqBranch != "default" && reqBranch != sc.BranchID {
+			if !sc.HasBranchAccess(reqBranch) {
+				http.Error(w, `{"code":"FORBIDDEN","message":"branch access denied"}`, http.StatusForbidden)
+				return
+			}
+			sc.BranchID = reqBranch
+		}
 		next.ServeHTTP(w, r.WithContext(tenant.WithContext(r.Context(), sc)))
 	})
 }
@@ -261,6 +268,36 @@ func RequirePermission(perm string, next http.Handler) http.Handler {
 		sc, err := tenant.FromContext(r.Context())
 		if err != nil || !sc.HasPermission(perm) {
 			http.Error(w, `{"code":"FORBIDDEN","message":"insufficient permissions"}`, http.StatusForbidden)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// RequireAnyPermission enforces that the actor holds at least one of the listed permissions.
+func RequireAnyPermission(perms []string, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sc, err := tenant.FromContext(r.Context())
+		if err != nil {
+			http.Error(w, `{"code":"FORBIDDEN","message":"insufficient permissions"}`, http.StatusForbidden)
+			return
+		}
+		for _, p := range perms {
+			if sc.HasPermission(p) {
+				next.ServeHTTP(w, r)
+				return
+			}
+		}
+		http.Error(w, `{"code":"FORBIDDEN","message":"insufficient permissions"}`, http.StatusForbidden)
+	})
+}
+
+// RequireAuthenticated enforces that an authenticated tenant security context is present.
+func RequireAuthenticated(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sc, err := tenant.FromContext(r.Context())
+		if err != nil || sc.TenantID == "" {
+			http.Error(w, `{"code":"UNAUTHORIZED","message":"authentication required"}`, http.StatusUnauthorized)
 			return
 		}
 		next.ServeHTTP(w, r)
@@ -310,12 +347,17 @@ func InternalContextMiddleware(tm *TokenManager, next http.Handler) http.Handler
 // InternalContextMiddlewareWithSigning enforces HMAC-SHA256 verification on X-Khata-* headers when internalSecret is configured.
 func InternalContextMiddlewareWithSigning(tm *TokenManager, internalSecret []byte, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") && tm != nil {
+		hasSignedInternal := len(internalSecret) > 0 && r.Header.Get(HeaderInternalSig) != "" && r.Header.Get(HeaderTenantID) != ""
+		if !hasSignedInternal && strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") && tm != nil {
 			tm.Middleware(next).ServeHTTP(w, r)
 			return
 		}
 		tid := r.Header.Get(HeaderTenantID)
 		if tid == "" {
+			if strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") && tm != nil {
+				tm.Middleware(next).ServeHTTP(w, r)
+				return
+			}
 			http.Error(w, `{"code":"UNAUTHORIZED","message":"missing verified tenant context"}`, http.StatusUnauthorized)
 			return
 		}

@@ -1,10 +1,14 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { ScrollView, Text, TextInput, TouchableOpacity, View } from "react-native";
 import {
-  computeLinePreviewPaise,
+  computeCartTotalsPaise,
+  computeItemOfferDiscountPaise,
+  formatItemOfferLabel,
   formatMilliQty,
   formatPaiseINR,
   generateIdempotencyKey,
+  resolveBranchName,
+  type Branch,
   type Customer,
   type InventoryItem,
   type TenantBranding
@@ -16,6 +20,8 @@ import { shareReceipt, shareReceiptViaWhatsApp, type MobileReceiptSummary } from
 export interface PosScreenProps {
   branding: TenantBranding;
   items: InventoryItem[];
+  branches?: Branch[];
+  sellerStateCode?: string;
   customers: Customer[];
   selectedCustomerId?: string;
   onSelectCustomer?: (customerId: string) => void;
@@ -27,6 +33,8 @@ export interface PosScreenProps {
 export function PosScreen({
   branding,
   items,
+  branches = [],
+  sellerStateCode = "27",
   customers,
   selectedCustomerId: controlledCustomerId,
   onSelectCustomer,
@@ -57,22 +65,19 @@ export function PosScreen({
   });
 
   const totals = useMemo(() => {
-    let taxable = 0;
-    let tax = 0;
-    let grand = 0;
-    for (const c of cart) {
-      const p = computeLinePreviewPaise({
+    const res = computeCartTotalsPaise({
+      lines: cart.map((c) => ({
         qtyMilli: c.qtyMilli,
         unitPricePaise: c.item.selling_price_paise,
-        discountPaise: 0,
+        discountPaise: computeItemOfferDiscountPaise(c.item, c.qtyMilli),
         gstRateBps: c.item.gst_rate_bps,
-        taxInclusive: c.item.tax_inclusive
-      });
-      taxable += p.taxablePaise;
-      tax += p.taxPaise;
-      grand += p.totalPaise;
-    }
-    return { taxable, tax, grand };
+        cessBps: c.item.cess_bps,
+        taxInclusive: c.item.tax_inclusive,
+        taxCategory: c.item.tax_category
+      })),
+      enableRoundOff: true
+    });
+    return { taxable: res.taxable, tax: res.tax, grand: res.grand };
   }, [cart]);
 
   useEffect(() => {
@@ -136,7 +141,8 @@ export function PosScreen({
         offline_receipt_ref: offlineRef,
         customer_id: selectedCustomerId || undefined,
         customer_gstin: selectedCustomer?.gstin || undefined,
-        seller_state_code: "27",
+        seller_state_code: sellerStateCode || "27",
+        enable_round_off: true,
         enforce_credit_limit: true,
         lines: cart.map((c) => ({
           item_id: c.item.item_id,
@@ -145,6 +151,7 @@ export function PosScreen({
           hsn_code: c.item.hsn_code || "1006",
           qty_milli: c.qtyMilli,
           unit_price_paise: c.item.selling_price_paise,
+          discount_paise: computeItemOfferDiscountPaise(c.item, c.qtyMilli),
           gst_rate_bps: c.item.gst_rate_bps,
           tax_inclusive: c.item.tax_inclusive
         })),
@@ -250,11 +257,14 @@ export function PosScreen({
             alignItems: "center"
           }}
         >
-          <View style={{ flex: 1 }}>
+          <View style={{ flex: 1, paddingRight: 8 }}>
             <Text style={{ fontWeight: "600", color: theme.textPrimary }}>{it.name}</Text>
             <Text style={{ fontSize: 12, color: "#64748B" }}>
-              {it.sku} • Stock: {formatMilliQty(it.current_stock_milli, it.uom)} • {formatPaiseINR(it.selling_price_paise)}
+              {it.sku} • {resolveBranchName(it.branch_id, branches)} • Stock: {formatMilliQty(it.current_stock_milli, it.uom)} • {formatPaiseINR(it.selling_price_paise)}
             </Text>
+            {formatItemOfferLabel(it) ? (
+              <Text style={{ fontSize: 11, color: "#B45309", fontWeight: "600" }}>{formatItemOfferLabel(it)}</Text>
+            ) : null}
           </View>
           <TouchableOpacity
             onPress={() => addOrIncrement(it)}

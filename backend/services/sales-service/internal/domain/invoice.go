@@ -2,6 +2,7 @@ package domain
 
 import (
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/khata-erp/backend/pkg/gst"
@@ -46,10 +47,11 @@ type InvoiceOptions struct {
 	GSTRegime          gst.Regime
 	BillDiscountPaise  int64
 	EnableRoundOff     bool
-	OfflineOrigin      bool
-	PriceDriftDetected bool
-	ShiftID            string
-	Status             InvoiceStatus
+	OfflineOrigin       bool
+	PriceDriftDetected  bool
+	ShiftID             string
+	Status              InvoiceStatus
+	AutoFillPaymentMode string
 }
 
 type InvoiceLine struct {
@@ -326,9 +328,18 @@ func BuildFinalizedInvoiceWithOptions(
 		inv.RoundOffPaise = ro
 	}
 
-	paid := payments.CashPaise + payments.DigitalPaise + payments.CreditToKhataPaise
+	paid := inv.Payments.CashPaise + inv.Payments.DigitalPaise + inv.Payments.CreditToKhataPaise
+	if paid == 0 && opts.AutoFillPaymentMode != "" {
+		switch opts.AutoFillPaymentMode {
+		case "DIGITAL", "UPI", "ONLINE":
+			inv.Payments.DigitalPaise = inv.GrandTotalPaise
+		default:
+			inv.Payments.CashPaise = inv.GrandTotalPaise
+		}
+		paid = inv.GrandTotalPaise
+	}
 	if paid != inv.GrandTotalPaise {
-		return Invoice{}, ErrPaymentMismatch
+		return Invoice{}, fmt.Errorf("%w (paid=%d paise, grand_total=%d paise)", ErrPaymentMismatch, paid, inv.GrandTotalPaise)
 	}
 	return inv, nil
 }
