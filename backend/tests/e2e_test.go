@@ -192,15 +192,14 @@ func TestFullStack_MultiServiceIntegration(t *testing.T) {
 	tenAID, tenACode := onboard()
 	tenBID, tenBCode := onboard()
 
-	// Link user to both workspaces via Gateway using signed TENANT_ADMIN bootstrap JWT
+	// Link user to both workspaces via Gateway using application owner (SOFTWARE_MANAGER) JWT
 	for _, pair := range [][2]string{{tenAID, tenACode}, {tenBID, tenBCode}} {
-		adminTok, _ := tm.Sign(auth.Claims{
-			Subject: "bootstrap", TenantID: pair[0], TenantCode: pair[1], BranchID: "default", RoleName: "TENANT_ADMIN",
-			Permissions: []string{"*"}, IssuedAt: time.Now().Unix(), ExpiresAt: time.Now().Add(time.Hour).Unix(),
-		})
 		c, _, b := doReq(t, http.MethodPost, gwURL+"/api/v1/iam/members", map[string]string{
-			"Authorization": "Bearer " + adminTok,
-		}, map[string]any{"user_id": reg.UserID, "company_name": "Sharma Traders", "role_name": "TENANT_ADMIN", "branch_ids": []string{"*"}})
+			"Authorization": "Bearer " + smTok,
+		}, map[string]any{
+			"tenant_id": pair[0], "tenant_code": pair[1],
+			"user_id": reg.UserID, "company_name": "Sharma Traders", "role_name": "TENANT_ADMIN", "branch_ids": []string{"*"},
+		})
 		if c != http.StatusCreated {
 			t.Fatalf("add member failed: %d %s", c, b)
 		}
