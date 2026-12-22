@@ -48,15 +48,15 @@ type QuotaChecker interface {
 }
 
 type UpdateItemInput struct {
-	Name              *string `json:"name,omitempty"`
-	Barcode           *string `json:"barcode,omitempty"`
-	Category          *string `json:"category,omitempty"`
-	UOM               *string `json:"uom,omitempty"`
-	HSNCode           *string `json:"hsn_code,omitempty"`
-	TaxCategory       *string `json:"tax_category,omitempty"`
-	GSTRateBps        *int64  `json:"gst_rate_bps,omitempty"`
-	TaxInclusive      *bool   `json:"tax_inclusive,omitempty"`
-	WACCostPaise      *int64  `json:"wac_cost_paise,omitempty"`
+	Name               *string `json:"name,omitempty"`
+	Barcode            *string `json:"barcode,omitempty"`
+	Category           *string `json:"category,omitempty"`
+	UOM                *string `json:"uom,omitempty"`
+	HSNCode            *string `json:"hsn_code,omitempty"`
+	TaxCategory        *string `json:"tax_category,omitempty"`
+	GSTRateBps         *int64  `json:"gst_rate_bps,omitempty"`
+	TaxInclusive       *bool   `json:"tax_inclusive,omitempty"`
+	WACCostPaise       *int64  `json:"wac_cost_paise,omitempty"`
 	SellingPricePaise  *int64  `json:"selling_price_paise,omitempty"`
 	OfferLabel         *string `json:"offer_label,omitempty"`
 	OfferDiscountBps   *int64  `json:"offer_discount_bps,omitempty"`
@@ -195,29 +195,29 @@ func (s *Service) CreateItem(ctx context.Context, in CreateItemInput) (domain.It
 	}
 	now := time.Now().UTC()
 	item := domain.Item{
-		ItemID:            ulid.New(),
-		TenantID:          sc.TenantID,
-		BranchID:          branchID,
-		SKU:               in.SKU,
-		Barcode:           in.Barcode,
-		Name:              in.Name,
-		Category:          in.Category,
-		HSNCode:           in.HSNCode,
-		TaxCategory:       in.TaxCategory,
-		GSTRateBps:        in.GSTRateBps,
-		CessBps:           in.CessBps,
-		UOM:               in.UOM,
-		CurrentStockMilli: in.OpeningStockMilli,
-		ReorderLevelMilli: in.ReorderLevelMilli,
-		WACCostPaise:      in.OpeningCostPaise,
+		ItemID:             ulid.New(),
+		TenantID:           sc.TenantID,
+		BranchID:           branchID,
+		SKU:                in.SKU,
+		Barcode:            in.Barcode,
+		Name:               in.Name,
+		Category:           in.Category,
+		HSNCode:            in.HSNCode,
+		TaxCategory:        in.TaxCategory,
+		GSTRateBps:         in.GSTRateBps,
+		CessBps:            in.CessBps,
+		UOM:                in.UOM,
+		CurrentStockMilli:  in.OpeningStockMilli,
+		ReorderLevelMilli:  in.ReorderLevelMilli,
+		WACCostPaise:       in.OpeningCostPaise,
 		SellingPricePaise:  in.SellingPricePaise,
 		OfferLabel:         strings.TrimSpace(in.OfferLabel),
 		OfferDiscountBps:   in.OfferDiscountBps,
 		OfferDiscountPaise: in.OfferDiscountPaise,
 		TaxInclusive:       in.TaxInclusive,
-		Active:            true,
-		SchemaVersion:     2,
-		UpdatedAt:         now,
+		Active:             true,
+		SchemaVersion:      2,
+		UpdatedAt:          now,
 	}
 	if err := s.repo.SaveItem(ctx, item); err != nil {
 		return domain.Item{}, err
