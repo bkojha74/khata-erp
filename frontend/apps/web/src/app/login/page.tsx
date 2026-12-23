@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { ErpApiClient } from "@khata/api-client";
 import { generateIdempotencyKey, normalizeAuthSession, normalizeTenantBranding, type AuthSession, type Branch, type LoginResponse, type WorkspaceMembership } from "@khata/shared-types";
 import { filterPermittedBranches, useAuth, writeDailyBranchLock } from "../../context/AuthContext";
+import { ImageUploadField } from "../../components/ImageUploadField";
 import { resolveGatewayUrl } from "../../lib/gatewayUrl";
 import { detectBrowserLocation, detectIpLocation, lookupIndianPincode } from "../../lib/locationLookup";
 
@@ -29,6 +30,7 @@ export default function LoginPage() {
   const autoLocAttemptedRef = useRef(false);
   const [gstin, setGstin] = useState("");
   const [gstRegime, setGstRegime] = useState("REGULAR");
+  const [shopImageUrl, setShopImageUrl] = useState("");
   const [statusMsg, setStatusMsg] = useState("");
   const [statusTone, setStatusTone] = useState<"info" | "error">("error");
   const [mfaPrompted, setMfaPrompted] = useState(false);
@@ -191,7 +193,8 @@ export default function LoginPage() {
         postal_code: postalCode.trim() || undefined,
         city: cityLabel.trim() || undefined,
         gstin: gstin.trim() || undefined,
-        gst_regime: gstRegime
+        gst_regime: gstRegime,
+        shop_image_url: shopImageUrl.trim() || undefined
       });
       setSession(sess);
       router.push(sess.role_name === "CUSTOMER" ? "/shop" : "/");
@@ -466,6 +469,12 @@ export default function LoginPage() {
                   </select>
                 </div>
               </div>
+              <ImageUploadField
+                label="Shop / Office Photo (optional — uploaded to CDN)"
+                value={shopImageUrl}
+                onChange={setShopImageUrl}
+                onUpload={(blob) => client.uploadOnboardMedia(blob, "shop")}
+              />
             </>
           )}
 
@@ -700,6 +709,12 @@ export default function LoginPage() {
                       {locBusy ? "..." : "Auto-Fill"}
                     </button>
                   </div>
+                  <ImageUploadField
+                    label="Shop / Office Photo (optional)"
+                    value={shopImageUrl}
+                    onChange={setShopImageUrl}
+                    onUpload={(blob) => client.uploadOnboardMedia(blob, "shop")}
+                  />
                   <button
                     type="button"
                     className="kh-btn"
@@ -714,7 +729,8 @@ export default function LoginPage() {
                           postal_code: postalCode.trim() || undefined,
                           city: cityLabel.trim() || undefined,
                           gstin: gstin.trim() || undefined,
-                          gst_regime: gstRegime
+                          gst_regime: gstRegime,
+                          shop_image_url: shopImageUrl.trim() || undefined
                         });
                         setSetupPrompt(null);
                         await loginWithTenant(created.tenant_code);

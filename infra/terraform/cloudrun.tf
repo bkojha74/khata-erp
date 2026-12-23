@@ -47,6 +47,12 @@ resource "google_storage_bucket_iam_member" "exports_rw" {
   member = "serviceAccount:${google_service_account.erp_runtime.email}"
 }
 
+resource "google_storage_bucket_iam_member" "media_writer" {
+  bucket = google_storage_bucket.media_cdn.name
+  role   = "roles/storage.objectAdmin"
+  member = "serviceAccount:${google_service_account.erp_runtime.email}"
+}
+
 locals {
   redis_addr    = "${google_redis_instance.erp_cache[var.region].host}:${google_redis_instance.erp_cache[var.region].port}"
   redis_ca_cert = try(google_redis_instance.erp_cache[var.region].server_ca_certs[0].cert, "")
@@ -543,6 +549,8 @@ resource "google_cloud_run_v2_service" "gateway_bff" {
           KHATABOOK_SERVICE_URL = google_cloud_run_v2_service.khatabook_service.uri
           REPORTING_SERVICE_URL = google_cloud_run_v2_service.reporting_service.uri
           AUDIT_SERVICE_URL     = google_cloud_run_v2_service.audit_service.uri
+          MEDIA_BUCKET          = google_storage_bucket.media_cdn.name
+          MEDIA_CDN_BASE_URL    = var.media_cdn_base_url != "" ? var.media_cdn_base_url : (length(var.domain_names) > 0 ? "https://${var.domain_names[0]}/media" : "https://storage.googleapis.com/${google_storage_bucket.media_cdn.name}/media")
         }
         content {
           name  = env.key

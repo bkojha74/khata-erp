@@ -8,6 +8,7 @@ export interface TenantBranding {
   tenantCode: string;
   logoLightUrl?: string;
   logoDarkUrl?: string;
+  shopImageUrl?: string;
   primaryHex: string;
   secondaryHex: string;
   accentHex: string;
@@ -19,11 +20,20 @@ export interface ApiTenantBranding {
   company_name?: string;
   logo_light_url?: string;
   logo_dark_url?: string;
+  shop_image_url?: string;
   primary_hex?: string;
   secondary_hex?: string;
   accent_hex?: string;
   invoice_header?: string;
   invoice_footer?: string;
+}
+
+export interface MediaUploadResult {
+  url: string;
+  object_key: string;
+  content_type: string;
+  size_bytes: number;
+  provider: "gcs-cdn" | "s3-cdn" | "local" | string;
 }
 
 export interface TaxProfile {
@@ -217,6 +227,7 @@ export interface InventoryItem {
   offer_label?: string;
   offer_discount_bps?: number;
   offer_discount_paise?: number;
+  image_url?: string;
   wac_cost_paise: number;
   current_stock_milli: number;
   reorder_level_milli: number;
@@ -498,6 +509,7 @@ export interface PublicShopSummary {
   address?: string;
   primary_hex?: string;
   logo_light_url?: string;
+  shop_image_url?: string;
   locality_match: "EXACT_PIN" | "SAME_PIN_PREFIX" | "ALL" | string;
   branches: PublicBranchSummary[];
 }
@@ -518,6 +530,7 @@ export interface PublicShopItem {
   offer_label?: string;
   offer_discount_bps?: number;
   offer_discount_paise?: number;
+  image_url?: string;
   current_stock_milli: number;
 }
 
@@ -606,6 +619,7 @@ export function normalizeTenantBranding(t: Partial<Tenant> & { branding?: ApiTen
     tenantCode: t.tenant_code || "default",
     logoLightUrl: t.branding?.logo_light_url,
     logoDarkUrl: t.branding?.logo_dark_url,
+    shopImageUrl: t.branding?.shop_image_url,
     primaryHex: t.branding?.primary_hex || "#0F766E",
     secondaryHex: t.branding?.secondary_hex || "#1E293B",
     accentHex: t.branding?.accent_hex || "#F59E0B",

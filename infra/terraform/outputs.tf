@@ -23,6 +23,11 @@ output "report_exports_bucket" {
   value       = google_storage_bucket.report_exports.name
 }
 
+output "media_cdn_bucket" {
+  description = "Public Cloud CDN GCS bucket for client shop photos and inventory item images"
+  value       = google_storage_bucket.media_cdn.name
+}
+
 output "redis_host" {
   description = "Private Memorystore Redis host in primary region"
   value       = google_redis_instance.erp_cache[var.region].host

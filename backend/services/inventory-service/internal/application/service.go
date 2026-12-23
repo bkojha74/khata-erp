@@ -61,6 +61,7 @@ type UpdateItemInput struct {
 	OfferLabel         *string `json:"offer_label,omitempty"`
 	OfferDiscountBps   *int64  `json:"offer_discount_bps,omitempty"`
 	OfferDiscountPaise *int64  `json:"offer_discount_paise,omitempty"`
+	ImageURL           *string `json:"image_url,omitempty"`
 	ReorderLevelMilli  *int64  `json:"reorder_level_milli,omitempty"`
 	Active             *bool   `json:"active,omitempty"`
 }
@@ -82,6 +83,7 @@ type CreateItemInput struct {
 	OfferLabel         string `json:"offer_label,omitempty"`
 	OfferDiscountBps   int64  `json:"offer_discount_bps,omitempty"`
 	OfferDiscountPaise int64  `json:"offer_discount_paise,omitempty"`
+	ImageURL           string `json:"image_url,omitempty"`
 	TaxInclusive       bool   `json:"tax_inclusive"`
 }
 
@@ -214,6 +216,7 @@ func (s *Service) CreateItem(ctx context.Context, in CreateItemInput) (domain.It
 		OfferLabel:         strings.TrimSpace(in.OfferLabel),
 		OfferDiscountBps:   in.OfferDiscountBps,
 		OfferDiscountPaise: in.OfferDiscountPaise,
+		ImageURL:           strings.TrimSpace(in.ImageURL),
 		TaxInclusive:       in.TaxInclusive,
 		Active:             true,
 		SchemaVersion:      2,
@@ -347,6 +350,9 @@ func (s *Service) UpdateItem(ctx context.Context, itemID string, in UpdateItemIn
 	}
 	if in.OfferDiscountPaise != nil {
 		it.OfferDiscountPaise = *in.OfferDiscountPaise
+	}
+	if in.ImageURL != nil {
+		it.ImageURL = strings.TrimSpace(*in.ImageURL)
 	}
 	if in.ReorderLevelMilli != nil {
 		it.ReorderLevelMilli = *in.ReorderLevelMilli

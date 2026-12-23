@@ -30,6 +30,7 @@ type inventoryItemRaw struct {
 	OfferLabel         string `json:"offer_label,omitempty"`
 	OfferDiscountBps   int64  `json:"offer_discount_bps,omitempty"`
 	OfferDiscountPaise int64  `json:"offer_discount_paise,omitempty"`
+	ImageURL           string `json:"image_url,omitempty"`
 	CurrentStockMilli  int64  `json:"current_stock_milli"`
 	Active             *bool  `json:"active,omitempty"`
 }
@@ -51,6 +52,7 @@ func toPublicItemMap(it inventoryItemRaw) map[string]any {
 		"offer_label":          it.OfferLabel,
 		"offer_discount_bps":   it.OfferDiscountBps,
 		"offer_discount_paise": it.OfferDiscountPaise,
+		"image_url":            it.ImageURL,
 		"current_stock_milli":  it.CurrentStockMilli,
 	}
 }

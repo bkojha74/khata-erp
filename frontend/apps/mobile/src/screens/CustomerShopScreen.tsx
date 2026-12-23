@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
-import { ScrollView, Text, TextInput, TouchableOpacity, View } from "react-native";
+import { Image, ScrollView, Text, TextInput, TouchableOpacity, View } from "react-native";
 import { ErpApiClient } from "@khata/api-client";
 import {
   computeCartTotalsPaise,
@@ -224,6 +224,7 @@ export function CustomerShopScreen({
 
             {shops.map((shop) => {
               const selected = selectedShop?.tenant_id === shop.tenant_id;
+              const shopImg = shop.shop_image_url || shop.logo_light_url;
               return (
                 <TouchableOpacity
                   key={shop.tenant_id}
@@ -233,9 +234,17 @@ export function CustomerShopScreen({
                     padding: 12,
                     borderRadius: 10,
                     borderWidth: 1.5,
-                    borderColor: selected ? "#0F766E" : "#E2E8F0"
+                    borderColor: selected ? "#0F766E" : "#E2E8F0",
+                    gap: 6
                   }}
                 >
+                  {shopImg ? (
+                    <Image
+                      source={{ uri: shopImg }}
+                      style={{ width: "100%", height: 110, borderRadius: 8, backgroundColor: "#F1F5F9" }}
+                      resizeMode="cover"
+                    />
+                  ) : null}
                   <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
                     <Text style={{ fontSize: 16, fontWeight: "700", color: "#0F172A" }}>{shop.company_name}</Text>
                     <Text style={{ fontSize: 11, fontWeight: "700", color: shop.locality_match === "EXACT_PIN" ? "#15803D" : "#0369A1" }}>
@@ -289,12 +298,21 @@ export function CustomerShopScreen({
                         borderBottomColor: "#F1F5F9"
                       }}
                     >
-                      <View style={{ flex: 1, paddingRight: 8 }}>
-                        <Text style={{ fontWeight: "700", color: "#0F172A" }}>{it.name}</Text>
-                        <Text style={{ fontSize: 12, color: "#64748B" }}>
-                          {formatPaiseINR(it.selling_price_paise)} • Stock: {out ? "Out" : formatMilliQty(it.current_stock_milli, it.uom)}
-                        </Text>
-                        {offer ? <Text style={{ fontSize: 11, color: "#B45309", fontWeight: "600" }}>{offer}</Text> : null}
+                      <View style={{ flex: 1, flexDirection: "row", alignItems: "center", gap: 8, paddingRight: 8 }}>
+                        {it.image_url ? (
+                          <Image
+                            source={{ uri: it.image_url }}
+                            style={{ width: 42, height: 42, borderRadius: 6, backgroundColor: "#F1F5F9" }}
+                            resizeMode="cover"
+                          />
+                        ) : null}
+                        <View style={{ flex: 1 }}>
+                          <Text style={{ fontWeight: "700", color: "#0F172A" }}>{it.name}</Text>
+                          <Text style={{ fontSize: 12, color: "#64748B" }}>
+                            {formatPaiseINR(it.selling_price_paise)} • Stock: {out ? "Out" : formatMilliQty(it.current_stock_milli, it.uom)}
+                          </Text>
+                          {offer ? <Text style={{ fontSize: 11, color: "#B45309", fontWeight: "600" }}>{offer}</Text> : null}
+                        </View>
                       </View>
                       <TouchableOpacity
                         disabled={out}

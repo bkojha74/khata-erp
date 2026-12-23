@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { ScrollView, Text, TextInput, TouchableOpacity, View } from "react-native";
+import { Image, ScrollView, Text, TextInput, TouchableOpacity, View } from "react-native";
 import {
   computeCartTotalsPaise,
   computeItemOfferDiscountPaise,
@@ -257,14 +257,23 @@ export function PosScreen({
             alignItems: "center"
           }}
         >
-          <View style={{ flex: 1, paddingRight: 8 }}>
-            <Text style={{ fontWeight: "600", color: theme.textPrimary }}>{it.name}</Text>
-            <Text style={{ fontSize: 12, color: "#64748B" }}>
-              {it.sku} • {resolveBranchName(it.branch_id, branches)} • Stock: {formatMilliQty(it.current_stock_milli, it.uom)} • {formatPaiseINR(it.selling_price_paise)}
-            </Text>
-            {formatItemOfferLabel(it) ? (
-              <Text style={{ fontSize: 11, color: "#B45309", fontWeight: "600" }}>{formatItemOfferLabel(it)}</Text>
+          <View style={{ flex: 1, flexDirection: "row", alignItems: "center", gap: 8, paddingRight: 8 }}>
+            {it.image_url ? (
+              <Image
+                source={{ uri: it.image_url }}
+                style={{ width: 40, height: 40, borderRadius: 6, backgroundColor: "#F1F5F9" }}
+                resizeMode="cover"
+              />
             ) : null}
+            <View style={{ flex: 1 }}>
+              <Text style={{ fontWeight: "600", color: theme.textPrimary }}>{it.name}</Text>
+              <Text style={{ fontSize: 12, color: "#64748B" }}>
+                {it.sku} • {resolveBranchName(it.branch_id, branches)} • Stock: {formatMilliQty(it.current_stock_milli, it.uom)} • {formatPaiseINR(it.selling_price_paise)}
+              </Text>
+              {formatItemOfferLabel(it) ? (
+                <Text style={{ fontSize: 11, color: "#B45309", fontWeight: "600" }}>{formatItemOfferLabel(it)}</Text>
+              ) : null}
+            </View>
           </View>
           <TouchableOpacity
             onPress={() => addOrIncrement(it)}

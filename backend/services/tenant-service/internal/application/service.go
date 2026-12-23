@@ -200,6 +200,7 @@ type OnboardInput struct {
 	GSTIN        string `json:"gstin,omitempty"`
 	GSTRegime    string `json:"gst_regime,omitempty"`
 	PlanTier     string `json:"plan_tier,omitempty"`
+	ShopImageURL string `json:"shop_image_url,omitempty"`
 }
 
 type Service struct {
@@ -437,6 +438,7 @@ func (s *Service) OnboardClient(ctx context.Context, in OnboardInput) (domain.Te
 			EnableRoundOff:     true,
 		},
 		Branding: domain.Branding{
+			ShopImageURL: strings.TrimSpace(in.ShopImageURL),
 			PrimaryHex:   "#0F766E",
 			SecondaryHex: "#1E293B",
 			AccentHex:    "#F59E0B",
@@ -789,6 +791,7 @@ type PublicShopSummary struct {
 	Address       string                `json:"address,omitempty"`
 	PrimaryHex    string                `json:"primary_hex,omitempty"`
 	LogoLightUrl  string                `json:"logo_light_url,omitempty"`
+	ShopImageURL  string                `json:"shop_image_url,omitempty"`
 	LocalityMatch string                `json:"locality_match"` // EXACT_PIN | SAME_PIN_PREFIX | ALL
 	Branches      []PublicBranchSummary `json:"branches"`
 }
@@ -860,6 +863,7 @@ func (s *Service) ListMarketplaceShops(ctx context.Context, postalCode, query st
 				Address:       defAddress,
 				PrimaryHex:    t.Branding.PrimaryHex,
 				LogoLightUrl:  t.Branding.LogoLightURL,
+				ShopImageURL:  t.Branding.ShopImageURL,
 				LocalityMatch: match,
 				Branches:      pubBranches,
 			},

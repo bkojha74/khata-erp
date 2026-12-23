@@ -17,6 +17,7 @@ import {
   type UserMember
 } from "@khata/shared-types";
 import { ErpAppShell } from "../../components/ErpAppShell";
+import { ImageUploadField } from "../../components/ImageUploadField";
 import {
   KpiCard,
   OperationalWatchlistCard,
@@ -48,6 +49,7 @@ interface BrandingSnapshot {
   primaryHex: string;
   secondaryHex: string;
   accentHex: string;
+  shopImageUrl?: string;
 }
 
 const DEFAULT_THEME_COLORS = {
@@ -175,6 +177,7 @@ export default function AdminPage() {
   const [primaryHex, setPrimaryHex] = useState(branding.primaryHex);
   const [secondaryHex, setSecondaryHex] = useState(branding.secondaryHex);
   const [accentHex, setAccentHex] = useState(branding.accentHex);
+  const [shopImageUrl, setShopImageUrl] = useState(branding.shopImageUrl || "");
   const [previousBranding, setPreviousBranding] = useState<BrandingSnapshot | null>(null);
   const [brandingBusy, setBrandingBusy] = useState(false);
 
@@ -217,6 +220,7 @@ export default function AdminPage() {
     setPrimaryHex(branding.primaryHex);
     setSecondaryHex(branding.secondaryHex);
     setAccentHex(branding.accentHex);
+    setShopImageUrl(branding.shopImageUrl || "");
   }, [branding]);
 
   useEffect(() => {
@@ -237,7 +241,8 @@ export default function AdminPage() {
           companyName: branding.companyName,
           primaryHex: branding.primaryHex,
           secondaryHex: branding.secondaryHex,
-          accentHex: branding.accentHex
+          accentHex: branding.accentHex,
+          shopImageUrl: branding.shopImageUrl
         };
         setPreviousBranding(snapshot);
         if (session?.tenant_id && typeof window !== "undefined") {
@@ -249,7 +254,8 @@ export default function AdminPage() {
           company_name: next.companyName.trim() || branding.companyName,
           primary_hex: next.primaryHex,
           secondary_hex: next.secondaryHex,
-          accent_hex: next.accentHex
+          accent_hex: next.accentHex,
+          shop_image_url: (next.shopImageUrl ?? "").trim()
         },
         generateIdempotencyKey("brd")
       );
@@ -258,12 +264,14 @@ export default function AdminPage() {
         companyName: next.companyName.trim() || branding.companyName,
         primaryHex: next.primaryHex,
         secondaryHex: next.secondaryHex,
-        accentHex: next.accentHex
+        accentHex: next.accentHex,
+        shopImageUrl: (next.shopImageUrl ?? "").trim() || undefined
       });
       setCompanyName(next.companyName.trim() || branding.companyName);
       setPrimaryHex(next.primaryHex);
       setSecondaryHex(next.secondaryHex);
       setAccentHex(next.accentHex);
+      setShopImageUrl((next.shopImageUrl ?? "").trim());
       setMsg(label);
     } catch (err) {
       setMsg(err instanceof Error ? err.message : "Failed to update branding");
@@ -1033,7 +1041,7 @@ export default function AdminPage() {
               onSubmit={async (e) => {
                 e.preventDefault();
                 await saveBrandingSnapshot(
-                  { companyName, primaryHex, secondaryHex, accentHex },
+                  { companyName, primaryHex, secondaryHex, accentHex, shopImageUrl },
                   "White-label branding updated.",
                   true
                 );
@@ -1042,6 +1050,14 @@ export default function AdminPage() {
               <div style={{ marginBottom: 10 }}>
                 <label style={{ fontSize: 11, fontWeight: 600 }}>Company / Brand Display Name</label>
                 <input className="kh-input" value={companyName} onChange={(e) => setCompanyName(e.target.value)} placeholder="Company Name" />
+              </div>
+              <div style={{ marginBottom: 12 }}>
+                <ImageUploadField
+                  label="Shop / Office Front Photo (shown in Marketplace & Storefront)"
+                  value={shopImageUrl}
+                  onChange={setShopImageUrl}
+                  onUpload={(blob) => api.uploadMedia(blob, "shop")}
+                />
               </div>
               <div className="kh-form-row" style={{ marginBottom: 12 }}>
                 <div>
@@ -1067,6 +1083,9 @@ export default function AdminPage() {
                 </div>
               </div>
               <div style={{ display: "flex", alignItems: "center", gap: 10, padding: 10, borderRadius: 8, background: secondaryHex, color: "#fff", marginBottom: 12 }}>
+                {shopImageUrl && (
+                  <img src={shopImageUrl} alt={companyName} style={{ width: 34, height: 34, borderRadius: 6, objectFit: "cover", border: "1px solid rgba(255,255,255,0.25)" }} />
+                )}
                 <span style={{ fontWeight: 700 }}>{companyName}</span>
                 <span style={{ marginLeft: "auto", background: primaryHex, padding: "4px 10px", borderRadius: 6, fontSize: 12, fontWeight: 600 }}>Primary</span>
                 <span style={{ background: accentHex, color: "#0F172A", padding: "4px 10px", borderRadius: 6, fontSize: 12, fontWeight: 600 }}>Accent</span>
@@ -1096,6 +1115,7 @@ export default function AdminPage() {
                     void saveBrandingSnapshot(
                       {
                         companyName: companyName.trim() || branding.companyName,
+                        shopImageUrl,
                         ...DEFAULT_THEME_COLORS
                       },
                       "Reset theme colors to Khata-ERP defaults (#0F766E / #1E293B / #F59E0B).",

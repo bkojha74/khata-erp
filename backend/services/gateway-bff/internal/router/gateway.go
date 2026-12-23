@@ -14,6 +14,7 @@ import (
 	"github.com/khata-erp/backend/pkg/idempotency"
 	"github.com/khata-erp/backend/pkg/outbox"
 	"github.com/khata-erp/backend/pkg/ratelimit"
+	"github.com/khata-erp/backend/pkg/storage"
 	"github.com/khata-erp/backend/pkg/telemetry"
 	"github.com/khata-erp/backend/pkg/tenant"
 )
@@ -35,6 +36,7 @@ type Config struct {
 	MaxBodyBytes   int64
 	InternalSecret []byte
 	Limiter        *ratelimit.Limiter
+	MediaStore     storage.MediaStore
 }
 
 func NewGatewayHandler(cfg Config, tm *auth.TokenManager, rev auth.RevocationChecker, idemStore idempotency.Store) (http.Handler, error) {
@@ -43,6 +45,9 @@ func NewGatewayHandler(cfg Config, tm *auth.TokenManager, rev auth.RevocationChe
 	}
 	if cfg.MaxBodyBytes <= 0 {
 		cfg.MaxBodyBytes = httpx.DefaultMaxBodyBytes
+	}
+	if cfg.MediaStore == nil {
+		cfg.MediaStore = storage.NewMediaStoreFromEnv()
 	}
 
 	mux := http.NewServeMux()
@@ -173,14 +178,17 @@ func NewGatewayHandler(cfg Config, tm *auth.TokenManager, rev auth.RevocationChe
 	mux.Handle("POST /api/v1/auth/register", authLimit(handleRegisterUser(cfg)))
 	mux.Handle("POST /api/v1/auth/setup-workspace", authLimit(handleSetupWorkspace(cfg, tm)))
 	mux.Handle("POST /api/v1/auth/onboard", authLimit(handleOnboardClient(cfg)))
+	mux.Handle("POST /api/v1/auth/onboard-media", authLimit(handleMediaUpload(cfg, false)))
 	mux.Handle("POST /api/v1/auth/login", authLimit(iamProxy))
 	mux.Handle("POST /api/v1/auth/refresh", authLimit(iamProxy))
+	mux.Handle("GET /api/v1/media/{key...}", handleMediaServe(cfg))
 	mux.Handle("GET /api/v1/tenants/resolve", authLimit(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r.URL.Path = "/internal/v1/tenants/resolve"
 		tenProxy.ServeHTTP(w, r)
 	})))
 
-	// Protected IAM & Tenant endpoints
+	// Protected IAM, Media & Tenant endpoints
+	mux.Handle("POST /api/v1/media/upload", protect(handleMediaUpload(cfg, true)))
 	mux.Handle("/api/v1/auth/switch-workspace", protect(iamProxy))
 	mux.Handle("/api/v1/auth/mfa/", protect(iamProxy))
 	mux.Handle("/api/v1/iam/", protect(iamProxy))
@@ -231,7 +239,11 @@ func NewGatewayHandler(cfg Config, tm *auth.TokenManager, rev auth.RevocationChe
 	// Edge defense stack: Security Headers -> CORS -> Body Limit -> Trace -> Global IP Flood Limiter
 	handler := cfg.Limiter.MiddlewarePublicIP(mux)
 	handler = telemetry.TraceMiddleware(handler)
-	handler = httpx.BodyLimitMiddleware(cfg.MaxBodyBytes, handler)
+	mediaLimit := storage.MaxMediaUploadBytes + (128 << 10)
+	handler = httpx.BodyLimitWithOverrides(cfg.MaxBodyBytes, map[string]int64{
+		"/api/v1/media/upload":       mediaLimit,
+		"/api/v1/auth/onboard-media": mediaLimit,
+	}, handler)
 	handler = httpx.TrustedCORSMiddleware(cfg.AllowedOrigins, handler)
 	handler = httpx.SecurityHeadersMiddleware(handler)
 	return handler, nil

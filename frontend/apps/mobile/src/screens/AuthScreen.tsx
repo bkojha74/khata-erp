@@ -20,6 +20,7 @@ export function AuthScreen({ initialGatewayUrl, onAuthenticated }: AuthScreenPro
   const [stateCode, setStateCode] = useState("27");
   const [postalCode, setPostalCode] = useState("");
   const [gstin, setGstin] = useState("");
+  const [shopImageUrl, setShopImageUrl] = useState("");
   const [mfaPrompted, setMfaPrompted] = useState(false);
   const [setupToken, setSetupToken] = useState("");
   const [workspaces, setWorkspaces] = useState<WorkspaceMembership[]>([]);
@@ -98,13 +99,15 @@ export function AuthScreen({ initialGatewayUrl, onAuthenticated }: AuthScreenPro
         state_code: stateCode.trim() || "27",
         postal_code: postalCode.trim() || undefined,
         gstin: gstin.trim() || undefined,
-        gst_regime: "REGULAR"
+        gst_regime: "REGULAR",
+        shop_image_url: shopImageUrl.trim() || undefined
       });
       await onAuthenticated(
         sess,
         {
           companyName: companyName.trim(),
           tenantCode: sess.tenant_code || "default",
+          shopImageUrl: shopImageUrl.trim() || undefined,
           primaryHex: "#0F766E",
           secondaryHex: "#1E293B",
           accentHex: "#F59E0B"
@@ -247,6 +250,13 @@ export function AuthScreen({ initialGatewayUrl, onAuthenticated }: AuthScreenPro
                 style={{ flex: 2, borderWidth: 1, borderColor: "#CBD5E1", borderRadius: 6, padding: 9 }}
               />
             </View>
+            <TextInput
+              value={shopImageUrl}
+              onChangeText={setShopImageUrl}
+              autoCapitalize="none"
+              placeholder="Shop / Office Image URL (optional)"
+              style={{ borderWidth: 1, borderColor: "#CBD5E1", borderRadius: 6, padding: 9 }}
+            />
             <TextInput
               value={tenantCode}
               onChangeText={setTenantCode}

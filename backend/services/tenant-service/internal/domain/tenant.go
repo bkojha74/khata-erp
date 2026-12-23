@@ -14,6 +14,7 @@ const (
 type Branding struct {
 	LogoLightURL  string `json:"logo_light_url" bson:"logo_light_url"`
 	LogoDarkURL   string `json:"logo_dark_url" bson:"logo_dark_url"`
+	ShopImageURL  string `json:"shop_image_url,omitempty" bson:"shop_image_url,omitempty"`
 	FaviconURL    string `json:"favicon_url" bson:"favicon_url"`
 	StampURL      string `json:"stamp_url,omitempty" bson:"stamp_url,omitempty"`
 	PrimaryHex    string `json:"primary_hex" bson:"primary_hex"`

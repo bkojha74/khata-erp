@@ -12,6 +12,7 @@ import {
   type InventoryItem,
   type KhataEntry,
   type LoginResponse,
+  type MediaUploadResult,
   type NotificationReceipt,
   type OfflineConflict,
   type ProfitBreakdownReport,
@@ -126,16 +127,18 @@ export class ErpApiClient {
 
   private async request(path: string, init: RequestInit, opts?: RequestOptions): Promise<Response> {
     const url = `${this.cfg.baseUrl}${path}`;
+    const isForm = typeof FormData !== "undefined" && init.body instanceof FormData;
+    const includeJsonCT = init.body !== undefined && !isForm;
     let res = await fetch(url, {
       ...init,
-      headers: { ...this.buildHeaders(opts, init.body !== undefined), ...(init.headers as Record<string, string>) }
+      headers: { ...this.buildHeaders(opts, includeJsonCT), ...(init.headers as Record<string, string>) }
     });
     if (res.status === 401 && !opts?.skipAuthRefresh) {
       const refreshed = await this.tryRefresh();
       if (refreshed) {
         res = await fetch(url, {
           ...init,
-          headers: { ...this.buildHeaders(opts, init.body !== undefined), ...(init.headers as Record<string, string>) }
+          headers: { ...this.buildHeaders(opts, includeJsonCT), ...(init.headers as Record<string, string>) }
         });
       } else {
         this.cfg.onUnauthorized?.();
@@ -195,6 +198,26 @@ export class ErpApiClient {
     return normalizeAuthSession(raw);
   }
 
+  async uploadOnboardMedia(file: Blob | File, scope: "shop" | "onboarding" = "shop"): Promise<MediaUploadResult> {
+    const form = new FormData();
+    form.append("file", file, file instanceof File ? file.name : "shop.jpg");
+    form.append("scope", scope);
+    const res = await this.request(
+      "/api/v1/auth/onboard-media",
+      { method: "POST", body: form },
+      { skipAuthRefresh: true }
+    );
+    return (await res.json()) as MediaUploadResult;
+  }
+
+  async uploadMedia(file: Blob | File, scope: "shop" | "items" = "items"): Promise<MediaUploadResult> {
+    const form = new FormData();
+    form.append("file", file, file instanceof File ? file.name : `${scope}.jpg`);
+    form.append("scope", scope);
+    const res = await this.request("/api/v1/media/upload", { method: "POST", body: form });
+    return (await res.json()) as MediaUploadResult;
+  }
+
   async onboardBusiness(body: {
     email: string;
     phone: string;
@@ -206,6 +229,7 @@ export class ErpApiClient {
     gstin?: string;
     gst_regime?: string;
     custom_domain?: string;
+    shop_image_url?: string;
   }) {
     const raw = await this.mutate<typeof body, LoginResponse>("/api/v1/auth/onboard", body, `onb-${Date.now()}`, "POST", {
       skipAuthRefresh: true
@@ -235,6 +259,7 @@ export class ErpApiClient {
       address?: string;
       gstin?: string;
       gst_regime?: string;
+      shop_image_url?: string;
     }
   ): Promise<
     LoginResponse & {
@@ -460,6 +485,7 @@ export class ErpApiClient {
       offer_label?: string;
       offer_discount_bps?: number;
       offer_discount_paise?: number;
+      image_url?: string;
       tax_inclusive?: boolean;
     },
     key: string

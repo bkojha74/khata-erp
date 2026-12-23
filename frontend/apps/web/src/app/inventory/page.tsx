@@ -11,6 +11,7 @@ import {
   type Supplier
 } from "@khata/shared-types";
 import { ErpAppShell } from "../../components/ErpAppShell";
+import { ImageUploadField } from "../../components/ImageUploadField";
 import { useAuth } from "../../context/AuthContext";
 
 const UOM_OPTIONS = ["pcs", "bag", "kg", "gm", "ltr", "ml", "box", "pack", "dozen", "meter"];
@@ -41,6 +42,7 @@ export default function InventoryPage() {
   const [offerLabel, setOfferLabel] = useState("");
   const [offerDiscountPct, setOfferDiscountPct] = useState("0");
   const [offerFlatRs, setOfferFlatRs] = useState("0");
+  const [imageUrl, setImageUrl] = useState("");
 
   // Edit item modal
   const [editing, setEditing] = useState<InventoryItem | null>(null);
@@ -58,6 +60,7 @@ export default function InventoryPage() {
   const [editOfferLabel, setEditOfferLabel] = useState("");
   const [editOfferDiscountPct, setEditOfferDiscountPct] = useState("0");
   const [editOfferFlatRs, setEditOfferFlatRs] = useState("0");
+  const [editImageUrl, setEditImageUrl] = useState("");
   const [editTaxInc, setEditTaxInc] = useState(false);
   const [editActive, setEditActive] = useState(true);
   const [editBusy, setEditBusy] = useState(false);
@@ -132,6 +135,7 @@ export default function InventoryPage() {
     setEditOfferLabel(it.offer_label || "");
     setEditOfferDiscountPct(String((it.offer_discount_bps || 0) / 100));
     setEditOfferFlatRs(String((it.offer_discount_paise || 0) / 100));
+    setEditImageUrl(it.image_url || "");
     setEditTaxInc(Boolean(it.tax_inclusive));
     setEditActive(it.active ?? true);
   }
@@ -159,6 +163,7 @@ export default function InventoryPage() {
           offer_label: editOfferLabel.trim(),
           offer_discount_bps: Math.round(Math.max(0, Number(editOfferDiscountPct || 0)) * 100),
           offer_discount_paise: Math.round(Math.max(0, Number(editOfferFlatRs || 0)) * 100),
+          image_url: editImageUrl.trim(),
           active: editActive
         },
         generateIdempotencyKey("edtitm")
@@ -233,6 +238,7 @@ export default function InventoryPage() {
                   offer_label: offerLabel.trim() || undefined,
                   offer_discount_bps: Math.round(Math.max(0, Number(offerDiscountPct || 0)) * 100),
                   offer_discount_paise: Math.round(Math.max(0, Number(offerFlatRs || 0)) * 100),
+                  image_url: imageUrl.trim() || undefined,
                   tax_inclusive: taxInclusive
                 },
                 generateIdempotencyKey("itm")
@@ -243,6 +249,7 @@ export default function InventoryPage() {
               setOfferLabel("");
               setOfferDiscountPct("0");
               setOfferFlatRs("0");
+              setImageUrl("");
               setMsg(`Added SKU ${created.sku} (${created.uom})`);
               void load();
             } catch (err) {
@@ -342,6 +349,14 @@ export default function InventoryPage() {
             <div>
               <label style={{ fontSize: 11, fontWeight: 600 }}>Flat Offer Discount (INR / unit)</label>
               <input type="number" step="1" min="0" className="kh-input" value={offerFlatRs} onChange={(e) => setOfferFlatRs(e.target.value)} />
+            </div>
+            <div style={{ gridColumn: "1 / -1" }}>
+              <ImageUploadField
+                label="Item Image (optional — uploaded to CDN)"
+                value={imageUrl}
+                onChange={setImageUrl}
+                onUpload={(blob) => api.uploadMedia(blob, "items")}
+              />
             </div>
           </div>
           <button className="kh-btn" type="submit">
@@ -461,16 +476,31 @@ export default function InventoryPage() {
               <tr key={it.item_id}>
                 <td>{it.sku}</td>
                 <td>
-                  <div style={{ fontWeight: 600, display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
-                    <span>{it.name}</span>
-                    {formatItemOfferLabel(it) && (
-                      <span className="kh-badge" style={{ background: "#FEF3C7", color: "#92400E" }}>
-                        {formatItemOfferLabel(it)}
-                      </span>
+                  <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
+                    {it.image_url ? (
+                      <img
+                        src={it.image_url}
+                        alt={it.name}
+                        style={{ width: 38, height: 38, borderRadius: 6, objectFit: "cover", border: "1px solid var(--brand-border)", flexShrink: 0 }}
+                      />
+                    ) : (
+                      <div style={{ width: 38, height: 38, borderRadius: 6, background: "#F1F5F9", display: "grid", placeItems: "center", fontSize: 14, color: "var(--brand-muted)", flexShrink: 0 }}>
+                        📦
+                      </div>
                     )}
-                  </div>
-                  <div style={{ fontSize: 11, color: "var(--brand-muted)" }}>
-                    {it.category || "General"} • HSN {it.hsn_code || "-"}
+                    <div>
+                      <div style={{ fontWeight: 600, display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
+                        <span>{it.name}</span>
+                        {formatItemOfferLabel(it) && (
+                          <span className="kh-badge" style={{ background: "#FEF3C7", color: "#92400E" }}>
+                            {formatItemOfferLabel(it)}
+                          </span>
+                        )}
+                      </div>
+                      <div style={{ fontSize: 11, color: "var(--brand-muted)" }}>
+                        {it.category || "General"} • HSN {it.hsn_code || "-"}
+                      </div>
+                    </div>
                   </div>
                 </td>
                 <td>{formatPaiseINR(it.selling_price_paise)}</td>
@@ -803,6 +833,14 @@ export default function InventoryPage() {
               <div>
                 <label style={{ fontSize: 11, fontWeight: 600 }}>Flat Offer Discount (INR)</label>
                 <input type="number" step="1" min="0" className="kh-input" value={editOfferFlatRs} onChange={(e) => setEditOfferFlatRs(e.target.value)} />
+              </div>
+              <div style={{ gridColumn: "1 / -1" }}>
+                <ImageUploadField
+                  label="Item Image"
+                  value={editImageUrl}
+                  onChange={setEditImageUrl}
+                  onUpload={(blob) => api.uploadMedia(blob, "items")}
+                />
               </div>
               <div style={{ display: "flex", gap: 14, alignItems: "center", gridColumn: "1 / -1", fontSize: 12 }}>
                 <label style={{ display: "flex", gap: 6, alignItems: "center" }}>
