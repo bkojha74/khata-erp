@@ -209,6 +209,7 @@ func (s *Service) RecordEvent(ctx context.Context, evt audit.Event) (audit.Event
 	if evt.TimestampUTC.IsZero() {
 		evt.TimestampUTC = time.Now().UTC()
 	}
+	evt.TimestampUTC = evt.TimestampUTC.UTC().Truncate(time.Millisecond)
 
 	unlock := s.lockTenantChain(evt.TenantID)
 	defer unlock()
@@ -410,6 +411,12 @@ func (s *Service) HandlePubSubEvent(ctx context.Context, evt outbox.Event) (audi
 			return s.RecordEvent(ctx, ae)
 		}
 	}
+	var afterState any
+	if len(evt.Payload) > 0 {
+		if err := json.Unmarshal(evt.Payload, &afterState); err != nil {
+			afterState = string(evt.Payload)
+		}
+	}
 	ae := audit.Event{
 		AuditID:      ulid.New(),
 		TenantID:     evt.TenantID,
@@ -418,8 +425,8 @@ func (s *Service) HandlePubSubEvent(ctx context.Context, evt outbox.Event) (audi
 		Action:       evt.EventType,
 		EntityType:   evt.Topic,
 		EntityID:     evt.AggregateID,
-		AfterState:   evt.Payload,
-		TimestampUTC: time.Now().UTC(),
+		AfterState:   afterState,
+		TimestampUTC: time.Now().UTC().Truncate(time.Millisecond),
 	}
 	return s.RecordEvent(ctx, ae)
 }

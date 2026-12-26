@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
-import { SafeAreaView, Text, TouchableOpacity, View } from "react-native";
+import { Alert, SafeAreaView, Text, TouchableOpacity, View } from "react-native";
 import { ErpApiClient } from "@khata/api-client";
 import {
   generateIdempotencyKey,
@@ -9,6 +9,7 @@ import {
   type Branch,
   type Customer,
   type InventoryItem,
+  type TaxProfile,
   type TenantBranding
 } from "@khata/shared-types";
 import type { CreateCustomerInput } from "./src/components/CustomerPickerModal";
@@ -37,11 +38,13 @@ const DEFAULT_BRANDING: TenantBranding = {
 const KV_SESSION = "auth_session_v1";
 const KV_BRANDING = "tenant_branding_v1";
 const KV_GATEWAY = "gateway_url_v1";
+const KV_TAX_PROFILE = "tenant_tax_profile_v1";
 
 export default function App() {
   const [booted, setBooted] = useState(false);
   const [session, setSession] = useState<AuthSession | null>(null);
   const [branding, setBranding] = useState<TenantBranding>(DEFAULT_BRANDING);
+  const [taxProfile, setTaxProfile] = useState<TaxProfile | null>(null);
   const [gatewayUrl, setGatewayUrl] = useState(DEFAULT_GATEWAY_URL);
   const [todayProfitPaise, setTodayProfitPaise] = useState(0);
   const [todaySalesPaise, setTodaySalesPaise] = useState(0);
@@ -83,10 +86,11 @@ export default function App() {
         baseUrl: gatewayUrl,
         getToken: () => session?.access_token ?? null,
         getRefreshToken: () => session?.refresh_token ?? null,
+        getDeviceId: () => session?.device_id ?? "mobile-expo",
         getTenantCode: () => session?.tenant_code ?? null,
         getBranchId: () => session?.branch_id ?? null,
         onTokensRefreshed: (refreshed) => {
-          void persistSession(refreshed);
+          void persistSession({ ...refreshed, device_id: refreshed.device_id ?? session?.device_id ?? "mobile-expo" });
         },
         onUnauthorized: () => {
           void persistSession(null);
@@ -106,10 +110,11 @@ export default function App() {
   useEffect(() => {
     void (async () => {
       await storage.init();
-      const [rawSess, rawBrd, rawGw] = await Promise.all([
+      const [rawSess, rawBrd, rawGw, rawTax] = await Promise.all([
         storage.getKv(KV_SESSION),
         storage.getKv(KV_BRANDING),
-        storage.getKv(KV_GATEWAY)
+        storage.getKv(KV_GATEWAY),
+        storage.getKv(KV_TAX_PROFILE)
       ]);
       if (rawGw) setGatewayUrl(rawGw);
       if (rawSess) {
@@ -122,6 +127,15 @@ export default function App() {
       if (rawBrd) {
         try {
           setBranding(JSON.parse(rawBrd) as TenantBranding);
+        } catch {
+          // ignore
+        }
+      }
+      if (rawTax) {
+        try {
+          const parsedTax = JSON.parse(rawTax) as TaxProfile;
+          setTaxProfile(parsedTax);
+          if (parsedTax.state_code) setSellerStateCode(parsedTax.state_code);
         } catch {
           // ignore
         }
@@ -151,8 +165,12 @@ export default function App() {
         ]);
         if (brdRes.status === "fulfilled") {
           await persistBranding(normalizeTenantBranding(brdRes.value));
-          if (brdRes.value.tax_profile?.state_code) {
-            setSellerStateCode(brdRes.value.tax_profile.state_code);
+          if (brdRes.value.tax_profile) {
+            setTaxProfile(brdRes.value.tax_profile);
+            await storage.setKv(KV_TAX_PROFILE, JSON.stringify(brdRes.value.tax_profile));
+            if (brdRes.value.tax_profile.state_code) {
+              setSellerStateCode(brdRes.value.tax_profile.state_code);
+            }
           }
         }
         if (brListRes.status === "fulfilled" && brListRes.value.branches) {
@@ -176,12 +194,17 @@ export default function App() {
             setMonthOrdersCount(monthList.length);
           }
         }
-        if (flushed.synced > 0 || flushed.quarantined > 0) {
-          setSyncStatus(`Synced ${flushed.synced} queued bill(s), ${flushed.quarantined} conflict(s).`);
+        if (flushed.remaining > 0) {
+          setSyncStatus(`Offline mode: ${flushed.remaining} queued item(s) waiting to sync.`);
+          ok = false;
         } else {
-          setSyncStatus("");
+          if (flushed.synced > 0 || flushed.quarantined > 0) {
+            setSyncStatus(`Synced ${flushed.synced} queued bill(s), ${flushed.quarantined} conflict(s).`);
+          } else {
+            setSyncStatus("");
+          }
+          ok = true;
         }
-        ok = true;
       } catch {
         setSyncStatus("Offline mode active — bills will sync automatically when back online.");
       }
@@ -204,6 +227,31 @@ export default function App() {
         }
       ]);
       setCustomers(await storage.listCustomers());
+    },
+    [storage]
+  );
+
+  const applyOfflineStockDelta = useCallback(
+    async (lines: { item_id?: string; qty_milli?: number }[] | undefined) => {
+      if (!lines?.length) return;
+      const cached = await storage.listItems();
+      const qtyByItem = new Map<string, number>();
+      for (const l of lines) {
+        if (l.item_id && l.qty_milli) {
+          qtyByItem.set(l.item_id, (qtyByItem.get(l.item_id) ?? 0) + l.qty_milli);
+        }
+      }
+      const updates: InventoryItem[] = [];
+      for (const it of cached) {
+        const delta = qtyByItem.get(it.item_id);
+        if (delta) {
+          updates.push({ ...it, current_stock_milli: it.current_stock_milli - delta });
+        }
+      }
+      if (updates.length > 0) {
+        await storage.upsertItems(updates);
+        setItems(await storage.listItems());
+      }
     },
     [storage]
   );
@@ -253,17 +301,45 @@ export default function App() {
     setTab("HOME");
   }
 
-  async function handleSignOut() {
+  async function executeSignOutReset() {
     await storage.clearAllData();
     setSession(null);
     setBranding(DEFAULT_BRANDING);
+    setTaxProfile(null);
+    setBranches([]);
+    setSellerStateCode("27");
     setItems([]);
     setCustomers([]);
     setSelectedCustomerId("");
     setPendingCount(0);
     setConflicts([]);
     setTodayProfitPaise(0);
+    setTodaySalesPaise(0);
+    setTodayOrdersCount(0);
+    setMonthSalesPaise(0);
+    setMonthOrdersCount(0);
     setSyncStatus("");
+    setTab("HOME");
+  }
+
+  async function handleSignOut() {
+    const curPending = await queue.pendingCount();
+    if (curPending > 0 && session?.access_token) {
+      await syncWithClient(api, session);
+    }
+    const remaining = await queue.pendingCount();
+    if (remaining > 0) {
+      Alert.alert(
+        "Unsynced Offline Bills",
+        `${remaining} queued bill(s)/entry(s) are still pending sync. Signing out now will clear local offline data.`,
+        [
+          { text: "Cancel", style: "cancel" },
+          { text: "Discard & Sign Out", style: "destructive", onPress: () => void executeSignOutReset() }
+        ]
+      );
+      return;
+    }
+    await executeSignOutReset();
   }
 
   if (!booted) {
@@ -342,6 +418,7 @@ export default function App() {
             items={items}
             branches={branches}
             sellerStateCode={sellerStateCode}
+            taxProfile={taxProfile}
             customers={customers}
             selectedCustomerId={selectedCustomerId}
             onSelectCustomer={setSelectedCustomerId}
@@ -356,6 +433,7 @@ export default function App() {
                   typeof payload.customer_id === "string" ? payload.customer_id : undefined,
                   payments?.credit_to_khata_paise ?? 0
                 );
+                await applyOfflineStockDelta(payload.lines as { item_id?: string; qty_milli?: number }[] | undefined);
               }
             }}
           />

@@ -8,6 +8,7 @@ export interface TenantBranding {
   tenantCode: string;
   logoLightUrl?: string;
   logoDarkUrl?: string;
+  shopImageUrl?: string;
   primaryHex: string;
   secondaryHex: string;
   accentHex: string;
@@ -19,11 +20,20 @@ export interface ApiTenantBranding {
   company_name?: string;
   logo_light_url?: string;
   logo_dark_url?: string;
+  shop_image_url?: string;
   primary_hex?: string;
   secondary_hex?: string;
   accent_hex?: string;
   invoice_header?: string;
   invoice_footer?: string;
+}
+
+export interface MediaUploadResult {
+  url: string;
+  object_key: string;
+  content_type: string;
+  size_bytes: number;
+  provider: "gcs-cdn" | "s3-cdn" | "local" | string;
 }
 
 export interface TaxProfile {
@@ -122,7 +132,9 @@ export interface WorkspaceMembership {
 
 export interface LoginResponse {
   access_token?: string;
+  support_access_token?: string;
   refresh_token?: string;
+  device_id?: string;
   expires_in_seconds?: number;
   expires_in?: number;
   needs_workspace_selection?: boolean;
@@ -150,6 +162,7 @@ export interface LoginResponse {
 export interface AuthSession {
   access_token: string;
   refresh_token: string;
+  device_id?: string;
   expires_in: number;
   user_id: string;
   tenant_id: string;
@@ -217,6 +230,7 @@ export interface InventoryItem {
   offer_label?: string;
   offer_discount_bps?: number;
   offer_discount_paise?: number;
+  image_url?: string;
   wac_cost_paise: number;
   current_stock_milli: number;
   reorder_level_milli: number;
@@ -498,6 +512,7 @@ export interface PublicShopSummary {
   address?: string;
   primary_hex?: string;
   logo_light_url?: string;
+  shop_image_url?: string;
   locality_match: "EXACT_PIN" | "SAME_PIN_PREFIX" | "ALL" | string;
   branches: PublicBranchSummary[];
 }
@@ -518,6 +533,7 @@ export interface PublicShopItem {
   offer_label?: string;
   offer_discount_bps?: number;
   offer_discount_paise?: number;
+  image_url?: string;
   current_stock_milli: number;
 }
 
@@ -606,6 +622,7 @@ export function normalizeTenantBranding(t: Partial<Tenant> & { branding?: ApiTen
     tenantCode: t.tenant_code || "default",
     logoLightUrl: t.branding?.logo_light_url,
     logoDarkUrl: t.branding?.logo_dark_url,
+    shopImageUrl: t.branding?.shop_image_url,
     primaryHex: t.branding?.primary_hex || "#0F766E",
     secondaryHex: t.branding?.secondary_hex || "#1E293B",
     accentHex: t.branding?.accent_hex || "#F59E0B",
@@ -633,7 +650,7 @@ export function decodeJwtClaims(token: string): Record<string, unknown> {
 
 /** Normalizes iam-service LoginResult + JWT claims into AuthSession. */
 export function normalizeAuthSession(raw: LoginResponse): AuthSession {
-  const token = raw.access_token || "";
+  const token = raw.access_token || raw.support_access_token || "";
   const claims = token ? decodeJwtClaims(token) : {};
   const ws = raw.active_workspace;
   const roleName =
@@ -651,6 +668,7 @@ export function normalizeAuthSession(raw: LoginResponse): AuthSession {
   return {
     access_token: token,
     refresh_token: raw.refresh_token || "",
+    device_id: raw.device_id,
     expires_in: raw.expires_in_seconds ?? raw.expires_in ?? 900,
     user_id: raw.user_id || ws?.user_id || (typeof claims.sub === "string" ? claims.sub : ""),
     tenant_id: raw.tenant_id || ws?.tenant_id || (typeof claims.tid === "string" ? claims.tid : ""),

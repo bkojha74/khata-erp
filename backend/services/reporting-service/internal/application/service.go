@@ -158,6 +158,7 @@ func (s *Service) RunScheduledEODCutoff(ctx context.Context, now time.Time) (int
 			ActorID:      "eod-scheduler",
 			PlatformRole: "SOFTWARE_MANAGER",
 			RoleName:     "SOFTWARE_MANAGER",
+			Permissions:  map[string]struct{}{"*": {}},
 		})
 		if _, err := s.repo.GetEODSnapshot(tctx, t.TenantID, branchID, businessDate); err == nil {
 			continue
@@ -427,16 +428,26 @@ func (s *Service) HandlePubSubEvent(ctx context.Context, evt outbox.Event) error
 		return s.repo.SaveProjectedSale(ctx, sale)
 	case "SaleReturned":
 		var ret struct {
-			ReturnID         string `json:"return_id"`
-			InvoiceID        string `json:"invoice_id"`
-			TenantID         string `json:"tenant_id"`
-			BranchID         string `json:"branch_id"`
-			RefundTotalPaise int64  `json:"refund_total_paise"`
-			TaxRefundPaise   int64  `json:"tax_refund_paise"`
-			COGSReversePaise int64  `json:"cogs_reverse_paise"`
-			RefundMode       string `json:"refund_mode"`
-			ReturnType       string `json:"return_type"`
-			ActorID          string `json:"actor_id"`
+			ReturnID          string `json:"return_id"`
+			OriginalInvoiceID string `json:"original_invoice_id"`
+			TenantID          string `json:"tenant_id"`
+			BranchID          string `json:"branch_id"`
+			BusinessDate      string `json:"business_date"`
+			TotalRefundPaise  int64  `json:"total_refund_paise"`
+			ReturnType        string `json:"return_type"`
+			ActorID           string `json:"actor_id"`
+			Lines             []struct {
+				CGSTReversedPaise int64 `json:"cgst_reversed_paise"`
+				SGSTReversedPaise int64 `json:"sgst_reversed_paise"`
+				IGSTReversedPaise int64 `json:"igst_reversed_paise"`
+				CessReversedPaise int64 `json:"cess_reversed_paise"`
+				COGSReversedPaise int64 `json:"cogs_reversed_paise"`
+			} `json:"lines"`
+			RefundBreakdown struct {
+				KhataCreditReducedPaise int64 `json:"khata_credit_reduced_paise"`
+				CashRefundPaise         int64 `json:"cash_refund_paise"`
+				DigitalRefundPaise      int64 `json:"digital_refund_paise"`
+			} `json:"refund_breakdown"`
 		}
 		if err := json.Unmarshal(evt.Payload, &ret); err != nil {
 			return err
@@ -449,27 +460,31 @@ func (s *Service) HandlePubSubEvent(ctx context.Context, evt outbox.Event) error
 		if id == "" {
 			id = "ret-" + evt.AggregateID
 		}
-		var payments domain.ProjectedPayment
-		switch ret.RefundMode {
-		case "CASH":
-			payments.CashPaise = -ret.RefundTotalPaise
-		case "KHATA_CREDIT":
-			payments.CreditToKhataPaise = -ret.RefundTotalPaise
-		default:
-			payments.DigitalPaise = -ret.RefundTotalPaise
+		var taxRefund, cogsReverse int64
+		for _, ln := range ret.Lines {
+			taxRefund += ln.CGSTReversedPaise + ln.SGSTReversedPaise + ln.IGSTReversedPaise + ln.CessReversedPaise
+			cogsReverse += ln.COGSReversedPaise
+		}
+		bDate := ret.BusinessDate
+		if bDate == "" {
+			bDate = time.Now().UTC().Format("2006-01-02")
 		}
 		return s.repo.SaveProjectedSale(ctx, domain.ProjectedSale{
 			InvoiceID:         id,
 			TenantID:          tid,
 			BranchID:          ret.BranchID,
-			BusinessDate:      time.Now().UTC().Format("2006-01-02"),
+			BusinessDate:      bDate,
 			CashierID:         ret.ActorID,
 			Status:            ret.ReturnType,
-			TaxableTotalPaise: -(ret.RefundTotalPaise - ret.TaxRefundPaise),
-			TaxTotalPaise:     -ret.TaxRefundPaise,
-			GrandTotalPaise:   -ret.RefundTotalPaise,
-			COGSTotalPaise:    -ret.COGSReversePaise,
-			Payments:          payments,
+			TaxableTotalPaise: -(ret.TotalRefundPaise - taxRefund),
+			TaxTotalPaise:     -taxRefund,
+			GrandTotalPaise:   -ret.TotalRefundPaise,
+			COGSTotalPaise:    -cogsReverse,
+			Payments: domain.ProjectedPayment{
+				CashPaise:          -ret.RefundBreakdown.CashRefundPaise,
+				DigitalPaise:       -ret.RefundBreakdown.DigitalRefundPaise,
+				CreditToKhataPaise: -ret.RefundBreakdown.KhataCreditReducedPaise,
+			},
 		})
 	}
 	return nil

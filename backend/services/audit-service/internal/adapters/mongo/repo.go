@@ -7,9 +7,43 @@ import (
 	"github.com/khata-erp/backend/pkg/audit"
 	"github.com/khata-erp/backend/services/audit-service/internal/application"
 	"go.mongodb.org/mongo-driver/bson"
+	"go.mongodb.org/mongo-driver/bson/primitive"
 	"go.mongodb.org/mongo-driver/mongo"
 	"go.mongodb.org/mongo-driver/mongo/options"
 )
+
+func normalizeBSONValue(v any) any {
+	switch x := v.(type) {
+	case bson.D:
+		m := make(map[string]any, len(x))
+		for _, elem := range x {
+			m[elem.Key] = normalizeBSONValue(elem.Value)
+		}
+		return m
+	case bson.A:
+		arr := make([]any, len(x))
+		for i, item := range x {
+			arr[i] = normalizeBSONValue(item)
+		}
+		return arr
+	case primitive.DateTime:
+		return x.Time().UTC()
+	case map[string]any:
+		m := make(map[string]any, len(x))
+		for k, val := range x {
+			m[k] = normalizeBSONValue(val)
+		}
+		return m
+	case []any:
+		arr := make([]any, len(x))
+		for i, item := range x {
+			arr[i] = normalizeBSONValue(item)
+		}
+		return arr
+	default:
+		return v
+	}
+}
 
 type Repo struct {
 	col           *mongo.Collection
@@ -75,6 +109,11 @@ func (r *Repo) Query(ctx context.Context, filter application.AuditFilter) ([]aud
 	var out []audit.Event
 	if err := cur.All(ctx, &out); err != nil {
 		return nil, err
+	}
+	for i := range out {
+		out[i].TimestampUTC = out[i].TimestampUTC.UTC()
+		out[i].BeforeState = normalizeBSONValue(out[i].BeforeState)
+		out[i].AfterState = normalizeBSONValue(out[i].AfterState)
 	}
 	return out, nil
 }

@@ -8,6 +8,7 @@ import {
   decodeJwtClaims,
   hasPermission,
   formatPaiseINR,
+  type AuthSession,
   type Customer,
   type InventoryItem,
   type NotificationReceipt,
@@ -361,6 +362,7 @@ export function ErpAppShell({
       <main className="kh-main">
         {auth.session?.impersonator_id && (
           <div
+            className="no-print"
             style={{
               background: "#FEF3C7",
               border: "1px solid #F59E0B",
@@ -369,10 +371,39 @@ export function ErpAppShell({
               borderRadius: 8,
               marginBottom: 14,
               fontSize: 13,
-              fontWeight: 600
+              fontWeight: 600,
+              display: "flex",
+              justifyContent: "space-between",
+              alignItems: "center",
+              gap: 10,
+              flexWrap: "wrap"
             }}
           >
-            READ-ONLY SUPPORT SESSION — Impersonating {auth.session.tenant_code} (Actor: {auth.session.impersonator_id})
+            <span>
+              READ-ONLY SUPPORT SESSION — Impersonating {auth.session.tenant_code || auth.session.tenant_id} (Actor: {auth.session.impersonator_id})
+            </span>
+            <button
+              type="button"
+              className="kh-btn kh-btn-secondary"
+              style={{ fontSize: 12, padding: "4px 10px" }}
+              onClick={() => {
+                try {
+                  const raw = window.sessionStorage.getItem("khata_platform_session_backup_v1");
+                  if (raw) {
+                    const orig = JSON.parse(raw) as AuthSession;
+                    window.sessionStorage.removeItem("khata_platform_session_backup_v1");
+                    auth.setSession(orig);
+                    router.push("/platform");
+                    return;
+                  }
+                } catch {
+                  // fallback sign out
+                }
+                auth.logout();
+              }}
+            >
+              Exit Support View
+            </button>
           </div>
         )}
 

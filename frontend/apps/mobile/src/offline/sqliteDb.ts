@@ -61,7 +61,9 @@ export class MemoryStorageDriver implements OfflineStorageDriver {
     this.items = [...items];
   }
   async upsertItems(items: InventoryItem[]): Promise<void> {
-    this.items = [...items];
+    const byId = new Map(this.items.map((it) => [it.item_id, it]));
+    for (const it of items) byId.set(it.item_id, it);
+    this.items = Array.from(byId.values());
   }
   async listItems(): Promise<InventoryItem[]> {
     return [...this.items];
@@ -70,7 +72,9 @@ export class MemoryStorageDriver implements OfflineStorageDriver {
     this.customers = [...customers];
   }
   async upsertCustomers(customers: Customer[]): Promise<void> {
-    this.customers = [...customers];
+    const byId = new Map(this.customers.map((c) => [c.customer_id, c]));
+    for (const c of customers) byId.set(c.customer_id, c);
+    this.customers = Array.from(byId.values());
   }
   async clearCatalogCache(): Promise<void> {
     this.items = [];
@@ -113,12 +117,15 @@ export class MemoryStorageDriver implements OfflineStorageDriver {
 /** Expo SQLite persistence driver implementing local_items, local_customers, pending_mutations & sync_conflicts. */
 export class ExpoSqliteStorageDriver implements OfflineStorageDriver {
   private db: Awaited<ReturnType<typeof import("expo-sqlite").openDatabaseAsync>> | null = null;
+  private initPromise: Promise<void> | null = null;
 
   async init(): Promise<void> {
     if (this.db) return;
-    const sqlite = await import("expo-sqlite");
-    this.db = await sqlite.openDatabaseAsync("khata_erp_offline.db");
-    await this.db.execAsync(`
+    if (!this.initPromise) {
+      this.initPromise = (async () => {
+        const sqlite = await import("expo-sqlite");
+        const database = await sqlite.openDatabaseAsync("khata_erp_offline.db");
+        await database.execAsync(`
       CREATE TABLE IF NOT EXISTS kv_store (k TEXT PRIMARY KEY, v TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS local_items (item_id TEXT PRIMARY KEY, json TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS local_customers (customer_id TEXT PRIMARY KEY, json TEXT NOT NULL);
@@ -141,6 +148,14 @@ export class ExpoSqliteStorageDriver implements OfflineStorageDriver {
         quarantined_at_iso TEXT NOT NULL
       );
     `);
+        this.db = database;
+      })();
+    }
+    try {
+      await this.initPromise;
+    } finally {
+      if (!this.db) this.initPromise = null;
+    }
   }
 
   async getKv(key: string): Promise<string | null> {
@@ -160,6 +175,15 @@ export class ExpoSqliteStorageDriver implements OfflineStorageDriver {
 
   async replaceItems(items: InventoryItem[]): Promise<void> {
     await this.init();
+    if (typeof this.db!.withTransactionAsync === "function") {
+      await this.db!.withTransactionAsync(async () => {
+        await this.db!.runAsync("DELETE FROM local_items");
+        for (const it of items) {
+          await this.db!.runAsync("INSERT OR REPLACE INTO local_items (item_id, json) VALUES (?, ?)", [it.item_id, JSON.stringify(it)]);
+        }
+      });
+      return;
+    }
     await this.db!.runAsync("DELETE FROM local_items");
     await this.upsertItems(items);
   }
@@ -179,6 +203,15 @@ export class ExpoSqliteStorageDriver implements OfflineStorageDriver {
 
   async replaceCustomers(customers: Customer[]): Promise<void> {
     await this.init();
+    if (typeof this.db!.withTransactionAsync === "function") {
+      await this.db!.withTransactionAsync(async () => {
+        await this.db!.runAsync("DELETE FROM local_customers");
+        for (const c of customers) {
+          await this.db!.runAsync("INSERT OR REPLACE INTO local_customers (customer_id, json) VALUES (?, ?)", [c.customer_id, JSON.stringify(c)]);
+        }
+      });
+      return;
+    }
     await this.db!.runAsync("DELETE FROM local_customers");
     await this.upsertCustomers(customers);
   }

@@ -18,6 +18,7 @@ services:
       PORT: "8081"
       JWT_SECRET: ${JWT_SECRET}
       INTERNAL_AUTH_SECRET: ${INTERNAL_AUTH_SECRET}
+      HMAC_BLIND_INDEX_KEY: ${HMAC_BLIND_INDEX_KEY}
       MONGODB_URI: ${MONGODB_URI:-}
       AUDIT_SERVICE_URL: "http://audit-service:8087"
       GCP_PROJECT_ID: ${GCP_PROJECT_ID:-}
@@ -34,6 +35,7 @@ services:
       REQUIRE_ADMIN_MFA: ${REQUIRE_ADMIN_MFA:-false}
       JWT_SECRET: ${JWT_SECRET}
       INTERNAL_AUTH_SECRET: ${INTERNAL_AUTH_SECRET}
+      HMAC_BLIND_INDEX_KEY: ${HMAC_BLIND_INDEX_KEY}
       MONGODB_URI: ${MONGODB_URI:-}
       AUDIT_SERVICE_URL: "http://audit-service:8087"
       REDIS_ADDR: "redis:6379"
@@ -53,6 +55,7 @@ services:
       GRPC_PORT: "9083"
       JWT_SECRET: ${JWT_SECRET}
       INTERNAL_AUTH_SECRET: ${INTERNAL_AUTH_SECRET}
+      HMAC_BLIND_INDEX_KEY: ${HMAC_BLIND_INDEX_KEY}
       MONGODB_URI: ${MONGODB_URI:-}
       AUDIT_SERVICE_URL: "http://audit-service:8087"
       GCP_PROJECT_ID: ${GCP_PROJECT_ID:-}
@@ -67,6 +70,7 @@ services:
       GRPC_PORT: "9085"
       JWT_SECRET: ${JWT_SECRET}
       INTERNAL_AUTH_SECRET: ${INTERNAL_AUTH_SECRET}
+      HMAC_BLIND_INDEX_KEY: ${HMAC_BLIND_INDEX_KEY}
       MONGODB_URI: ${MONGODB_URI:-}
       AUDIT_SERVICE_URL: "http://audit-service:8087"
       GCP_PROJECT_ID: ${GCP_PROJECT_ID:-}
@@ -80,6 +84,7 @@ services:
       PORT: "8084"
       JWT_SECRET: ${JWT_SECRET}
       INTERNAL_AUTH_SECRET: ${INTERNAL_AUTH_SECRET}
+      HMAC_BLIND_INDEX_KEY: ${HMAC_BLIND_INDEX_KEY}
       MONGODB_URI: ${MONGODB_URI:-}
       REDIS_ADDR: "redis:6379"
       INVENTORY_SERVICE_URL: "http://inventory-service:8083"
@@ -105,6 +110,7 @@ services:
       PORT: "8086"
       JWT_SECRET: ${JWT_SECRET}
       INTERNAL_AUTH_SECRET: ${INTERNAL_AUTH_SECRET}
+      HMAC_BLIND_INDEX_KEY: ${HMAC_BLIND_INDEX_KEY}
       MONGODB_URI: ${MONGODB_URI:-}
       TENANT_SERVICE_URL: "http://tenant-service:8081"
       SALES_SERVICE_URL: "http://sales-service:8084"
@@ -125,6 +131,7 @@ services:
       PORT: "8087"
       JWT_SECRET: ${JWT_SECRET}
       INTERNAL_AUTH_SECRET: ${INTERNAL_AUTH_SECRET}
+      HMAC_BLIND_INDEX_KEY: ${HMAC_BLIND_INDEX_KEY}
       MONGODB_URI: ${MONGODB_URI:-}
       AUDIT_WORM_BUCKET: ${AUDIT_WORM_BUCKET:-}
     restart: unless-stopped
@@ -160,6 +167,16 @@ services:
       KHATABOOK_SERVICE_URL: "http://khatabook-service:8085"
       REPORTING_SERVICE_URL: "http://reporting-service:8086"
       AUDIT_SERVICE_URL: "http://audit-service:8087"
+      MEDIA_BUCKET: ${MEDIA_BUCKET:-}
+      MEDIA_CDN_BASE_URL: ${MEDIA_CDN_BASE_URL:-}
+      MEDIA_LOCAL_DIR: ${MEDIA_LOCAL_DIR:-/data/media}
+      MEDIA_S3_ENDPOINT: ${MEDIA_S3_ENDPOINT:-}
+      MEDIA_S3_BUCKET: ${MEDIA_S3_BUCKET:-}
+      MEDIA_S3_REGION: ${MEDIA_S3_REGION:-auto}
+      MEDIA_S3_ACCESS_KEY: ${MEDIA_S3_ACCESS_KEY:-}
+      MEDIA_S3_SECRET_KEY: ${MEDIA_S3_SECRET_KEY:-}
+    volumes:
+      - khata_media_data:/data/media
     ports:
       - "8080:8080"
     depends_on:
@@ -176,3 +193,6 @@ services:
       audit-service:
         condition: service_started
     restart: unless-stopped
+
+volumes:
+  khata_media_data:

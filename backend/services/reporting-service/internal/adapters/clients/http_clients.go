@@ -34,49 +34,60 @@ func (c *HTTPSalesClient) ListSalesByDate(ctx context.Context, businessDate stri
 	if c == nil || c.BaseURL == "" {
 		return nil, nil
 	}
-	u := c.BaseURL + "/api/v1/sales?limit=500"
-	if businessDate != "" {
-		u += "&business_date=" + url.QueryEscape(businessDate)
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
-	if err != nil {
-		return nil, err
-	}
-	if sc, err := tenant.FromContext(ctx); err == nil {
-		auth.InjectSignedSecurityHeaders(req.Header, sc, c.InternalSecret)
-	}
-	if tc, ok := telemetry.TraceFromContext(ctx); ok && tc.TraceID != "" {
-		req.Header.Set(telemetry.TraceparentHeader, fmt.Sprintf("00-%s-%s-01", tc.TraceID, tc.SpanID))
-	}
-	resp, err := c.Client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("sales-service returned %d", resp.StatusCode)
-	}
-	var payload struct {
-		Invoices []domain.ProjectedSale `json:"invoices"`
-		Sales    []domain.ProjectedSale `json:"sales"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
-		return nil, err
-	}
-	list := payload.Invoices
-	if len(list) == 0 {
-		list = payload.Sales
-	}
-	if businessDate == "" {
-		return list, nil
-	}
-	var filtered []domain.ProjectedSale
-	for _, s := range list {
-		if s.BusinessDate == businessDate {
-			filtered = append(filtered, s)
+	var all []domain.ProjectedSale
+	cursor := ""
+	for page := 0; page < 50; page++ {
+		u := c.BaseURL + "/api/v1/sales?limit=200"
+		if businessDate != "" {
+			u += "&business_date=" + url.QueryEscape(businessDate)
 		}
+		if cursor != "" {
+			u += "&cursor=" + url.QueryEscape(cursor)
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+		if err != nil {
+			return nil, err
+		}
+		if sc, err := tenant.FromContext(ctx); err == nil {
+			auth.InjectSignedSecurityHeaders(req.Header, sc, c.InternalSecret)
+		}
+		if tc, ok := telemetry.TraceFromContext(ctx); ok && tc.TraceID != "" {
+			req.Header.Set(telemetry.TraceparentHeader, fmt.Sprintf("00-%s-%s-01", tc.TraceID, tc.SpanID))
+		}
+		resp, err := c.Client.Do(req)
+		if err != nil {
+			return nil, err
+		}
+		var payload struct {
+			Invoices   []domain.ProjectedSale `json:"invoices"`
+			Sales      []domain.ProjectedSale `json:"sales"`
+			NextCursor string                 `json:"next_cursor"`
+			HasMore    bool                   `json:"has_more"`
+		}
+		decodeErr := json.NewDecoder(resp.Body).Decode(&payload)
+		statusCode := resp.StatusCode
+		_ = resp.Body.Close()
+		if statusCode >= 300 {
+			return nil, fmt.Errorf("sales-service returned %d", statusCode)
+		}
+		if decodeErr != nil {
+			return nil, decodeErr
+		}
+		list := payload.Invoices
+		if len(list) == 0 {
+			list = payload.Sales
+		}
+		for _, s := range list {
+			if businessDate == "" || s.BusinessDate == businessDate {
+				all = append(all, s)
+			}
+		}
+		if !payload.HasMore || payload.NextCursor == "" || payload.NextCursor == cursor {
+			break
+		}
+		cursor = payload.NextCursor
 	}
-	return filtered, nil
+	return all, nil
 }
 
 type HTTPTenantScheduleClient struct {

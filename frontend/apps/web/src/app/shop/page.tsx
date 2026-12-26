@@ -316,14 +316,22 @@ export default function CustomerShopPage() {
             <div className="kh-grid-3">
               {shops.map((shop) => {
                 const isSel = selectedShop?.tenant_id === shop.tenant_id;
+                const shopImg = shop.shop_image_url || shop.logo_light_url;
                 return (
                   <button
                     key={shop.tenant_id}
                     type="button"
                     onClick={() => void selectShop(shop)}
                     className={`kh-card kh-card-clickable${isSel ? " is-selected" : ""}`}
-                    style={{ display: "grid", gap: 6, borderLeft: `4px solid ${shop.primary_hex || "var(--brand-primary)"}` }}
+                    style={{ display: "grid", gap: 8, borderLeft: `4px solid ${shop.primary_hex || "var(--brand-primary)"}` }}
                   >
+                    {shopImg && (
+                      <img
+                        src={shopImg}
+                        alt={shop.company_name}
+                        style={{ width: "100%", height: 110, objectFit: "cover", borderRadius: 8, border: "1px solid var(--brand-border)" }}
+                      />
+                    )}
                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6 }}>
                       <strong style={{ fontSize: 16 }}>{shop.company_name}</strong>
                       <span
@@ -423,9 +431,18 @@ export default function CustomerShopPage() {
                             gap: 4
                           }}
                         >
-                          <div style={{ display: "flex", justifyContent: "space-between", gap: 6 }}>
-                            <span style={{ fontWeight: 700, fontSize: 13 }}>{it.name}</span>
-                            <strong style={{ fontSize: 12, color: "var(--brand-primary)" }}>{formatPaiseINR(it.selling_price_paise)}</strong>
+                          <div style={{ display: "flex", gap: 8, alignItems: "flex-start" }}>
+                            {it.image_url && (
+                              <img
+                                src={it.image_url}
+                                alt={it.name}
+                                style={{ width: 40, height: 40, borderRadius: 6, objectFit: "cover", border: "1px solid var(--brand-border)", flexShrink: 0 }}
+                              />
+                            )}
+                            <div style={{ flex: 1, minWidth: 0, display: "flex", justifyContent: "space-between", gap: 6 }}>
+                              <span style={{ fontWeight: 700, fontSize: 13 }}>{it.name}</span>
+                              <strong style={{ fontSize: 12, color: "var(--brand-primary)" }}>{formatPaiseINR(it.selling_price_paise)}</strong>
+                            </div>
                           </div>
                           <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11, color: "var(--brand-muted)" }}>
                             <span>{it.sku}</span>

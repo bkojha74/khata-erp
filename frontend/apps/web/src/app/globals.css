@@ -303,6 +303,8 @@ body {
 @media print {
   aside,
   header,
+  body.kh-has-print-modal main > *:not(.kh-print-sheet),
+  body.kh-has-print-modal .kh-cashier-root > *:not(.kh-print-sheet),
   .no-print {
     display: none !important;
   }
@@ -320,5 +322,7 @@ body {
     border: none !important;
     padding: 0 !important;
     max-width: 100% !important;
+    max-height: none !important;
+    overflow: visible !important;
   }
 }

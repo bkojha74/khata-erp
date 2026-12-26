@@ -9,10 +9,11 @@ import {
   type SaleInvoice
 } from "@khata/shared-types";
 import { ErpAppShell } from "../../components/ErpAppShell";
+import { InvoiceReceiptModal } from "../../components/InvoiceReceiptModal";
 import { useAuth } from "../../context/AuthContext";
 
 export default function StoreOrdersPage() {
-  const { api, session, branding } = useAuth();
+  const { api, session, branding, taxProfile } = useAuth();
   const [orders, setOrders] = useState<CustomerOrder[]>([]);
   const [filter, setFilter] = useState<"ALL" | "ACTIVE" | "READY" | "DONE">("ALL");
   const [extraDiscRs, setExtraDiscRs] = useState<Record<string, string>>({});
@@ -312,67 +313,13 @@ export default function StoreOrdersPage() {
       )}
 
       {receiptModal && (
-        <div
-          className="kh-print-sheet"
-          onClick={() => setReceiptModal(null)}
-          style={{
-            position: "fixed",
-            inset: 0,
-            background: "rgba(15, 23, 42, 0.55)",
-            display: "grid",
-            placeItems: "center",
-            padding: 16,
-            zIndex: 95
-          }}
-        >
-          <div className="kh-card" onClick={(e) => e.stopPropagation()} style={{ width: "100%", maxWidth: 480, padding: 20 }}>
-            <h3 style={{ marginTop: 0 }}>{branding.companyName} — Customer Order Invoice</h3>
-            <div style={{ fontSize: 12, color: "var(--brand-muted)", marginBottom: 10 }}>
-              Order: <strong>{receiptModal.order.order_number}</strong> • Invoice:{" "}
-              <strong>{receiptModal.invoice?.invoice_number || receiptModal.order.invoice_number}</strong>
-              <br />
-              Customer: {receiptModal.order.customer_name} ({receiptModal.order.customer_phone})
-              <br />
-              {receiptModal.order.fulfillment_type === "PICKUP"
-                ? "Fulfillment: Shop Counter Pickup"
-                : `Doorstep Delivery: ${receiptModal.order.delivery_address}`}
-            </div>
-            <table className="kh-table" style={{ marginBottom: 10 }}>
-              <thead>
-                <tr>
-                  <th>Item</th>
-                  <th>Qty</th>
-                  <th>Total</th>
-                </tr>
-              </thead>
-              <tbody>
-                {(receiptModal.invoice?.lines || receiptModal.order.lines).map((ln) => (
-                  <tr key={ln.item_id}>
-                    <td>{ln.name}</td>
-                    <td>{formatMilliQty(ln.qty_milli)}</td>
-                    <td>{formatPaiseINR(ln.line_total_paise)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-            {(receiptModal.order.extra_discount_paise || 0) > 0 && (
-              <div style={{ fontSize: 12, color: "#15803D", marginBottom: 6 }}>
-                Bill Offer Discount Applied: -{formatPaiseINR(receiptModal.order.extra_discount_paise || 0)}
-              </div>
-            )}
-            <div style={{ fontSize: 18, fontWeight: 800, marginBottom: 12 }}>
-              Grand Total: {formatPaiseINR(receiptModal.invoice?.grand_total_paise || receiptModal.order.final_total_paise)}
-            </div>
-            <div className="no-print" style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
-              <button type="button" className="kh-btn kh-btn-secondary" onClick={() => setReceiptModal(null)}>
-                Close
-              </button>
-              <button type="button" className="kh-btn" onClick={() => window.print()}>
-                Print Invoice
-              </button>
-            </div>
-          </div>
-        </div>
+        <InvoiceReceiptModal
+          invoice={receiptModal.invoice}
+          order={receiptModal.order}
+          branding={branding}
+          taxProfile={taxProfile}
+          onClose={() => setReceiptModal(null)}
+        />
       )}
     </ErpAppShell>
   );

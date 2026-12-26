@@ -61,6 +61,7 @@ type UpdateItemInput struct {
 	OfferLabel         *string `json:"offer_label,omitempty"`
 	OfferDiscountBps   *int64  `json:"offer_discount_bps,omitempty"`
 	OfferDiscountPaise *int64  `json:"offer_discount_paise,omitempty"`
+	ImageURL           *string `json:"image_url,omitempty"`
 	ReorderLevelMilli  *int64  `json:"reorder_level_milli,omitempty"`
 	Active             *bool   `json:"active,omitempty"`
 }
@@ -82,6 +83,7 @@ type CreateItemInput struct {
 	OfferLabel         string `json:"offer_label,omitempty"`
 	OfferDiscountBps   int64  `json:"offer_discount_bps,omitempty"`
 	OfferDiscountPaise int64  `json:"offer_discount_paise,omitempty"`
+	ImageURL           string `json:"image_url,omitempty"`
 	TaxInclusive       bool   `json:"tax_inclusive"`
 }
 
@@ -214,6 +216,7 @@ func (s *Service) CreateItem(ctx context.Context, in CreateItemInput) (domain.It
 		OfferLabel:         strings.TrimSpace(in.OfferLabel),
 		OfferDiscountBps:   in.OfferDiscountBps,
 		OfferDiscountPaise: in.OfferDiscountPaise,
+		ImageURL:           strings.TrimSpace(in.ImageURL),
 		TaxInclusive:       in.TaxInclusive,
 		Active:             true,
 		SchemaVersion:      2,
@@ -347,6 +350,9 @@ func (s *Service) UpdateItem(ctx context.Context, itemID string, in UpdateItemIn
 	}
 	if in.OfferDiscountPaise != nil {
 		it.OfferDiscountPaise = *in.OfferDiscountPaise
+	}
+	if in.ImageURL != nil {
+		it.ImageURL = strings.TrimSpace(*in.ImageURL)
 	}
 	if in.ReorderLevelMilli != nil {
 		it.ReorderLevelMilli = *in.ReorderLevelMilli
@@ -520,41 +526,51 @@ func (s *Service) AdjustStock(ctx context.Context, in AdjustStockInput) (domain.
 	if err != nil {
 		return domain.StockMovement{}, err
 	}
-	item, err := s.repo.GetItem(ctx, sc.TenantID, in.ItemID)
-	if err != nil {
-		return domain.StockMovement{}, err
-	}
-	if err := ensureBranchMatch(sc, item); err != nil {
-		return domain.StockMovement{}, err
-	}
 	if in.TxnID == "" {
 		in.TxnID = ulid.New()
 	}
-	if in.QtyDeltaMilli < 0 && !in.AllowNegative && item.CurrentStockMilli+in.QtyDeltaMilli < 0 {
-		return domain.StockMovement{}, domain.ErrInsufficientStock
-	}
-	beforeStock := item.CurrentStockMilli
-	item.CurrentStockMilli += in.QtyDeltaMilli
-	item.UpdatedAt = time.Now().UTC()
-	if err := s.repo.SaveItem(ctx, item); err != nil {
+	var (
+		beforeStock int64
+		mov         domain.StockMovement
+		targetID    string
+	)
+	if err := s.txRunner().WithTransaction(ctx, func(txCtx context.Context) error {
+		item, err := s.repo.GetItem(txCtx, sc.TenantID, in.ItemID)
+		if err != nil {
+			return err
+		}
+		if err := ensureBranchMatch(sc, item); err != nil {
+			return err
+		}
+		if in.QtyDeltaMilli < 0 && !in.AllowNegative && item.CurrentStockMilli+in.QtyDeltaMilli < 0 {
+			return domain.ErrInsufficientStock
+		}
+		beforeStock = item.CurrentStockMilli
+		targetID = item.ItemID
+		item.CurrentStockMilli += in.QtyDeltaMilli
+		item.UpdatedAt = time.Now().UTC()
+		if err := s.repo.SaveItem(txCtx, item); err != nil {
+			return err
+		}
+		mov = domain.StockMovement{
+			MovementID:        ulid.New(),
+			TenantID:          sc.TenantID,
+			BranchID:          sc.BranchID,
+			ItemID:            item.ItemID,
+			TxnID:             in.TxnID,
+			Type:              in.Type,
+			QtyDeltaMilli:     in.QtyDeltaMilli,
+			BalanceAfterMilli: item.CurrentStockMilli,
+			UnitCostPaise:     item.WACCostPaise,
+			ReasonCode:        in.ReasonCode,
+			ActorID:           sc.ActorID,
+			CreatedAt:         time.Now().UTC(),
+		}
+		return s.repo.AppendMovement(txCtx, mov)
+	}); err != nil {
 		return domain.StockMovement{}, err
 	}
-	mov := domain.StockMovement{
-		MovementID:        ulid.New(),
-		TenantID:          sc.TenantID,
-		BranchID:          sc.BranchID,
-		ItemID:            item.ItemID,
-		TxnID:             in.TxnID,
-		Type:              in.Type,
-		QtyDeltaMilli:     in.QtyDeltaMilli,
-		BalanceAfterMilli: item.CurrentStockMilli,
-		UnitCostPaise:     item.WACCostPaise,
-		ReasonCode:        in.ReasonCode,
-		ActorID:           sc.ActorID,
-		CreatedAt:         time.Now().UTC(),
-	}
-	_ = s.repo.AppendMovement(ctx, mov)
-	s.emitAudit(ctx, "STOCK_ADJUSTED", "item", item.ItemID, in.TxnID, beforeStock, item.CurrentStockMilli)
+	s.emitAudit(ctx, "STOCK_ADJUSTED", "item", targetID, in.TxnID, beforeStock, mov.BalanceAfterMilli)
 	return mov, nil
 }
 
@@ -572,52 +588,49 @@ func (s *Service) ReserveStock(ctx context.Context, in ReserveStockInput) (domai
 	}
 
 	allowNegative := in.NegativeStockPolicy != "" && in.NegativeStockPolicy != "BLOCK"
-	resLines := make([]domain.ReservationLine, 0, len(in.Lines))
-	updatedItems := make([]domain.Item, 0, len(in.Lines))
-
-	for _, l := range in.Lines {
-		item, err := s.repo.GetItem(ctx, sc.TenantID, l.ItemID)
-		if err != nil {
-			return domain.StockReservation{}, err
+	var res domain.StockReservation
+	if err := s.txRunner().WithTransaction(ctx, func(txCtx context.Context) error {
+		resLines := make([]domain.ReservationLine, 0, len(in.Lines))
+		for _, l := range in.Lines {
+			item, err := s.repo.GetItem(txCtx, sc.TenantID, l.ItemID)
+			if err != nil {
+				return err
+			}
+			wac, err := item.DeductForSale(l.QtyMilli, allowNegative)
+			if err != nil {
+				return err
+			}
+			if err := s.repo.SaveItem(txCtx, item); err != nil {
+				return err
+			}
+			resLines = append(resLines, domain.ReservationLine{
+				ItemID:       item.ItemID,
+				SKU:          item.SKU,
+				Name:         item.Name,
+				HSNCode:      item.HSNCode,
+				TaxCategory:  item.TaxCategory,
+				GSTRateBps:   item.GSTRateBps,
+				CessBps:      item.CessBps,
+				TaxInclusive: item.TaxInclusive,
+				QtyMilli:     l.QtyMilli,
+				UnitWACPaise: wac,
+			})
 		}
-		wac, err := item.DeductForSale(l.QtyMilli, allowNegative)
-		if err != nil {
-			return domain.StockReservation{}, err
-		}
-		updatedItems = append(updatedItems, item)
-		resLines = append(resLines, domain.ReservationLine{
-			ItemID:       item.ItemID,
-			SKU:          item.SKU,
-			Name:         item.Name,
-			HSNCode:      item.HSNCode,
-			TaxCategory:  item.TaxCategory,
-			GSTRateBps:   item.GSTRateBps,
-			CessBps:      item.CessBps,
-			TaxInclusive: item.TaxInclusive,
-			QtyMilli:     l.QtyMilli,
-			UnitWACPaise: wac,
-		})
-	}
 
-	for _, it := range updatedItems {
-		if err := s.repo.SaveItem(ctx, it); err != nil {
-			return domain.StockReservation{}, err
+		now := time.Now().UTC()
+		res = domain.StockReservation{
+			ReservationID: ulid.New(),
+			TenantID:      sc.TenantID,
+			BranchID:      sc.BranchID,
+			TxnID:         in.TxnID,
+			Lines:         resLines,
+			Status:        domain.ResReserved,
+			ExpiresAt:     now.Add(2 * time.Minute),
+			CreatedAt:     now,
+			UpdatedAt:     now,
 		}
-	}
-
-	now := time.Now().UTC()
-	res := domain.StockReservation{
-		ReservationID: ulid.New(),
-		TenantID:      sc.TenantID,
-		BranchID:      sc.BranchID,
-		TxnID:         in.TxnID,
-		Lines:         resLines,
-		Status:        domain.ResReserved,
-		ExpiresAt:     now.Add(2 * time.Minute),
-		CreatedAt:     now,
-		UpdatedAt:     now,
-	}
-	if err := s.repo.SaveReservation(ctx, res); err != nil {
+		return s.repo.SaveReservation(txCtx, res)
+	}); err != nil {
 		return domain.StockReservation{}, err
 	}
 	return res, nil
@@ -629,44 +642,52 @@ func (s *Service) ConfirmReservation(ctx context.Context, txnID string) (domain.
 	if err != nil {
 		return domain.StockReservation{}, err
 	}
-	res, err := s.repo.GetReservationByTxn(ctx, sc.TenantID, txnID)
-	if err != nil {
+	var res domain.StockReservation
+	if err := s.txRunner().WithTransaction(ctx, func(txCtx context.Context) error {
+		var err error
+		res, err = s.repo.GetReservationByTxn(txCtx, sc.TenantID, txnID)
+		if err != nil {
+			return err
+		}
+		if res.Status == domain.ResConfirmed {
+			return nil
+		}
+		if res.Status == domain.ResReleased {
+			return ErrReservationReleased
+		}
+		now := time.Now().UTC()
+		for _, l := range res.Lines {
+			item, err := s.repo.GetItem(txCtx, sc.TenantID, l.ItemID)
+			if err != nil {
+				return err
+			}
+			movBranchID := item.BranchID
+			if movBranchID == "" {
+				movBranchID = res.BranchID
+			}
+			if err := s.repo.AppendMovement(txCtx, domain.StockMovement{
+				MovementID:        ulid.New(),
+				TenantID:          sc.TenantID,
+				BranchID:          movBranchID,
+				ItemID:            l.ItemID,
+				TxnID:             txnID,
+				Type:              domain.MoveSaleOut,
+				QtyDeltaMilli:     -l.QtyMilli,
+				BalanceAfterMilli: item.CurrentStockMilli,
+				UnitCostPaise:     l.UnitWACPaise,
+				ReasonCode:        "SALE_CONFIRMED",
+				ActorID:           sc.ActorID,
+				CreatedAt:         now,
+			}); err != nil {
+				return err
+			}
+		}
+		res.Status = domain.ResConfirmed
+		res.UpdatedAt = now
+		return s.repo.SaveReservation(txCtx, res)
+	}); err != nil {
 		return domain.StockReservation{}, err
 	}
-	if res.Status == domain.ResConfirmed {
-		return res, nil
-	}
-	if res.Status == domain.ResReleased {
-		return domain.StockReservation{}, ErrReservationReleased
-	}
-	now := time.Now().UTC()
-	for _, l := range res.Lines {
-		item, err := s.repo.GetItem(ctx, sc.TenantID, l.ItemID)
-		if err != nil {
-			return domain.StockReservation{}, err
-		}
-		movBranchID := item.BranchID
-		if movBranchID == "" {
-			movBranchID = res.BranchID
-		}
-		_ = s.repo.AppendMovement(ctx, domain.StockMovement{
-			MovementID:        ulid.New(),
-			TenantID:          sc.TenantID,
-			BranchID:          movBranchID,
-			ItemID:            l.ItemID,
-			TxnID:             txnID,
-			Type:              domain.MoveSaleOut,
-			QtyDeltaMilli:     -l.QtyMilli,
-			BalanceAfterMilli: item.CurrentStockMilli,
-			UnitCostPaise:     l.UnitWACPaise,
-			ReasonCode:        "SALE_CONFIRMED",
-			ActorID:           sc.ActorID,
-			CreatedAt:         now,
-		})
-	}
-	res.Status = domain.ResConfirmed
-	res.UpdatedAt = now
-	_ = s.repo.SaveReservation(ctx, res)
 	s.emitOutbox(ctx, "inventory.stock.moved", "StockConfirmed", res.ReservationID, txnID, res)
 	return res, nil
 }
@@ -677,25 +698,33 @@ func (s *Service) ReleaseReservation(ctx context.Context, txnID string) (domain.
 	if err != nil {
 		return domain.StockReservation{}, err
 	}
-	res, err := s.repo.GetReservationByTxn(ctx, sc.TenantID, txnID)
-	if err != nil {
+	var res domain.StockReservation
+	if err := s.txRunner().WithTransaction(ctx, func(txCtx context.Context) error {
+		var err error
+		res, err = s.repo.GetReservationByTxn(txCtx, sc.TenantID, txnID)
+		if err != nil {
+			return err
+		}
+		if res.Status == domain.ResReleased {
+			return nil
+		}
+		for _, l := range res.Lines {
+			item, err := s.repo.GetItem(txCtx, sc.TenantID, l.ItemID)
+			if err != nil {
+				return err
+			}
+			item.CurrentStockMilli += l.QtyMilli
+			item.UpdatedAt = time.Now().UTC()
+			if err := s.repo.SaveItem(txCtx, item); err != nil {
+				return err
+			}
+		}
+		res.Status = domain.ResReleased
+		res.UpdatedAt = time.Now().UTC()
+		return s.repo.SaveReservation(txCtx, res)
+	}); err != nil {
 		return domain.StockReservation{}, err
 	}
-	if res.Status == domain.ResReleased {
-		return res, nil
-	}
-	for _, l := range res.Lines {
-		item, err := s.repo.GetItem(ctx, sc.TenantID, l.ItemID)
-		if err != nil {
-			return domain.StockReservation{}, err
-		}
-		item.CurrentStockMilli += l.QtyMilli
-		item.UpdatedAt = time.Now().UTC()
-		_ = s.repo.SaveItem(ctx, item)
-	}
-	res.Status = domain.ResReleased
-	res.UpdatedAt = time.Now().UTC()
-	_ = s.repo.SaveReservation(ctx, res)
 	return res, nil
 }
 
@@ -706,31 +735,35 @@ func (s *Service) RestoreReturnStock(ctx context.Context, txnID string, lines []
 		return err
 	}
 	now := time.Now().UTC()
-	for _, l := range lines {
-		item, err := s.repo.GetItem(ctx, sc.TenantID, l.ItemID)
-		if err != nil {
-			return err
+	return s.txRunner().WithTransaction(ctx, func(txCtx context.Context) error {
+		for _, l := range lines {
+			item, err := s.repo.GetItem(txCtx, sc.TenantID, l.ItemID)
+			if err != nil {
+				return err
+			}
+			item.ApplyReturnIn(l.QtyMilli, l.UnitWACPaise)
+			if err := s.repo.SaveItem(txCtx, item); err != nil {
+				return err
+			}
+			if err := s.repo.AppendMovement(txCtx, domain.StockMovement{
+				MovementID:        ulid.New(),
+				TenantID:          sc.TenantID,
+				BranchID:          sc.BranchID,
+				ItemID:            item.ItemID,
+				TxnID:             txnID,
+				Type:              domain.MoveReturnIn,
+				QtyDeltaMilli:     l.QtyMilli,
+				BalanceAfterMilli: item.CurrentStockMilli,
+				UnitCostPaise:     l.UnitWACPaise,
+				ReasonCode:        "SALES_RETURN",
+				ActorID:           sc.ActorID,
+				CreatedAt:         now,
+			}); err != nil {
+				return err
+			}
 		}
-		item.ApplyReturnIn(l.QtyMilli, l.UnitWACPaise)
-		if err := s.repo.SaveItem(ctx, item); err != nil {
-			return err
-		}
-		_ = s.repo.AppendMovement(ctx, domain.StockMovement{
-			MovementID:        ulid.New(),
-			TenantID:          sc.TenantID,
-			BranchID:          sc.BranchID,
-			ItemID:            item.ItemID,
-			TxnID:             txnID,
-			Type:              domain.MoveReturnIn,
-			QtyDeltaMilli:     l.QtyMilli,
-			BalanceAfterMilli: item.CurrentStockMilli,
-			UnitCostPaise:     l.UnitWACPaise,
-			ReasonCode:        "SALES_RETURN",
-			ActorID:           sc.ActorID,
-			CreatedAt:         now,
-		})
-	}
-	return nil
+		return nil
+	})
 }
 
 func (s *Service) ListMovements(ctx context.Context, itemID string) ([]domain.StockMovement, error) {

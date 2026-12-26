@@ -62,11 +62,20 @@ export function PosCatalogShelf({
               gap: 4
             }}
           >
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 6, width: "100%" }}>
-              <span style={{ fontWeight: 700, fontSize: 13, color: "var(--brand-text)" }}>{it.name}</span>
-              <span style={{ fontWeight: 700, fontSize: 12, color: "var(--brand-primary)", whiteSpace: "nowrap" }}>
-                {formatPaiseINR(it.selling_price_paise)}
-              </span>
+            <div style={{ display: "flex", gap: 8, alignItems: "flex-start", width: "100%" }}>
+              {it.image_url && (
+                <img
+                  src={it.image_url}
+                  alt={it.name}
+                  style={{ width: 38, height: 38, borderRadius: 6, objectFit: "cover", border: "1px solid var(--brand-border)", flexShrink: 0 }}
+                />
+              )}
+              <div style={{ flex: 1, minWidth: 0, display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 6 }}>
+                <span style={{ fontWeight: 700, fontSize: 13, color: "var(--brand-text)" }}>{it.name}</span>
+                <span style={{ fontWeight: 700, fontSize: 12, color: "var(--brand-primary)", whiteSpace: "nowrap" }}>
+                  {formatPaiseINR(it.selling_price_paise)}
+                </span>
+              </div>
             </div>
             <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11, color: "var(--brand-muted)", width: "100%", gap: 6 }}>
               <span>
