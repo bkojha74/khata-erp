@@ -75,15 +75,33 @@ func BuildChainedEvent(ctx context.Context, prevHash, action, entityType, entity
 		BeforeState:    before,
 		AfterState:     after,
 		PrevAuditHash:  prevHash,
-		TimestampUTC:   time.Now().UTC(),
+		TimestampUTC:   time.Now().UTC().Truncate(time.Millisecond),
 	}
 	evt.IntegrityHash = ComputeHash(evt)
 	return evt, nil
 }
 
+func canonicalizeState(v any) any {
+	if v == nil {
+		return nil
+	}
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return v
+	}
+	var normalized any
+	if err := json.Unmarshal(raw, &normalized); err != nil {
+		return v
+	}
+	return normalized
+}
+
 // ComputeHash deterministically hashes the canonical event payload (ignoring IntegrityHash itself).
 func ComputeHash(evt Event) string {
 	evt.IntegrityHash = ""
+	evt.TimestampUTC = evt.TimestampUTC.UTC().Truncate(time.Millisecond)
+	evt.BeforeState = canonicalizeState(evt.BeforeState)
+	evt.AfterState = canonicalizeState(evt.AfterState)
 	raw, _ := json.Marshal(evt)
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:])

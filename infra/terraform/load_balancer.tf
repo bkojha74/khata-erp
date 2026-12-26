@@ -38,6 +38,21 @@ resource "google_compute_backend_service" "web_backend" {
   }
 }
 
+resource "google_compute_backend_bucket" "media_cdn_backend" {
+  name        = "khata-media-cdn-backend"
+  description = "Cloud CDN backend bucket for client shop/office photos and inventory item images"
+  bucket_name = google_storage_bucket.media_cdn.name
+  enable_cdn  = true
+
+  cdn_policy {
+    cache_mode       = "CACHE_ALL_STATIC"
+    client_ttl       = 86400
+    default_ttl      = 86400
+    max_ttl          = 31536000
+    negative_caching = true
+  }
+}
+
 resource "google_compute_url_map" "erp_url_map" {
   name            = "khata-erp-url-map"
   default_service = google_compute_backend_service.web_backend.id
@@ -51,20 +66,19 @@ resource "google_compute_url_map" "erp_url_map" {
     name            = "erp-routes"
     default_service = google_compute_backend_service.web_backend.id
 
-    route_rules {
-      priority = 1
-      service  = google_compute_backend_service.gateway_backend.id
-      match_rules {
-        prefix_match = "/api/"
-      }
+    path_rule {
+      paths   = ["/api/*"]
+      service = google_compute_backend_service.gateway_backend.id
     }
 
-    route_rules {
-      priority = 2
-      service  = google_compute_backend_service.gateway_backend.id
-      match_rules {
-        full_path_match = "/healthz"
-      }
+    path_rule {
+      paths   = ["/healthz"]
+      service = google_compute_backend_service.gateway_backend.id
+    }
+
+    path_rule {
+      paths   = ["/media/*"]
+      service = google_compute_backend_bucket.media_cdn_backend.id
     }
   }
 }

@@ -109,3 +109,30 @@ func TestReporting_ScheduledEODCutoff(t *testing.T) {
 		t.Fatalf("expected idempotent 0 sealed on repeat run, got %d err=%v", sealedAgain, err)
 	}
 }
+
+func TestReporting_HandlePubSubSaleReturned(t *testing.T) {
+	repo := memory.NewRepo()
+	svc := application.NewService(repo, outbox.NewMemoryStore(), audit.NewMemoryPublisher())
+	evt := outbox.Event{
+		EventType:   "SaleReturned",
+		AggregateID: "ret_1",
+		TenantID:    "ten_1",
+		Payload: []byte(`{
+			"return_id":"ret_1","original_invoice_id":"inv_1","tenant_id":"ten_1","branch_id":"br_1",
+			"business_date":"2026-12-10","total_refund_paise":52500,"return_type":"PARTIAL_RETURN","actor_id":"usr_1",
+			"lines":[{"cgst_reversed_paise":1250,"sgst_reversed_paise":1250,"igst_reversed_paise":0,"cess_reversed_paise":0,"cogs_reversed_paise":35000}],
+			"refund_breakdown":{"khata_credit_reduced_paise":52500,"cash_refund_paise":0,"digital_refund_paise":0}
+		}`),
+	}
+	if err := svc.HandlePubSubEvent(context.Background(), evt); err != nil {
+		t.Fatalf("HandlePubSubEvent failed: %v", err)
+	}
+	tctx := tenant.WithContext(context.Background(), tenant.SecurityContext{TenantID: "ten_1", BranchID: "br_1"})
+	snap, err := svc.CloseDayEOD(tctx, application.CloseDayInput{BusinessDate: "2026-12-10"})
+	if err != nil {
+		t.Fatalf("CloseDayEOD failed: %v", err)
+	}
+	if snap.SalesSummary.ReturnsPaise != 52500 || snap.SalesSummary.TaxCollectedPaise != -2500 || snap.ProfitSummary.COGS_Paise != -35000 {
+		t.Fatalf("unexpected projected return summary: %+v %+v", snap.SalesSummary, snap.ProfitSummary)
+	}
+}

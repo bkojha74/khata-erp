@@ -12,6 +12,7 @@ import {
   type InventoryItem,
   type KhataEntry,
   type LoginResponse,
+  type MediaUploadResult,
   type NotificationReceipt,
   type OfflineConflict,
   type ProfitBreakdownReport,
@@ -32,6 +33,7 @@ export interface ApiClientConfig {
   baseUrl: string;
   getToken: () => string | null;
   getRefreshToken?: () => string | null;
+  getDeviceId?: () => string | null;
   getTenantCode?: () => string | null;
   getBranchId?: () => string | null;
   onTokensRefreshed?: (session: AuthSession) => void;
@@ -105,14 +107,17 @@ export class ErpApiClient {
     if (!this.refreshPromise) {
       this.refreshPromise = (async () => {
         try {
+          const deviceId = this.cfg.getDeviceId?.() || "web-browser";
           const res = await fetch(`${this.cfg.baseUrl}/api/v1/auth/refresh`, {
             method: "POST",
             headers: { "Content-Type": "application/json", traceparent: createTraceparent() },
-            body: JSON.stringify({ refresh_token: refreshTok })
+            body: JSON.stringify({ refresh_token: refreshTok, device_id: deviceId })
           });
           if (!res.ok) return false;
           const raw = (await res.json()) as LoginResponse;
-          this.cfg.onTokensRefreshed?.(normalizeAuthSession(raw));
+          const sess = normalizeAuthSession(raw);
+          if (!sess.device_id) sess.device_id = deviceId;
+          this.cfg.onTokensRefreshed?.(sess);
           return true;
         } catch {
           return false;
@@ -126,16 +131,18 @@ export class ErpApiClient {
 
   private async request(path: string, init: RequestInit, opts?: RequestOptions): Promise<Response> {
     const url = `${this.cfg.baseUrl}${path}`;
+    const isForm = typeof FormData !== "undefined" && init.body instanceof FormData;
+    const includeJsonCT = init.body !== undefined && !isForm;
     let res = await fetch(url, {
       ...init,
-      headers: { ...this.buildHeaders(opts, init.body !== undefined), ...(init.headers as Record<string, string>) }
+      headers: { ...this.buildHeaders(opts, includeJsonCT), ...(init.headers as Record<string, string>) }
     });
     if (res.status === 401 && !opts?.skipAuthRefresh) {
       const refreshed = await this.tryRefresh();
       if (refreshed) {
         res = await fetch(url, {
           ...init,
-          headers: { ...this.buildHeaders(opts, init.body !== undefined), ...(init.headers as Record<string, string>) }
+          headers: { ...this.buildHeaders(opts, includeJsonCT), ...(init.headers as Record<string, string>) }
         });
       } else {
         this.cfg.onUnauthorized?.();
@@ -189,10 +196,37 @@ export class ErpApiClient {
   }
 
   async login(body: { identifier: string; password: string; tenant_code?: string; mfa_code?: string; device_id?: string }) {
-    const raw = await this.mutate<typeof body, LoginResponse>("/api/v1/auth/login", body, `login-${Date.now()}`, "POST", {
-      skipAuthRefresh: true
-    });
-    return normalizeAuthSession(raw);
+    const devId = body.device_id || this.cfg.getDeviceId?.() || "web-browser";
+    const raw = await this.mutate<typeof body, LoginResponse>(
+      "/api/v1/auth/login",
+      { ...body, device_id: devId },
+      `login-${Date.now()}`,
+      "POST",
+      { skipAuthRefresh: true }
+    );
+    const sess = normalizeAuthSession(raw);
+    if (!sess.device_id) sess.device_id = devId;
+    return sess;
+  }
+
+  async uploadOnboardMedia(file: Blob | File, scope: "shop" | "onboarding" = "shop"): Promise<MediaUploadResult> {
+    const form = new FormData();
+    form.append("file", file, file instanceof File ? file.name : "shop.jpg");
+    form.append("scope", scope);
+    const res = await this.request(
+      "/api/v1/auth/onboard-media",
+      { method: "POST", body: form },
+      { skipAuthRefresh: true }
+    );
+    return (await res.json()) as MediaUploadResult;
+  }
+
+  async uploadMedia(file: Blob | File, scope: "shop" | "items" = "items"): Promise<MediaUploadResult> {
+    const form = new FormData();
+    form.append("file", file, file instanceof File ? file.name : `${scope}.jpg`);
+    form.append("scope", scope);
+    const res = await this.request("/api/v1/media/upload", { method: "POST", body: form });
+    return (await res.json()) as MediaUploadResult;
   }
 
   async onboardBusiness(body: {
@@ -206,11 +240,20 @@ export class ErpApiClient {
     gstin?: string;
     gst_regime?: string;
     custom_domain?: string;
+    shop_image_url?: string;
+    device_id?: string;
   }) {
-    const raw = await this.mutate<typeof body, LoginResponse>("/api/v1/auth/onboard", body, `onb-${Date.now()}`, "POST", {
-      skipAuthRefresh: true
-    });
-    return normalizeAuthSession(raw);
+    const devId = body.device_id || this.cfg.getDeviceId?.() || "web-onboard";
+    const raw = await this.mutate<typeof body, LoginResponse>(
+      "/api/v1/auth/onboard",
+      { ...body, device_id: devId },
+      `onb-${Date.now()}`,
+      "POST",
+      { skipAuthRefresh: true }
+    );
+    const sess = normalizeAuthSession(raw);
+    if (!sess.device_id) sess.device_id = devId;
+    return sess;
   }
 
   async switchWorkspace(targetTenantId: string) {
@@ -235,6 +278,7 @@ export class ErpApiClient {
       address?: string;
       gstin?: string;
       gst_regime?: string;
+      shop_image_url?: string;
     }
   ): Promise<
     LoginResponse & {
@@ -460,6 +504,7 @@ export class ErpApiClient {
       offer_label?: string;
       offer_discount_bps?: number;
       offer_discount_paise?: number;
+      image_url?: string;
       tax_inclusive?: boolean;
     },
     key: string

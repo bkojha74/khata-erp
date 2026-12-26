@@ -22,6 +22,7 @@ export interface FlushResult {
  */
 export class OfflineSyncQueue {
   private readonly driver: OfflineStorageDriver;
+  private flushPromise: Promise<FlushResult> | null = null;
 
   constructor(driver: OfflineStorageDriver = new MemoryStorageDriver()) {
     this.driver = driver;
@@ -41,6 +42,18 @@ export class OfflineSyncQueue {
   }
 
   async flush(client: Pick<ErpApiClient, "mutate">): Promise<FlushResult> {
+    if (this.flushPromise) {
+      return this.flushPromise;
+    }
+    this.flushPromise = this.runFlush(client);
+    try {
+      return await this.flushPromise;
+    } finally {
+      this.flushPromise = null;
+    }
+  }
+
+  private async runFlush(client: Pick<ErpApiClient, "mutate">): Promise<FlushResult> {
     const pending = await this.driver.listMutations();
     let synced = 0;
     let quarantined = 0;

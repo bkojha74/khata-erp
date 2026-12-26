@@ -116,6 +116,26 @@ resource "google_storage_bucket" "worm_audit_archive" {
   depends_on = [google_kms_crypto_key_iam_member.gcs_cmek_access]
 }
 
+# Public Cloud Storage bucket fronted by Cloud CDN for client shop photos & inventory item images
+resource "google_storage_bucket" "media_cdn" {
+  name                        = "${var.project_id}-khata-media-cdn"
+  location                    = var.region
+  uniform_bucket_level_access = true
+
+  cors {
+    origin          = ["*"]
+    method          = ["GET", "HEAD", "OPTIONS"]
+    response_header = ["Content-Type", "Cache-Control"]
+    max_age_seconds = 3600
+  }
+}
+
+resource "google_storage_bucket_iam_member" "media_public_viewer" {
+  bucket = google_storage_bucket.media_cdn.name
+  role   = "roles/storage.objectViewer"
+  member = "allUsers"
+}
+
 resource "google_pubsub_topic" "domain_events" {
   for_each = toset([
     "tenant.lifecycle",

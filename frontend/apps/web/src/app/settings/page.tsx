@@ -4,26 +4,11 @@ import React, { useEffect, useState } from "react";
 import { generateIdempotencyKey } from "@khata/shared-types";
 import { ErpAppShell } from "../../components/ErpAppShell";
 import { useAuth } from "../../context/AuthContext";
-
-interface CounterPrefs {
-  defaultPaymentMode: "CASH" | "UPI" | "CREDIT";
-  showOfferBadges: boolean;
-  enforceCreditLimitDefault: boolean;
-  compactReceipt: boolean;
-}
-
-const PREFS_KEY = "khata_counter_prefs_v1";
-
-const DEFAULT_PREFS: CounterPrefs = {
-  defaultPaymentMode: "CASH",
-  showOfferBadges: true,
-  enforceCreditLimitDefault: true,
-  compactReceipt: false
-};
+import { DEFAULT_COUNTER_PREFS, readCounterPrefs, writeCounterPrefs, type CounterPrefs } from "../../lib/counterPrefs";
 
 export default function SettingsPage() {
-  const { api, session, branding, branches, activeBranchId, setActiveBranchId } = useAuth();
-  const [prefs, setPrefs] = useState<CounterPrefs>(DEFAULT_PREFS);
+  const { api, session, branding, permittedBranches, activeBranchId, setActiveBranchId, selectDailyBranch } = useAuth();
+  const [prefs, setPrefs] = useState<CounterPrefs>(DEFAULT_COUNTER_PREFS);
   const [mfaSecret, setMfaSecret] = useState("");
   const [mfaUri, setMfaUri] = useState("");
   const [mfaCode, setMfaCode] = useState("");
@@ -31,20 +16,13 @@ export default function SettingsPage() {
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    try {
-      const raw = window.localStorage.getItem(PREFS_KEY);
-      if (raw) {
-        setPrefs({ ...DEFAULT_PREFS, ...(JSON.parse(raw) as Partial<CounterPrefs>) });
-      }
-    } catch {
-      // ignore invalid storage
-    }
+    setPrefs(readCounterPrefs());
   }, []);
 
   function savePrefs(next: CounterPrefs) {
     setPrefs(next);
     try {
-      window.localStorage.setItem(PREFS_KEY, JSON.stringify(next));
+      writeCounterPrefs(next);
       setMsg("Counter & receipt preferences saved on this device.");
     } catch {
       setMsg("Unable to save preferences to browser storage.");
@@ -79,18 +57,25 @@ export default function SettingsPage() {
               <span style={{ color: "var(--brand-muted)" }}>Account User ID</span>
               <code style={{ fontSize: 12 }}>{session?.user_id || "—"}</code>
             </div>
-            {branches.length > 0 && (
+            {permittedBranches.length > 0 && (
               <div style={{ marginTop: 4 }}>
                 <label style={{ display: "block", fontSize: 11, fontWeight: 600, marginBottom: 4 }}>Active Outlet / Branch</label>
                 <select
                   className="kh-select"
                   value={activeBranchId}
                   onChange={(e) => {
-                    setActiveBranchId(e.target.value);
-                    setMsg("Switched active outlet branch.");
+                    const target = permittedBranches.find((b) => b.branch_id === e.target.value);
+                    if (!target) return;
+                    if (session?.role_name === "CASHIER") {
+                      selectDailyBranch(target);
+                      setMsg(`Set today's Cashier branch to ${target.name} (valid max 1 day).`);
+                    } else {
+                      setActiveBranchId(target.branch_id);
+                      setMsg(`Switched active outlet branch to ${target.name}.`);
+                    }
                   }}
                 >
-                  {branches.map((b) => (
+                  {permittedBranches.map((b) => (
                     <option key={b.branch_id} value={b.branch_id}>
                       {b.name} (State {b.state_code})
                     </option>

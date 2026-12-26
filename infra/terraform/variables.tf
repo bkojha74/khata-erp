@@ -28,6 +28,12 @@ variable "public_gateway_url" {
   default     = "http://localhost:8080"
 }
 
+variable "media_cdn_base_url" {
+  description = "Optional custom CDN base URL (Cloudflare / CloudFront / Cloud CDN) serving uploaded shop & item images (defaults to custom domain /media or GCS public URL)"
+  type        = string
+  default     = ""
+}
+
 variable "atlas_psc_service_attachment" {
   description = "MongoDB Atlas Private Service Connect GCP service attachment URI (non-empty creates PSC forwarding rule)"
   type        = string

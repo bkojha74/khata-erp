@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { ScrollView, Text, TextInput, TouchableOpacity, View } from "react-native";
+import { Image, ScrollView, Text, TextInput, TouchableOpacity, View } from "react-native";
 import { ErpApiClient } from "@khata/api-client";
 import {
   formatItemOfferLabel,
@@ -37,6 +37,7 @@ export function MobileInventoryScreen({
   const [gstBps, setGstBps] = useState("500");
   const [offerLabel, setOfferLabel] = useState("");
   const [offerPct, setOfferPct] = useState("0");
+  const [imageUrl, setImageUrl] = useState("");
   const [search, setSearch] = useState("");
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState("");
@@ -64,6 +65,7 @@ export function MobileInventoryScreen({
           selling_price_paise: Math.round(Number(priceRs || 0) * 100),
           offer_label: offerLabel.trim() || undefined,
           offer_discount_bps: Math.round(Math.max(0, Number(offerPct || 0)) * 100),
+          image_url: imageUrl.trim() || undefined,
           tax_inclusive: false
         },
         generateIdempotencyKey("mitm")
@@ -72,6 +74,7 @@ export function MobileInventoryScreen({
       setName("");
       setOfferLabel("");
       setOfferPct("0");
+      setImageUrl("");
       setShowAdd(false);
       setMsg(`Added SKU "${created.name}" (${created.sku}).`);
       await onSynced();
@@ -195,6 +198,13 @@ export function MobileInventoryScreen({
               style={{ flex: 1, borderWidth: 1, borderColor: "#CBD5E1", borderRadius: 6, padding: 8 }}
             />
           </View>
+          <TextInput
+            value={imageUrl}
+            onChangeText={setImageUrl}
+            autoCapitalize="none"
+            placeholder="Item Image CDN URL (optional)"
+            style={{ borderWidth: 1, borderColor: "#CBD5E1", borderRadius: 6, padding: 8 }}
+          />
           <TouchableOpacity
             disabled={busy}
             onPress={() => void handleCreateItem()}
@@ -227,15 +237,24 @@ export function MobileInventoryScreen({
                 alignItems: "center"
               }}
             >
-              <View style={{ flex: 1, paddingRight: 8 }}>
-                <Text style={{ fontWeight: "700", color: theme.textPrimary }}>{it.name}</Text>
-                <Text style={{ fontSize: 12, color: "#64748B" }}>
-                  {it.sku} • {resolveBranchName(it.branch_id, branches)} • {formatPaiseINR(it.selling_price_paise)}
-                </Text>
-                <Text style={{ fontSize: 12, fontWeight: "600", color: it.current_stock_milli <= it.reorder_level_milli ? "#D97706" : "#15803D" }}>
-                  Stock: {formatMilliQty(it.current_stock_milli, it.uom)}
-                </Text>
-                {offer ? <Text style={{ fontSize: 11, color: "#B45309" }}>{offer}</Text> : null}
+              <View style={{ flex: 1, flexDirection: "row", alignItems: "center", gap: 8, paddingRight: 8 }}>
+                {it.image_url ? (
+                  <Image
+                    source={{ uri: it.image_url }}
+                    style={{ width: 40, height: 40, borderRadius: 6, backgroundColor: "#F1F5F9" }}
+                    resizeMode="cover"
+                  />
+                ) : null}
+                <View style={{ flex: 1 }}>
+                  <Text style={{ fontWeight: "700", color: theme.textPrimary }}>{it.name}</Text>
+                  <Text style={{ fontSize: 12, color: "#64748B" }}>
+                    {it.sku} • {resolveBranchName(it.branch_id, branches)} • {formatPaiseINR(it.selling_price_paise)}
+                  </Text>
+                  <Text style={{ fontSize: 12, fontWeight: "600", color: it.current_stock_milli <= it.reorder_level_milli ? "#D97706" : "#15803D" }}>
+                    Stock: {formatMilliQty(it.current_stock_milli, it.uom)}
+                  </Text>
+                  {offer ? <Text style={{ fontSize: 11, color: "#B45309" }}>{offer}</Text> : null}
+                </View>
               </View>
               <View style={{ flexDirection: "row", gap: 6 }}>
                 <TouchableOpacity

@@ -53,12 +53,24 @@ func RunWithGracefulShutdown(srv *http.Server, logger *slog.Logger) error {
 
 // BodyLimitMiddleware caps incoming request bodies to prevent memory exhaustion DoS.
 func BodyLimitMiddleware(maxBytes int64, next http.Handler) http.Handler {
-	if maxBytes <= 0 {
-		maxBytes = DefaultMaxBodyBytes
+	return BodyLimitWithOverrides(maxBytes, nil, next)
+}
+
+// BodyLimitWithOverrides enforces a default JSON body limit while allowing specific path prefixes (such as image uploads) a separate cap.
+func BodyLimitWithOverrides(defaultMaxBytes int64, prefixLimits map[string]int64, next http.Handler) http.Handler {
+	if defaultMaxBytes <= 0 {
+		defaultMaxBytes = DefaultMaxBodyBytes
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		limit := defaultMaxBytes
+		for prefix, custom := range prefixLimits {
+			if strings.HasPrefix(r.URL.Path, prefix) && custom > 0 {
+				limit = custom
+				break
+			}
+		}
 		if r.Body != nil {
-			r.Body = http.MaxBytesReader(w, r.Body, maxBytes)
+			r.Body = http.MaxBytesReader(w, r.Body, limit)
 		}
 		next.ServeHTTP(w, r)
 	})
@@ -72,8 +84,12 @@ func SecurityHeadersMiddleware(next http.Handler) http.Handler {
 		h.Set("X-Frame-Options", "DENY")
 		h.Set("Referrer-Policy", "strict-origin-when-cross-origin")
 		h.Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
-		h.Set("Cache-Control", "no-store")
-		h.Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
+		if strings.HasPrefix(r.URL.Path, "/api/v1/media/") && r.Method == http.MethodGet {
+			h.Set("Cache-Control", "public, max-age=31536000, immutable")
+		} else {
+			h.Set("Cache-Control", "no-store")
+			h.Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
+		}
 		next.ServeHTTP(w, r)
 	})
 }

@@ -14,9 +14,12 @@ import {
   type SaleInvoice
 } from "@khata/shared-types";
 import { ErpAppShell } from "../../../components/ErpAppShell";
+import { CashShiftBar } from "../../../components/CashShiftBar";
+import { InvoiceReceiptModal } from "../../../components/InvoiceReceiptModal";
 import { InvoiceSlipLookupModal } from "../../../components/InvoiceSlipLookupModal";
 import { PosCatalogShelf } from "../../../components/PosCatalogShelf";
 import { useAuth } from "../../../context/AuthContext";
+import { readCounterPrefs } from "../../../lib/counterPrefs";
 
 interface CartLine {
   item: InventoryItem;
@@ -37,13 +40,11 @@ export default function PosPage() {
   const [parkedCart, setParkedCart] = useState<CartLine[] | null>(null);
   const [customerId, setCustomerId] = useState("");
   const [customerGstin, setCustomerGstin] = useState("");
-  const [cashPaise, setCashPaise] = useState(0);
-  const [digitalPaise, setDigitalPaise] = useState(0);
-  const [creditPaise, setCreditPaise] = useState(0);
+  const [cashRs, setCashRs] = useState("0");
+  const [digitalRs, setDigitalRs] = useState("0");
+  const [creditRs, setCreditRs] = useState("0");
   const [billDiscountRs, setBillDiscountRs] = useState("0");
-  const [enforceCredit, setEnforceCredit] = useState(true);
-  const [openingFloat, setOpeningFloat] = useState("1000");
-  const [countedCash, setCountedCash] = useState("0");
+  const [enforceCredit, setEnforceCredit] = useState(() => readCounterPrefs().enforceCreditLimitDefault);
   const [notice, setNotice] = useState("");
   const [lastReceipt, setLastReceipt] = useState<SaleInvoice | null>(null);
   const [showReceipt, setShowReceipt] = useState(false);
@@ -119,10 +120,22 @@ export default function PosPage() {
   );
 
   useEffect(() => {
-    setCashPaise(totals.grand);
-    setDigitalPaise(0);
-    setCreditPaise(0);
-  }, [totals.grand]);
+    const mode = readCounterPrefs().defaultPaymentMode;
+    const grandRs = (totals.grand / 100).toFixed(2);
+    if (mode === "UPI") {
+      setCashRs("0");
+      setDigitalRs(grandRs);
+      setCreditRs("0");
+    } else if (mode === "CREDIT" && customerId) {
+      setCashRs("0");
+      setDigitalRs("0");
+      setCreditRs(grandRs);
+    } else {
+      setCashRs(grandRs);
+      setDigitalRs("0");
+      setCreditRs("0");
+    }
+  }, [totals.grand, customerId]);
 
   const addItemToCart = useCallback((item: InventoryItem) => {
     setCart((prev) => {
@@ -144,9 +157,22 @@ export default function PosPage() {
     });
   }, []);
 
+  const cashPaise = Math.round(Math.max(0, Number(cashRs || 0)) * 100);
+  const digitalPaise = Math.round(Math.max(0, Number(digitalRs || 0)) * 100);
+  const creditPaise = Math.round(Math.max(0, Number(creditRs || 0)) * 100);
+
   const handleCheckout = useCallback(async () => {
     if (cart.length === 0) return;
     setNotice("");
+    const paidSum = cashPaise + digitalPaise + creditPaise;
+    if (!Number.isFinite(paidSum) || paidSum !== totals.grand) {
+      setNotice(`Payment split (${formatPaiseINR(paidSum)}) must match Grand Total (${formatPaiseINR(totals.grand)}).`);
+      return;
+    }
+    if (creditPaise > 0 && !customerId) {
+      setNotice("Select or add a customer above to issue Khata Credit.");
+      return;
+    }
     const activeShift = shifts.find((s) => s.status === "OPEN");
     try {
       const inv = await api.createSale(
@@ -168,6 +194,7 @@ export default function PosPage() {
             unit_price_paise: c.item.selling_price_paise,
             discount_paise: c.discountPaise,
             gst_rate_bps: c.item.gst_rate_bps,
+            cess_bps: c.item.cess_bps,
             tax_inclusive: c.item.tax_inclusive
           })),
           payments: {
@@ -188,7 +215,34 @@ export default function PosPage() {
     } catch (err) {
       setNotice(err instanceof Error ? err.message : "Checkout failed");
     }
-  }, [api, cart, billDiscountPaise, cashPaise, digitalPaise, creditPaise, customerId, customerGstin, enforceCredit, shifts, loadData]);
+  }, [api, cart, billDiscountPaise, cashPaise, digitalPaise, creditPaise, totals.grand, customerId, customerGstin, taxProfile, enforceCredit, shifts, loadData]);
+
+  const handleBarcodeLookup = useCallback(async () => {
+    const code = query.trim();
+    if (!code) return;
+    const localExact = items.find(
+      (it) => (it.barcode || "").toLowerCase() === code.toLowerCase() || it.sku.toLowerCase() === code.toLowerCase()
+    );
+    if (localExact) {
+      addItemToCart(localExact);
+      setQuery("");
+      setNotice(`Added ${localExact.name} (${localExact.sku})`);
+      return;
+    }
+    try {
+      const res = await api.listItems({ barcode: code, all_branches: true, limit: 10 });
+      const found = (res.items || []).find(
+        (it) => (it.barcode || "").toLowerCase() === code.toLowerCase() || it.sku.toLowerCase() === code.toLowerCase()
+      ) ?? res.items?.[0];
+      if (found) {
+        addItemToCart(found);
+        setQuery("");
+        setNotice(`Scanned ${found.name} (${found.sku})`);
+      }
+    } catch {
+      // ignore search fallback error
+    }
+  }, [api, query, items, addItemToCart]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -286,50 +340,7 @@ export default function PosPage() {
           <strong>POS Counter Terminal</strong>{" "}
           <span className="kh-badge">F2: Search SKU</span> <span className="kh-badge">F9: Checkout</span>
         </div>
-        <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-          {openShift ? (
-            <>
-              <span className="kh-badge">Shift Open: Expected {formatPaiseINR(openShift.expected_cash_paise)}</span>
-              <input
-                className="kh-input"
-                style={{ width: 110 }}
-                value={countedCash}
-                onChange={(e) => setCountedCash(e.target.value)}
-                placeholder="Counted Rs"
-              />
-              <button
-                className="kh-btn kh-btn-secondary"
-                onClick={async () => {
-                  const closed = await api.closeShift(openShift.shift_id, Math.round(Number(countedCash) * 100), generateIdempotencyKey("shc"));
-                  setShifts((prev) => prev.map((s) => (s.shift_id === closed.shift_id ? closed : s)));
-                  setNotice(`Shift closed. Expected ${formatPaiseINR(closed.expected_cash_paise)}, Variance ${formatPaiseINR(closed.variance_paise)}`);
-                }}
-              >
-                Close Shift
-              </button>
-            </>
-          ) : (
-            <>
-              <input
-                className="kh-input"
-                style={{ width: 110 }}
-                value={openingFloat}
-                onChange={(e) => setOpeningFloat(e.target.value)}
-                placeholder="Float Rs"
-              />
-              <button
-                className="kh-btn kh-btn-secondary"
-                onClick={async () => {
-                  const opened = await api.openShift(Math.round(Number(openingFloat) * 100), generateIdempotencyKey("sho"));
-                  setShifts([opened]);
-                  setNotice(`Opened shift ${opened.shift_id}`);
-                }}
-              >
-                Open Cash Shift
-              </button>
-            </>
-          )}
-        </div>
+        <CashShiftBar api={api} shifts={shifts} onShiftsChange={setShifts} onMessage={setNotice} />
       </div>
 
       {notice && (
@@ -384,9 +395,15 @@ export default function PosPage() {
           <input
             ref={searchRef}
             className="kh-input"
-            placeholder="Scan barcode or type SKU / name..."
+            placeholder="Scan barcode or type SKU / name (Enter to scan)..."
             value={query}
             onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                void handleBarcodeLookup();
+              }
+            }}
             style={{ marginBottom: 12 }}
           />
           <PosCatalogShelf
@@ -580,9 +597,9 @@ export default function PosPage() {
                 type="button"
                 className="kh-btn kh-btn-secondary"
                 onClick={() => {
-                  setCashPaise(totals.grand);
-                  setDigitalPaise(0);
-                  setCreditPaise(0);
+                  setCashRs((totals.grand / 100).toFixed(2));
+                  setDigitalRs("0");
+                  setCreditRs("0");
                 }}
               >
                 Full Cash
@@ -591,9 +608,9 @@ export default function PosPage() {
                 type="button"
                 className="kh-btn kh-btn-secondary"
                 onClick={() => {
-                  setCashPaise(0);
-                  setDigitalPaise(totals.grand);
-                  setCreditPaise(0);
+                  setCashRs("0");
+                  setDigitalRs((totals.grand / 100).toFixed(2));
+                  setCreditRs("0");
                 }}
               >
                 Full UPI
@@ -604,9 +621,9 @@ export default function PosPage() {
                 disabled={!customerId}
                 title={customerId ? "Post full amount to customer Khata" : "Select a customer above for Khata credit"}
                 onClick={() => {
-                  setCashPaise(0);
-                  setDigitalPaise(0);
-                  setCreditPaise(totals.grand);
+                  setCashRs("0");
+                  setDigitalRs("0");
+                  setCreditRs((totals.grand / 100).toFixed(2));
                 }}
               >
                 Full Khata Credit
@@ -620,16 +637,16 @@ export default function PosPage() {
 
             <div className="kh-form-row" style={{ marginBottom: 10 }}>
               <div>
-                <label style={{ fontSize: 11 }}>Cash (paise)</label>
-                <input type="number" className="kh-input" value={cashPaise} onChange={(e) => setCashPaise(Number(e.target.value))} />
+                <label style={{ fontSize: 11 }}>Cash (INR)</label>
+                <input type="number" step="0.01" min="0" className="kh-input" value={cashRs} onChange={(e) => setCashRs(e.target.value)} />
               </div>
               <div>
-                <label style={{ fontSize: 11 }}>Digital / UPI (paise)</label>
-                <input type="number" className="kh-input" value={digitalPaise} onChange={(e) => setDigitalPaise(Number(e.target.value))} />
+                <label style={{ fontSize: 11 }}>Digital / UPI (INR)</label>
+                <input type="number" step="0.01" min="0" className="kh-input" value={digitalRs} onChange={(e) => setDigitalRs(e.target.value)} />
               </div>
               <div>
-                <label style={{ fontSize: 11 }}>Khata Credit (paise)</label>
-                <input type="number" className="kh-input" value={creditPaise} onChange={(e) => setCreditPaise(Number(e.target.value))} />
+                <label style={{ fontSize: 11 }}>Khata Credit (INR)</label>
+                <input type="number" step="0.01" min="0" className="kh-input" value={creditRs} onChange={(e) => setCreditRs(e.target.value)} />
               </div>
             </div>
 
@@ -876,66 +893,12 @@ export default function PosPage() {
       )}
 
       {showReceipt && lastReceipt && (
-        <div
-          className="kh-print-sheet"
-          style={{
-            position: "fixed",
-            inset: 0,
-            background: "rgba(15, 23, 42, 0.45)",
-            display: "grid",
-            placeItems: "center",
-            padding: 16,
-            zIndex: 60
-          }}
-        >
-          <div className="kh-card kh-print-sheet" style={{ width: "100%", maxWidth: 420, padding: 20, background: "#fff" }}>
-            <div style={{ textAlign: "center", borderBottom: "1px dashed #cbd5e1", paddingBottom: 10, marginBottom: 10 }}>
-              <div style={{ fontWeight: 800, fontSize: 18 }}>{branding.companyName}</div>
-              {branding.invoiceHeader && <div style={{ fontSize: 12, color: "var(--brand-muted)" }}>{branding.invoiceHeader}</div>}
-              <div style={{ fontSize: 12, marginTop: 4 }}>
-                Invoice: <strong>{lastReceipt.invoice_number}</strong> • {lastReceipt.business_date}
-              </div>
-              <div style={{ fontSize: 11, color: "var(--brand-muted)" }}>Txn ID: {lastReceipt.txn_id}</div>
-            </div>
-            <table className="kh-table" style={{ marginBottom: 10 }}>
-              <thead>
-                <tr>
-                  <th>Item</th>
-                  <th>Qty</th>
-                  <th>GST</th>
-                  <th>Amt</th>
-                </tr>
-              </thead>
-              <tbody>
-                {lastReceipt.lines.map((l, idx) => (
-                  <tr key={`${l.item_id}-${idx}`}>
-                    <td>{l.name}</td>
-                    <td>{formatMilliQty(l.qty_milli)}</td>
-                    <td>{formatPaiseINR(l.cgst_paise + l.sgst_paise + l.igst_paise)}</td>
-                    <td>{formatPaiseINR(l.line_total_paise)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-            <div style={{ fontSize: 13, lineHeight: 1.7, borderTop: "1px dashed #cbd5e1", paddingTop: 8 }}>
-              <div>Taxable: {formatPaiseINR(lastReceipt.taxable_total_paise)} | GST: {formatPaiseINR(lastReceipt.tax_total_paise)}</div>
-              <div style={{ fontWeight: 800, fontSize: 15 }}>Total Paid / Billed: {formatPaiseINR(lastReceipt.grand_total_paise)}</div>
-              <div style={{ fontSize: 12, color: "var(--brand-muted)" }}>
-                Cash: {formatPaiseINR(lastReceipt.payments.cash_paise)} | UPI/Digital: {formatPaiseINR(lastReceipt.payments.digital_paise)} | Khata:{" "}
-                {formatPaiseINR(lastReceipt.payments.credit_to_khata_paise)}
-              </div>
-              {branding.invoiceFooter && <div style={{ textAlign: "center", marginTop: 8, fontSize: 11 }}>{branding.invoiceFooter}</div>}
-            </div>
-            <div className="no-print" style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 14 }}>
-              <button type="button" className="kh-btn kh-btn-secondary" onClick={() => setShowReceipt(false)}>
-                Close
-              </button>
-              <button type="button" className="kh-btn" onClick={() => window.print()}>
-                Print / Save PDF
-              </button>
-            </div>
-          </div>
-        </div>
+        <InvoiceReceiptModal
+          invoice={lastReceipt}
+          branding={branding}
+          taxProfile={taxProfile}
+          onClose={() => setShowReceipt(false)}
+        />
       )}
       <InvoiceSlipLookupModal
         open={showSlipLookup}

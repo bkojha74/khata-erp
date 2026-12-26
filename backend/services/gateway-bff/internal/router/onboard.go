@@ -29,31 +29,34 @@ type registerReq struct {
 }
 
 type setupWorkspaceReq struct {
-	Action      string `json:"action"` // join | onboard | customer
-	TenantCode  string `json:"tenant_code,omitempty"`
-	CompanyName string `json:"company_name,omitempty"`
-	Name        string `json:"name,omitempty"`
-	StateCode   string `json:"state_code,omitempty"`
-	PostalCode  string `json:"postal_code,omitempty"`
-	ZipCode     string `json:"zip_code,omitempty"`
-	City        string `json:"city,omitempty"`
-	Address     string `json:"address,omitempty"`
-	GSTIN       string `json:"gstin,omitempty"`
-	GSTRegime   string `json:"gst_regime,omitempty"`
+	Action       string `json:"action"` // join | onboard | customer
+	TenantCode   string `json:"tenant_code,omitempty"`
+	CompanyName  string `json:"company_name,omitempty"`
+	Name         string `json:"name,omitempty"`
+	StateCode    string `json:"state_code,omitempty"`
+	PostalCode   string `json:"postal_code,omitempty"`
+	ZipCode      string `json:"zip_code,omitempty"`
+	City         string `json:"city,omitempty"`
+	Address      string `json:"address,omitempty"`
+	GSTIN        string `json:"gstin,omitempty"`
+	GSTRegime    string `json:"gst_regime,omitempty"`
+	ShopImageURL string `json:"shop_image_url,omitempty"`
 }
 
 type onboardReq struct {
-	Email       string `json:"email"`
-	Phone       string `json:"phone"`
-	Password    string `json:"password"`
-	CompanyName string `json:"company_name"`
-	StateCode   string `json:"state_code"`
-	PostalCode  string `json:"postal_code,omitempty"`
-	ZipCode     string `json:"zip_code,omitempty"`
-	City        string `json:"city,omitempty"`
-	GSTIN       string `json:"gstin,omitempty"`
-	GSTRegime   string `json:"gst_regime,omitempty"`
-	Domain      string `json:"custom_domain,omitempty"`
+	Email        string `json:"email"`
+	Phone        string `json:"phone"`
+	Password     string `json:"password"`
+	CompanyName  string `json:"company_name"`
+	StateCode    string `json:"state_code"`
+	PostalCode   string `json:"postal_code,omitempty"`
+	ZipCode      string `json:"zip_code,omitempty"`
+	City         string `json:"city,omitempty"`
+	GSTIN        string `json:"gstin,omitempty"`
+	GSTRegime    string `json:"gst_regime,omitempty"`
+	Domain       string `json:"custom_domain,omitempty"`
+	ShopImageURL string `json:"shop_image_url,omitempty"`
+	DeviceID     string `json:"device_id,omitempty"`
 }
 
 type tenantSummary struct {
@@ -112,7 +115,7 @@ func linkTenantMember(ctx context.Context, client *http.Client, cfg Config, user
 	}, &sc, cfg.InternalSecret)
 }
 
-func provisionTenantWorkspace(ctx context.Context, client *http.Client, cfg Config, actorID, company, stateCode, postalCode, city, gstin, gstRegime, domain string) (tenantSummary, int, []byte, error) {
+func provisionTenantWorkspace(ctx context.Context, client *http.Client, cfg Config, actorID, company, stateCode, postalCode, city, gstin, gstRegime, domain, shopImageURL string) (tenantSummary, int, []byte, error) {
 	tenBase := strings.TrimRight(cfg.TenantURL, "/")
 	mgrCtx := tenant.SecurityContext{
 		TenantID:     "platform",
@@ -122,14 +125,15 @@ func provisionTenantWorkspace(ctx context.Context, client *http.Client, cfg Conf
 		Permissions:  map[string]struct{}{"*": {}},
 	}
 	code, tenBody, err := callServiceJSON(ctx, client, http.MethodPost, tenBase+"/internal/v1/tenants", map[string]any{
-		"platform_role": "SOFTWARE_MANAGER",
-		"company_name":  company,
-		"state_code":    stateCode,
-		"postal_code":   postalCode,
-		"city":          city,
-		"gstin":         gstin,
-		"gst_regime":    gstRegime,
-		"custom_domain": domain,
+		"platform_role":  "SOFTWARE_MANAGER",
+		"company_name":   company,
+		"state_code":     stateCode,
+		"postal_code":    postalCode,
+		"city":           city,
+		"gstin":          gstin,
+		"gst_regime":     gstRegime,
+		"custom_domain":  domain,
+		"shop_image_url": strings.TrimSpace(shopImageURL),
 	}, &mgrCtx, cfg.InternalSecret)
 	var out tenantSummary
 	if err == nil && code < 300 {
@@ -298,7 +302,7 @@ func handleSetupWorkspace(cfg Config, tm *auth.TokenManager) http.HandlerFunc {
 			created, code, tenBody, err := provisionTenantWorkspace(
 				r.Context(), client, cfg, claims.Subject,
 				company, state, postal, strings.TrimSpace(in.City),
-				strings.TrimSpace(in.GSTIN), strings.TrimSpace(in.GSTRegime), "",
+				strings.TrimSpace(in.GSTIN), strings.TrimSpace(in.GSTRegime), "", in.ShopImageURL,
 			)
 			if err != nil || code >= 300 {
 				forwardError(w, code, tenBody, err)
@@ -401,7 +405,7 @@ func handleOnboardClient(cfg Config) http.HandlerFunc {
 		tenResp, code, tenBody, err := provisionTenantWorkspace(
 			r.Context(), client, cfg, regResp.UserID,
 			in.CompanyName, in.StateCode, postalCode, strings.TrimSpace(in.City),
-			in.GSTIN, in.GSTRegime, in.Domain,
+			in.GSTIN, in.GSTRegime, in.Domain, in.ShopImageURL,
 		)
 		if err != nil || code >= 300 {
 			forwardError(w, code, tenBody, err)
@@ -416,11 +420,15 @@ func handleOnboardClient(cfg Config) http.HandlerFunc {
 		}
 
 		// 4. Issue active session via login
+		devID := strings.TrimSpace(in.DeviceID)
+		if devID == "" {
+			devID = "web-onboard"
+		}
 		code, loginBody, err := callServiceJSON(r.Context(), client, http.MethodPost, iamBase+"/api/v1/auth/login", map[string]any{
 			"identifier":  in.Email,
 			"password":    in.Password,
 			"tenant_code": tenResp.TenantCode,
-			"device_id":   "web-onboard",
+			"device_id":   devID,
 		}, nil, cfg.InternalSecret)
 		if err != nil || code >= 300 {
 			forwardError(w, code, loginBody, err)
@@ -434,6 +442,7 @@ func handleOnboardClient(cfg Config) http.HandlerFunc {
 		}
 		out["tenant_id"] = tenResp.TenantID
 		out["tenant_code"] = tenResp.TenantCode
+		out["device_id"] = devID
 
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusCreated)

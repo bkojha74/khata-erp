@@ -199,9 +199,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         baseUrl: gatewayUrl,
         getToken: () => session?.access_token ?? null,
         getRefreshToken: () => session?.refresh_token ?? null,
+        getDeviceId: () => session?.device_id ?? "web-browser",
         getTenantCode: () => session?.tenant_code ?? null,
         getBranchId: () => activeBranchId,
-        onTokensRefreshed: (refreshed) => setSession(refreshed),
+        onTokensRefreshed: (refreshed) => setSession({ ...refreshed, device_id: refreshed.device_id ?? session?.device_id ?? "web-browser" }),
         onUnauthorized: () => logout()
       }),
     [gatewayUrl, session, activeBranchId, setSession, logout]

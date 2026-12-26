@@ -16,10 +16,13 @@ import {
   type InventoryItem,
   type SaleInvoice
 } from "@khata/shared-types";
+import { CashShiftBar } from "./CashShiftBar";
+import { InvoiceReceiptModal } from "./InvoiceReceiptModal";
 import { InvoiceSlipLookupModal } from "./InvoiceSlipLookupModal";
 import { PosCatalogShelf } from "./PosCatalogShelf";
 import { QuickCustomerModal } from "./QuickCustomerModal";
 import { useAuth } from "../context/AuthContext";
+import { readCounterPrefs } from "../lib/counterPrefs";
 
 interface CartLine {
   item: InventoryItem;
@@ -126,9 +129,10 @@ export function CashierWorkspace() {
   const [cashRs, setCashRs] = useState("0");
   const [upiRs, setUpiRs] = useState("0");
   const [creditRs, setCreditRs] = useState("0");
-  const [enforceCredit, setEnforceCredit] = useState(true);
+  const [enforceCredit, setEnforceCredit] = useState(() => readCounterPrefs().enforceCreditLimitDefault);
   const [checkoutBusy, setCheckoutBusy] = useState(false);
   const [lastReceipt, setLastReceipt] = useState<SaleInvoice | null>(null);
+  const [showReceipt, setShowReceipt] = useState(false);
 
   // Receive Khata Payment modal state
   const [showReceiveModal, setShowReceiveModal] = useState(false);
@@ -366,16 +370,65 @@ export function CashierWorkspace() {
 
   function openCheckoutModal() {
     if (cart.length === 0) return;
+    const mode = readCounterPrefs().defaultPaymentMode;
     const grandRsStr = (cartTotals.grand / 100).toFixed(2);
-    setCashRs(grandRsStr);
-    setUpiRs("0");
-    setCreditRs("0");
+    if (mode === "UPI") {
+      setCashRs("0");
+      setUpiRs(grandRsStr);
+      setCreditRs("0");
+    } else if (mode === "CREDIT" && customerId) {
+      setCashRs("0");
+      setUpiRs("0");
+      setCreditRs(grandRsStr);
+    } else {
+      setCashRs(grandRsStr);
+      setUpiRs("0");
+      setCreditRs("0");
+    }
     setShowPayModal(true);
+  }
+
+  async function handleBarcodeLookup() {
+    const code = query.trim();
+    if (!code) return;
+    const localExact = items.find(
+      (it) => (it.barcode || "").toLowerCase() === code.toLowerCase() || it.sku.toLowerCase() === code.toLowerCase()
+    );
+    if (localExact) {
+      addItemToCart(localExact);
+      setQuery("");
+      setNotice(`Added ${localExact.name} (${localExact.sku})`);
+      return;
+    }
+    try {
+      const res = await api.listItems({ barcode: code, all_branches: true, limit: 10 });
+      const found = (res.items || []).find(
+        (it) => (it.barcode || "").toLowerCase() === code.toLowerCase() || it.sku.toLowerCase() === code.toLowerCase()
+      ) ?? res.items?.[0];
+      if (found) {
+        addItemToCart(found);
+        setQuery("");
+        setNotice(`Scanned ${found.name} (${found.sku})`);
+      }
+    } catch {
+      // ignore search error
+    }
   }
 
   async function finalizeSale(e: React.FormEvent) {
     e.preventDefault();
     if (cart.length === 0) return;
+    const cPaise = Math.round(Math.max(0, Number(cashRs || 0)) * 100);
+    const uPaise = Math.round(Math.max(0, Number(upiRs || 0)) * 100);
+    const crPaise = Math.round(Math.max(0, Number(creditRs || 0)) * 100);
+    if (!Number.isFinite(cPaise + uPaise + crPaise) || cPaise + uPaise + crPaise !== cartTotals.grand) {
+      setNotice(`Payment split (${formatPaiseINR(cPaise + uPaise + crPaise)}) must equal Bill Total (${formatPaiseINR(cartTotals.grand)}).`);
+      return;
+    }
+    if (crPaise > 0 && !customerId) {
+      setNotice("Select or add a customer before posting Khata Credit.");
+      return;
+    }
     setCheckoutBusy(true);
     setNotice("");
     const activeShift = shifts.find((s) => s.status === "OPEN");
@@ -398,12 +451,13 @@ export function CashierWorkspace() {
             unit_price_paise: c.item.selling_price_paise,
             discount_paise: c.discountPaise,
             gst_rate_bps: c.item.gst_rate_bps,
+            cess_bps: c.item.cess_bps,
             tax_inclusive: c.item.tax_inclusive
           })),
           payments: {
-            cash_paise: Math.round(Math.max(0, Number(cashRs || 0)) * 100),
-            digital_paise: Math.round(Math.max(0, Number(upiRs || 0)) * 100),
-            credit_to_khata_paise: Math.round(Math.max(0, Number(creditRs || 0)) * 100)
+            cash_paise: cPaise,
+            digital_paise: uPaise,
+            credit_to_khata_paise: crPaise
           }
         },
         generateIdempotencyKey("cpos")
@@ -413,6 +467,7 @@ export function CashierWorkspace() {
       setShowDiscountInput(false);
       setShowPayModal(false);
       setLastReceipt(inv);
+      setShowReceipt(true);
       setNotice(`Sold invoice ${inv.invoice_number} for ${formatPaiseINR(inv.grand_total_paise)}.`);
       window.dispatchEvent(new Event("khata:sales-updated"));
       void loadWorkspace();
@@ -492,7 +547,11 @@ export function CashierWorkspace() {
       : "";
 
   return (
-    <div style={{ display: "grid", gap: 16 }}>
+    <div className="kh-cashier-root" style={{ display: "grid", gap: 16 }}>
+      <div className="kh-card no-print" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10 }}>
+        <strong style={{ fontSize: 14 }}>Cash Register Shift</strong>
+        <CashShiftBar api={api} shifts={shifts} onShiftsChange={setShifts} onMessage={setNotice} />
+      </div>
       {notice && (
         <div
           className="kh-card"
@@ -506,7 +565,7 @@ export function CashierWorkspace() {
         >
           <span style={{ fontSize: 13 }}>{notice}</span>
           {lastReceipt && (
-            <button type="button" className="kh-btn kh-btn-secondary" onClick={() => window.print()}>
+            <button type="button" className="kh-btn kh-btn-secondary" onClick={() => setShowReceipt(true)}>
               Print Receipt ({lastReceipt.invoice_number})
             </button>
           )}
@@ -600,9 +659,15 @@ export function CashierWorkspace() {
               ref={searchRef}
               className="kh-input"
               style={{ flex: 2, minWidth: 200 }}
-              placeholder="Scan barcode or search available product / SKU..."
+              placeholder="Scan barcode or search available product / SKU (Enter to scan)..."
               value={query}
               onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  void handleBarcodeLookup();
+                }
+              }}
             />
             <select
               className="kh-select"
@@ -1156,6 +1221,15 @@ export function CashierWorkspace() {
             </div>
           </form>
         </div>
+      )}
+
+      {showReceipt && lastReceipt && (
+        <InvoiceReceiptModal
+          invoice={lastReceipt}
+          branding={branding}
+          taxProfile={taxProfile}
+          onClose={() => setShowReceipt(false)}
+        />
       )}
 
       {/* Receive Khata Payment Modal */}

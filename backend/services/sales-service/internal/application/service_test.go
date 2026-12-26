@@ -164,3 +164,39 @@ func TestSales_CustomerOrderDiscountInvoiceAndDelivery(t *testing.T) {
 		t.Fatalf("expected DELIVERED and COLLECTED payment, got %+v err=%v", delivered, err)
 	}
 }
+
+func TestSales_NegativePaymentAndRepeatedPartialReturnGuards(t *testing.T) {
+	ctx := tenant.WithContext(context.Background(), tenant.SecurityContext{
+		TenantID: "ten_guard", BranchID: "br_1", ActorID: "usr_1", RoleName: "TENANT_ADMIN",
+	})
+	svc := application.NewService(memory.NewRepo(), &stubInv{}, &stubKha{}, db.NewMemorySequenceGenerator(), audit.NewMemoryPublisher(), outbox.NewMemoryStore())
+
+	if _, err := svc.CreateSale(ctx, application.CreateSaleInput{
+		SellerStateCode: "27",
+		Lines:           []application.CreateSaleLineInput{{ItemID: "itm_1", QtyMilli: 1000, UnitPricePaise: 10000, GSTRateBps: 0}},
+		Payments:        domain.PaymentBreakdown{CashPaise: -5000, DigitalPaise: 15000},
+	}); err == nil {
+		t.Fatalf("expected error on negative cash payment split")
+	}
+
+	sale, err := svc.CreateSale(ctx, application.CreateSaleInput{
+		SellerStateCode: "27",
+		Lines:           []application.CreateSaleLineInput{{ItemID: "itm_1", QtyMilli: 2000, UnitPricePaise: 10000, GSTRateBps: 0}},
+		Payments:        domain.PaymentBreakdown{CashPaise: 20000},
+	})
+	if err != nil {
+		t.Fatalf("create sale failed: %v", err)
+	}
+	if _, err := svc.ReturnOrVoidSale(ctx, application.ReturnSaleInput{
+		OriginalInvoiceID: sale.InvoiceID, ReturnType: "PARTIAL_RETURN", ReasonCode: "R1",
+		Lines: []application.ReturnLineInput{{ItemID: "itm_1", QtyMilli: 1500}},
+	}); err != nil {
+		t.Fatalf("first partial return failed: %v", err)
+	}
+	if _, err := svc.ReturnOrVoidSale(ctx, application.ReturnSaleInput{
+		OriginalInvoiceID: sale.InvoiceID, ReturnType: "PARTIAL_RETURN", ReasonCode: "R2",
+		Lines: []application.ReturnLineInput{{ItemID: "itm_1", QtyMilli: 1000}},
+	}); !errors.Is(err, domain.ErrInvalidReturn) {
+		t.Fatalf("expected ErrInvalidReturn when cumulative return exceeds original qty, got %v", err)
+	}
+}

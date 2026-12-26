@@ -419,17 +419,40 @@ export default function PlatformPage() {
         className="kh-card"
         onSubmit={async (e) => {
           e.preventDefault();
-          const impSession = await api.assumeSupportSession(
-            { consent_id: consentId, target_tenant_id: targetTenantId },
-            generateIdempotencyKey("imp")
-          );
-          setSession(impSession);
-          setMsg(`Switched to read-only support session for tenant ${targetTenantId}`);
+          setMsg("");
+          try {
+            if (session && typeof window !== "undefined") {
+              window.sessionStorage.setItem("khata_platform_session_backup_v1", JSON.stringify(session));
+            }
+            const impSession = await api.assumeSupportSession(
+              { consent_id: consentId.trim(), target_tenant_id: targetTenantId.trim() },
+              generateIdempotencyKey("imp")
+            );
+            if (!impSession.access_token) {
+              throw new Error("Support token missing in API response");
+            }
+            setSession(impSession);
+            setMsg(`Switched to read-only support session for tenant ${impSession.tenant_code || targetTenantId}`);
+          } catch (err) {
+            setMsg(err instanceof Error ? err.message : "Failed to assume support session");
+          }
         }}
       >
         <h3 style={{ marginTop: 0 }}>Assume Consent-Gated Support Session</h3>
         <div className="kh-form-row">
-          <input className="kh-input" placeholder="Tenant ID" value={targetTenantId} onChange={(e) => setTargetTenantId(e.target.value)} required />
+          <select
+            className="kh-select"
+            value={targetTenantId}
+            onChange={(e) => setTargetTenantId(e.target.value)}
+            required
+          >
+            <option value="">Select Tenant</option>
+            {tenants.map((t) => (
+              <option key={t.tenant_id} value={t.tenant_id}>
+                {t.company_name} ({t.tenant_code})
+              </option>
+            ))}
+          </select>
           <input className="kh-input" placeholder="Consent ID (from Tenant Admin)" value={consentId} onChange={(e) => setConsentId(e.target.value)} required />
           <button className="kh-btn" type="submit">
             Enter Support View

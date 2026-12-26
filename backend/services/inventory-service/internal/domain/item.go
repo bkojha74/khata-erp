@@ -42,6 +42,7 @@ type Item struct {
 	OfferLabel         string    `json:"offer_label,omitempty" bson:"offer_label,omitempty"`
 	OfferDiscountBps   int64     `json:"offer_discount_bps,omitempty" bson:"offer_discount_bps,omitempty"`
 	OfferDiscountPaise int64     `json:"offer_discount_paise,omitempty" bson:"offer_discount_paise,omitempty"`
+	ImageURL           string    `json:"image_url,omitempty" bson:"image_url,omitempty"`
 	TaxInclusive       bool      `json:"tax_inclusive" bson:"tax_inclusive"`
 	Active             bool      `json:"active" bson:"active"`
 	SchemaVersion      int       `json:"schema_version" bson:"schema_version"`

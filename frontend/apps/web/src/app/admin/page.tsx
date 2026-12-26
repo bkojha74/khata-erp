@@ -17,6 +17,7 @@ import {
   type UserMember
 } from "@khata/shared-types";
 import { ErpAppShell } from "../../components/ErpAppShell";
+import { ImageUploadField } from "../../components/ImageUploadField";
 import {
   KpiCard,
   OperationalWatchlistCard,
@@ -48,6 +49,10 @@ interface BrandingSnapshot {
   primaryHex: string;
   secondaryHex: string;
   accentHex: string;
+  shopImageUrl?: string;
+  logoLightUrl?: string;
+  invoiceHeader?: string;
+  invoiceFooter?: string;
 }
 
 const DEFAULT_THEME_COLORS = {
@@ -175,6 +180,10 @@ export default function AdminPage() {
   const [primaryHex, setPrimaryHex] = useState(branding.primaryHex);
   const [secondaryHex, setSecondaryHex] = useState(branding.secondaryHex);
   const [accentHex, setAccentHex] = useState(branding.accentHex);
+  const [shopImageUrl, setShopImageUrl] = useState(branding.shopImageUrl || "");
+  const [logoLightUrl, setLogoLightUrl] = useState(branding.logoLightUrl || "");
+  const [invoiceHeader, setInvoiceHeader] = useState(branding.invoiceHeader || "");
+  const [invoiceFooter, setInvoiceFooter] = useState(branding.invoiceFooter || "");
   const [previousBranding, setPreviousBranding] = useState<BrandingSnapshot | null>(null);
   const [brandingBusy, setBrandingBusy] = useState(false);
 
@@ -183,6 +192,7 @@ export default function AdminPage() {
   const [gstin, setGstin] = useState("");
   const [legalName, setLegalName] = useState("");
   const [taxStateCode, setTaxStateCode] = useState("27");
+  const [taxPostalCode, setTaxPostalCode] = useState("");
   const [gstEnabled, setGstEnabled] = useState(true);
   const [taxInclusiveRetail, setTaxInclusiveRetail] = useState(false);
   const [enableRoundOff, setEnableRoundOff] = useState(true);
@@ -217,6 +227,10 @@ export default function AdminPage() {
     setPrimaryHex(branding.primaryHex);
     setSecondaryHex(branding.secondaryHex);
     setAccentHex(branding.accentHex);
+    setShopImageUrl(branding.shopImageUrl || "");
+    setLogoLightUrl(branding.logoLightUrl || "");
+    setInvoiceHeader(branding.invoiceHeader || "");
+    setInvoiceFooter(branding.invoiceFooter || "");
   }, [branding]);
 
   useEffect(() => {
@@ -237,7 +251,11 @@ export default function AdminPage() {
           companyName: branding.companyName,
           primaryHex: branding.primaryHex,
           secondaryHex: branding.secondaryHex,
-          accentHex: branding.accentHex
+          accentHex: branding.accentHex,
+          shopImageUrl: branding.shopImageUrl,
+          logoLightUrl: branding.logoLightUrl,
+          invoiceHeader: branding.invoiceHeader,
+          invoiceFooter: branding.invoiceFooter
         };
         setPreviousBranding(snapshot);
         if (session?.tenant_id && typeof window !== "undefined") {
@@ -246,10 +264,15 @@ export default function AdminPage() {
       }
       await api.updateBranding(
         {
+          ...(tenant?.branding || {}),
           company_name: next.companyName.trim() || branding.companyName,
           primary_hex: next.primaryHex,
           secondary_hex: next.secondaryHex,
-          accent_hex: next.accentHex
+          accent_hex: next.accentHex,
+          shop_image_url: (next.shopImageUrl ?? "").trim(),
+          logo_light_url: (next.logoLightUrl ?? "").trim(),
+          invoice_header: (next.invoiceHeader ?? "").trim(),
+          invoice_footer: (next.invoiceFooter ?? "").trim()
         },
         generateIdempotencyKey("brd")
       );
@@ -258,12 +281,20 @@ export default function AdminPage() {
         companyName: next.companyName.trim() || branding.companyName,
         primaryHex: next.primaryHex,
         secondaryHex: next.secondaryHex,
-        accentHex: next.accentHex
+        accentHex: next.accentHex,
+        shopImageUrl: (next.shopImageUrl ?? "").trim() || undefined,
+        logoLightUrl: (next.logoLightUrl ?? "").trim() || undefined,
+        invoiceHeader: (next.invoiceHeader ?? "").trim() || undefined,
+        invoiceFooter: (next.invoiceFooter ?? "").trim() || undefined
       });
       setCompanyName(next.companyName.trim() || branding.companyName);
       setPrimaryHex(next.primaryHex);
       setSecondaryHex(next.secondaryHex);
       setAccentHex(next.accentHex);
+      setShopImageUrl((next.shopImageUrl ?? "").trim());
+      setLogoLightUrl((next.logoLightUrl ?? "").trim());
+      setInvoiceHeader((next.invoiceHeader ?? "").trim());
+      setInvoiceFooter((next.invoiceFooter ?? "").trim());
       setMsg(label);
     } catch (err) {
       setMsg(err instanceof Error ? err.message : "Failed to update branding");
@@ -306,6 +337,7 @@ export default function AdminPage() {
           setGstin(t.tax_profile.gstin || "");
           setLegalName(t.tax_profile.legal_name || t.company_name || "");
           setTaxStateCode(t.tax_profile.state_code || "27");
+          setTaxPostalCode(t.tax_profile.postal_code || "");
           setGstEnabled(Boolean(t.tax_profile.gst_enabled));
           setTaxInclusiveRetail(Boolean(t.tax_profile.tax_inclusive_retail));
           setEnableRoundOff(Boolean(t.tax_profile.enable_round_off));
@@ -1033,7 +1065,7 @@ export default function AdminPage() {
               onSubmit={async (e) => {
                 e.preventDefault();
                 await saveBrandingSnapshot(
-                  { companyName, primaryHex, secondaryHex, accentHex },
+                  { companyName, primaryHex, secondaryHex, accentHex, shopImageUrl, logoLightUrl, invoiceHeader, invoiceFooter },
                   "White-label branding updated.",
                   true
                 );
@@ -1042,6 +1074,32 @@ export default function AdminPage() {
               <div style={{ marginBottom: 10 }}>
                 <label style={{ fontSize: 11, fontWeight: 600 }}>Company / Brand Display Name</label>
                 <input className="kh-input" value={companyName} onChange={(e) => setCompanyName(e.target.value)} placeholder="Company Name" />
+              </div>
+              <div style={{ marginBottom: 12 }}>
+                <ImageUploadField
+                  label="Shop / Office Front Photo (shown in Marketplace & Storefront)"
+                  value={shopImageUrl}
+                  onChange={setShopImageUrl}
+                  onUpload={(blob) => api.uploadMedia(blob, "shop")}
+                />
+              </div>
+              <div style={{ marginBottom: 12 }}>
+                <ImageUploadField
+                  label="Sidebar & Receipt Logo URL (optional)"
+                  value={logoLightUrl}
+                  onChange={setLogoLightUrl}
+                  onUpload={(blob) => api.uploadMedia(blob, "shop")}
+                />
+              </div>
+              <div className="kh-form-2" style={{ marginBottom: 12 }}>
+                <div>
+                  <label style={{ fontSize: 11, fontWeight: 600 }}>Invoice Header Note (optional)</label>
+                  <input className="kh-input" placeholder="e.g. Authorized Kirana Distributor" value={invoiceHeader} onChange={(e) => setInvoiceHeader(e.target.value)} />
+                </div>
+                <div>
+                  <label style={{ fontSize: 11, fontWeight: 600 }}>Invoice Footer Note (optional)</label>
+                  <input className="kh-input" placeholder="e.g. Thank you for shopping with us!" value={invoiceFooter} onChange={(e) => setInvoiceFooter(e.target.value)} />
+                </div>
               </div>
               <div className="kh-form-row" style={{ marginBottom: 12 }}>
                 <div>
@@ -1067,6 +1125,9 @@ export default function AdminPage() {
                 </div>
               </div>
               <div style={{ display: "flex", alignItems: "center", gap: 10, padding: 10, borderRadius: 8, background: secondaryHex, color: "#fff", marginBottom: 12 }}>
+                {shopImageUrl && (
+                  <img src={shopImageUrl} alt={companyName} style={{ width: 34, height: 34, borderRadius: 6, objectFit: "cover", border: "1px solid rgba(255,255,255,0.25)" }} />
+                )}
                 <span style={{ fontWeight: 700 }}>{companyName}</span>
                 <span style={{ marginLeft: "auto", background: primaryHex, padding: "4px 10px", borderRadius: 6, fontSize: 12, fontWeight: 600 }}>Primary</span>
                 <span style={{ background: accentHex, color: "#0F172A", padding: "4px 10px", borderRadius: 6, fontSize: 12, fontWeight: 600 }}>Accent</span>
@@ -1096,6 +1157,10 @@ export default function AdminPage() {
                     void saveBrandingSnapshot(
                       {
                         companyName: companyName.trim() || branding.companyName,
+                        shopImageUrl,
+                        logoLightUrl,
+                        invoiceHeader,
+                        invoiceFooter,
                         ...DEFAULT_THEME_COLORS
                       },
                       "Reset theme colors to Khata-ERP defaults (#0F766E / #1E293B / #F59E0B).",
@@ -1125,11 +1190,13 @@ export default function AdminPage() {
                         gstin: gstin.trim(),
                         legal_name: legalName.trim(),
                         state_code: taxStateCode.trim() || "27",
+                        postal_code: taxPostalCode.trim(),
                         gst_enabled: gstEnabled,
                         tax_inclusive_retail: taxInclusiveRetail,
                         enable_round_off: enableRoundOff
                       },
                       settings: {
+                        ...(tenant?.settings || {}),
                         negative_stock_policy: negStockPolicy,
                         split_refund_precedence: refundPrecedence,
                         eod_cutoff_hour: Number(eodCutoffHour) || 23
@@ -1164,6 +1231,10 @@ export default function AdminPage() {
                 <div>
                   <label style={{ fontSize: 11, fontWeight: 600 }}>Home State Code</label>
                   <input className="kh-input" placeholder="27" value={taxStateCode} onChange={(e) => setTaxStateCode(e.target.value)} />
+                </div>
+                <div>
+                  <label style={{ fontSize: 11, fontWeight: 600 }}>Store PIN / ZIP Code (Locality Search)</label>
+                  <input className="kh-input" placeholder="e.g. 400001" value={taxPostalCode} onChange={(e) => setTaxPostalCode(e.target.value)} />
                 </div>
                 <div>
                   <label style={{ fontSize: 11, fontWeight: 600 }}>Negative Stock Policy</label>
