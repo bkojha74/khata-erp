@@ -53,9 +53,9 @@ ADMIN_JWT="$(sign_jwt "{\"sub\":\"bootstrap\",\"tid\":\"${TENANT_ID}\",\"tcode\"
 
 echo "==> 5. Assigning TENANT_ADMIN membership via Gateway"
 curl -fsS -X POST "${GATEWAY_URL}/api/v1/iam/members" \
-  -H "Authorization: Bearer ${ADMIN_JWT}" \
+  -H "Authorization: Bearer ${SM_JWT}" \
   -H "Content-Type: application/json" \
-  -d "{\"user_id\":\"${USER_ID}\",\"company_name\":\"E2E Traders ${RUN_ID}\",\"role_name\":\"TENANT_ADMIN\",\"branch_ids\":[\"*\"]}" >/dev/null
+  -d "{\"tenant_id\":\"${TENANT_ID}\",\"tenant_code\":\"${TENANT_CODE}\",\"user_id\":\"${USER_ID}\",\"company_name\":\"E2E Traders ${RUN_ID}\",\"role_name\":\"TENANT_ADMIN\",\"branch_ids\":[\"*\"]}" >/dev/null
 
 echo "==> 6. Logging in via Gateway"
 LOGIN_RESP="$(curl -fsS -X POST "${GATEWAY_URL}/api/v1/auth/login" \

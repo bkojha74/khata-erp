@@ -61,6 +61,7 @@ type InvoiceLine struct {
 	HSNCode                string `json:"hsn_code"`
 	TaxCategory            string `json:"tax_category,omitempty"`
 	QtyMilli               int64  `json:"qty_milli"`
+	ReturnedQtyMilli       int64  `json:"returned_qty_milli,omitempty" bson:"returned_qty_milli,omitempty"`
 	UnitPricePaise         int64  `json:"unit_price_paise"`
 	DiscountPaise          int64  `json:"discount_paise"`
 	BillDiscountSharePaise int64  `json:"bill_discount_share_paise,omitempty"`
@@ -227,6 +228,9 @@ func BuildFinalizedInvoiceWithOptions(
 ) (Invoice, error) {
 	if len(reqs) == 0 {
 		return Invoice{}, ErrEmptyLines
+	}
+	if payments.CashPaise < 0 || payments.DigitalPaise < 0 || payments.CreditToKhataPaise < 0 {
+		return Invoice{}, fmt.Errorf("%w: negative payment amounts are not allowed", ErrPaymentMismatch)
 	}
 	if opts.TxnID == "" {
 		opts.TxnID = ulid.New()

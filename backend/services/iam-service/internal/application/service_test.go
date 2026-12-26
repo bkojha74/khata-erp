@@ -320,4 +320,14 @@ func TestIAM_SelfRegisteredUserErrorsUntilWorkspaceApproved(t *testing.T) {
 	if err != nil || res.AccessToken == "" {
 		t.Fatalf("expected successful login after activation, got err=%v", err)
 	}
+
+	// 4. Tenant admin from another tenant CANNOT revoke this user's sessions (IDOR prevention)
+	otherAdminCtx := tenant.WithContext(ctx, tenant.SecurityContext{TenantID: "ten_other", ActorID: "evil_admin", RoleName: "TENANT_ADMIN"})
+	if err := svc.RevokeUserSessions(otherAdminCtx, u.UserID); !errors.Is(err, application.ErrMembershipNotFound) {
+		t.Fatalf("expected ErrMembershipNotFound for cross-tenant revoke, got %v", err)
+	}
+	// Own tenant admin CAN revoke
+	if err := svc.RevokeUserSessions(adminCtx, u.UserID); err != nil {
+		t.Fatalf("expected same-tenant revoke to succeed, got %v", err)
+	}
 }

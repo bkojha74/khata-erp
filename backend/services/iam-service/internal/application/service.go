@@ -649,6 +649,22 @@ func (s *Service) VerifyAndEnableMFA(ctx context.Context, userID, code string) e
 }
 
 func (s *Service) RevokeUserSessions(ctx context.Context, userID string) error {
+	if sc, err := tenant.FromContext(ctx); err == nil && sc.PlatformRole != "SOFTWARE_MANAGER" {
+		memberships, mErr := s.repo.ListMembershipsByUser(ctx, userID)
+		if mErr != nil {
+			return mErr
+		}
+		belongs := false
+		for _, m := range memberships {
+			if m.TenantID == sc.TenantID {
+				belongs = true
+				break
+			}
+		}
+		if !belongs {
+			return ErrMembershipNotFound
+		}
+	}
 	u, err := s.repo.GetUserByID(ctx, userID)
 	if err != nil {
 		return err

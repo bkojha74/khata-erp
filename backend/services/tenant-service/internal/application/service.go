@@ -663,7 +663,10 @@ func (s *Service) UpdateStatus(ctx context.Context, tenantID string, status doma
 	if err := s.repo.Update(ctx, t); err != nil {
 		return domain.Tenant{}, err
 	}
-	s.emitAuditAndOutbox(ctx, tenantID, "TENANT_STATUS_CHANGED", tenantID, prev, status)
+	s.emitAuditAndOutbox(ctx, tenantID, "TENANT_STATUS_CHANGED", tenantID, prev, map[string]any{
+		"tenant_id": tenantID,
+		"status":    status,
+	})
 	return t, nil
 }
 

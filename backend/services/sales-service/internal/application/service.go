@@ -3,6 +3,7 @@ package application
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/khata-erp/backend/pkg/audit"
@@ -368,7 +369,9 @@ func (s *Service) CreateSale(ctx context.Context, in CreateSaleInput) (domain.In
 	}); err != nil {
 		return domain.Invoice{}, err
 	}
-	_ = s.inv.ConfirmReservation(ctx, in.TxnID)
+	if err := s.inv.ConfirmReservation(ctx, in.TxnID); err != nil {
+		_ = s.inv.ConfirmReservation(ctx, in.TxnID)
+	}
 
 	if s.audit != nil {
 		if evt, err := audit.BuildEvent(ctx, "SALE_FINALIZED", "sales_invoice", inv.InvoiceID, inv.TxnID, nil, inv); err == nil {
@@ -417,18 +420,32 @@ func (s *Service) ReturnOrVoidSale(ctx context.Context, in ReturnSaleInput) (dom
 	if inv.Status == domain.InvoiceVoided || inv.Status == domain.InvoiceFullReturn {
 		return domain.SalesReturn{}, domain.ErrInvalidReturn
 	}
+	if in.ReturnType == "VOID" {
+		if sc.RoleName == "CASHIER" && strings.TrimSpace(in.ApprovedBy) == "" {
+			return domain.SalesReturn{}, errors.New("supervisor approval required for void")
+		}
+		if strings.TrimSpace(in.ApprovedBy) == "" {
+			in.ApprovedBy = sc.ActorID
+		}
+	}
 
 	retLinesReq := in.Lines
 	if in.ReturnType == "VOID" || in.ReturnType == "FULL_RETURN" || len(retLinesReq) == 0 {
 		retLinesReq = make([]ReturnLineInput, 0, len(inv.Lines))
 		for _, l := range inv.Lines {
-			retLinesReq = append(retLinesReq, ReturnLineInput{ItemID: l.ItemID, QtyMilli: l.QtyMilli})
+			rem := l.QtyMilli - l.ReturnedQtyMilli
+			if rem > 0 {
+				retLinesReq = append(retLinesReq, ReturnLineInput{ItemID: l.ItemID, QtyMilli: rem})
+			}
 		}
 	}
+	if len(retLinesReq) == 0 {
+		return domain.SalesReturn{}, domain.ErrInvalidReturn
+	}
 
-	byItem := make(map[string]domain.InvoiceLine, len(inv.Lines))
-	for _, l := range inv.Lines {
-		byItem[l.ItemID] = l
+	idxByItem := make(map[string]int, len(inv.Lines))
+	for i, l := range inv.Lines {
+		idxByItem[l.ItemID] = i
 	}
 
 	var retLines []domain.ReturnLine
@@ -436,8 +453,13 @@ func (s *Service) ReturnOrVoidSale(ctx context.Context, in ReturnSaleInput) (dom
 	var totalRefund int64
 
 	for _, req := range retLinesReq {
-		orig, ok := byItem[req.ItemID]
-		if !ok || req.QtyMilli <= 0 || req.QtyMilli > orig.QtyMilli {
+		idx, ok := idxByItem[req.ItemID]
+		if !ok {
+			return domain.SalesReturn{}, domain.ErrInvalidReturn
+		}
+		orig := inv.Lines[idx]
+		remQty := orig.QtyMilli - orig.ReturnedQtyMilli
+		if req.QtyMilli <= 0 || req.QtyMilli > remQty {
 			return domain.SalesReturn{}, domain.ErrInvalidReturn
 		}
 		taxableRev := (orig.TaxablePaise * req.QtyMilli) / orig.QtyMilli
@@ -466,7 +488,22 @@ func (s *Service) ReturnOrVoidSale(ctx context.Context, in ReturnSaleInput) (dom
 			QtyMilli:     req.QtyMilli,
 			UnitWACPaise: orig.UnitWACCostPaise,
 		})
+		inv.Lines[idx].ReturnedQtyMilli += req.QtyMilli
 		totalRefund += lineRefund
+	}
+
+	allReturned := true
+	for _, l := range inv.Lines {
+		if l.ReturnedQtyMilli < l.QtyMilli {
+			allReturned = false
+			break
+		}
+	}
+	if allReturned {
+		totalRefund += inv.RoundOffPaise
+		if totalRefund < 0 {
+			totalRefund = 0
+		}
 	}
 
 	retTxn := ulid.New()
@@ -484,15 +521,6 @@ func (s *Service) ReturnOrVoidSale(ctx context.Context, in ReturnSaleInput) (dom
 	cnNo := retTxn
 	if s.seq != nil {
 		cnNo, _ = s.seq.NextDocNumber(ctx, sc.TenantID, "CN", db.FiscalYearIndia(time.Now().UTC()))
-	}
-
-	if in.ReturnType == "VOID" {
-		if sc.RoleName == "CASHIER" && in.ApprovedBy == "" {
-			return domain.SalesReturn{}, errors.New("supervisor approval required for void")
-		}
-		if in.ApprovedBy == "" {
-			in.ApprovedBy = sc.ActorID
-		}
 	}
 
 	ret := domain.SalesReturn{
@@ -515,7 +543,7 @@ func (s *Service) ReturnOrVoidSale(ctx context.Context, in ReturnSaleInput) (dom
 	}
 	if in.ReturnType == "VOID" {
 		inv.Status = domain.InvoiceVoided
-	} else if totalRefund >= inv.GrandTotalPaise {
+	} else if allReturned || totalRefund >= inv.GrandTotalPaise {
 		inv.Status = domain.InvoiceFullReturn
 	} else {
 		inv.Status = domain.InvoicePartialReturn

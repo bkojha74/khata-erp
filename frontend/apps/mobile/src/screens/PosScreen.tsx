@@ -11,6 +11,7 @@ import {
   type Branch,
   type Customer,
   type InventoryItem,
+  type TaxProfile,
   type TenantBranding
 } from "@khata/shared-types";
 import { buildThemeTokens } from "@khata/theme-tokens";
@@ -22,6 +23,7 @@ export interface PosScreenProps {
   items: InventoryItem[];
   branches?: Branch[];
   sellerStateCode?: string;
+  taxProfile?: TaxProfile | null;
   customers: Customer[];
   selectedCustomerId?: string;
   onSelectCustomer?: (customerId: string) => void;
@@ -35,6 +37,7 @@ export function PosScreen({
   items,
   branches = [],
   sellerStateCode = "27",
+  taxProfile = null,
   customers,
   selectedCustomerId: controlledCustomerId,
   onSelectCustomer,
@@ -50,6 +53,7 @@ export function PosScreen({
   const [cashRs, setCashRs] = useState("0");
   const [digitalRs, setDigitalRs] = useState("0");
   const [creditRs, setCreditRs] = useState("0");
+  const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState("");
   const [lastReceipt, setLastReceipt] = useState<MobileReceiptSummary | null>(null);
 
@@ -60,6 +64,7 @@ export function PosScreen({
   };
 
   const filtered = items.filter((it) => {
+    if (it.active === false) return false;
     const q = query.trim().toLowerCase();
     return !q || it.name.toLowerCase().includes(q) || it.sku.toLowerCase().includes(q) || (it.barcode || "").includes(q);
   });
@@ -75,10 +80,11 @@ export function PosScreen({
         taxInclusive: c.item.tax_inclusive,
         taxCategory: c.item.tax_category
       })),
-      enableRoundOff: true
+      gstRegime: taxProfile?.gst_regime,
+      enableRoundOff: taxProfile?.enable_round_off ?? true
     });
     return { taxable: res.taxable, tax: res.tax, grand: res.grand };
-  }, [cart]);
+  }, [cart, taxProfile]);
 
   useEffect(() => {
     setCashRs((totals.grand / 100).toFixed(2));
@@ -86,13 +92,21 @@ export function PosScreen({
     setCreditRs("0");
   }, [totals.grand]);
 
-  const cashPaise = Math.round(Number(cashRs || 0) * 100);
-  const digitalPaise = Math.round(Number(digitalRs || 0) * 100);
-  const creditPaise = Math.round(Number(creditRs || 0) * 100);
+  const parseNonNegativePaise = (raw: string): number => {
+    const n = Number(raw || 0);
+    return Number.isFinite(n) && n >= 0 ? Math.round(n * 100) : NaN;
+  };
+  const cashPaise = parseNonNegativePaise(cashRs);
+  const digitalPaise = parseNonNegativePaise(digitalRs);
+  const creditPaise = parseNonNegativePaise(creditRs);
   const paymentSumPaise = cashPaise + digitalPaise + creditPaise;
   const selectedCustomer = customers.find((c) => c.customer_id === selectedCustomerId);
 
   function addOrIncrement(it: InventoryItem) {
+    if (it.active === false || it.current_stock_milli <= 0) {
+      setStatus(`${it.name} is out of stock.`);
+      return;
+    }
     setCart((prev) => {
       const idx = prev.findIndex((r) => r.item.item_id === it.item_id);
       if (idx >= 0) {
@@ -124,7 +138,11 @@ export function PosScreen({
   }
 
   async function submitSale() {
-    if (cart.length === 0) return;
+    if (busy || cart.length === 0) return;
+    if (!Number.isFinite(cashPaise) || !Number.isFinite(digitalPaise) || !Number.isFinite(creditPaise)) {
+      setStatus("Enter valid non-negative Cash, UPI, and Khata Credit amounts.");
+      return;
+    }
     if (creditPaise > 0 && !selectedCustomerId) {
       setStatus("Select a customer when using Khata Credit.");
       return;
@@ -133,55 +151,64 @@ export function PosScreen({
       setStatus(`Payments (${formatPaiseINR(paymentSumPaise)}) must equal Bill Total (${formatPaiseINR(totals.grand)}).`);
       return;
     }
+    setBusy(true);
     const offlineRef = generateIdempotencyKey("OFFREC");
     const idem = generateIdempotencyKey("mpos");
-    await onCheckoutSale(
-      {
-        txn_id: idem,
-        offline_receipt_ref: offlineRef,
-        customer_id: selectedCustomerId || undefined,
-        customer_gstin: selectedCustomer?.gstin || undefined,
-        seller_state_code: sellerStateCode || "27",
-        enable_round_off: true,
-        enforce_credit_limit: true,
+    try {
+      await onCheckoutSale(
+        {
+          txn_id: idem,
+          offline_receipt_ref: offlineRef,
+          customer_id: selectedCustomerId || undefined,
+          customer_gstin: selectedCustomer?.gstin || undefined,
+          seller_state_code: taxProfile?.state_code || sellerStateCode || "27",
+          gst_regime: taxProfile?.gst_regime,
+          enable_round_off: taxProfile?.enable_round_off ?? true,
+          enforce_credit_limit: true,
+          lines: cart.map((c) => ({
+            item_id: c.item.item_id,
+            sku: c.item.sku,
+            name: c.item.name,
+            hsn_code: c.item.hsn_code || "1006",
+            qty_milli: c.qtyMilli,
+            unit_price_paise: c.item.selling_price_paise,
+            discount_paise: computeItemOfferDiscountPaise(c.item, c.qtyMilli),
+            gst_rate_bps: c.item.gst_rate_bps,
+            cess_bps: c.item.cess_bps,
+            tax_inclusive: c.item.tax_inclusive
+          })),
+          payments: {
+            cash_paise: cashPaise,
+            digital_paise: digitalPaise,
+            credit_to_khata_paise: creditPaise
+          }
+        },
+        idem,
+        offlineRef
+      );
+      setLastReceipt({
+        branding,
+        receiptRef: offlineRef,
+        customerName: selectedCustomer?.name,
+        customerPhone: selectedCustomer?.phone,
         lines: cart.map((c) => ({
-          item_id: c.item.item_id,
-          sku: c.item.sku,
           name: c.item.name,
-          hsn_code: c.item.hsn_code || "1006",
-          qty_milli: c.qtyMilli,
-          unit_price_paise: c.item.selling_price_paise,
-          discount_paise: computeItemOfferDiscountPaise(c.item, c.qtyMilli),
-          gst_rate_bps: c.item.gst_rate_bps,
-          tax_inclusive: c.item.tax_inclusive
+          qtyMilli: c.qtyMilli,
+          uom: c.item.uom,
+          unitPricePaise: c.item.selling_price_paise
         })),
-        payments: {
-          cash_paise: cashPaise,
-          digital_paise: digitalPaise,
-          credit_to_khata_paise: creditPaise
-        }
-      },
-      idem,
-      offlineRef
-    );
-    setLastReceipt({
-      branding,
-      receiptRef: offlineRef,
-      customerName: selectedCustomer?.name,
-      customerPhone: selectedCustomer?.phone,
-      lines: cart.map((c) => ({
-        name: c.item.name,
-        qtyMilli: c.qtyMilli,
-        uom: c.item.uom,
-        unitPricePaise: c.item.selling_price_paise
-      })),
-      totalPaise: totals.grand,
-      cashPaise,
-      digitalPaise,
-      creditPaise
-    });
-    setCart([]);
-    setStatus(`Saved receipt ${offlineRef} (${formatPaiseINR(totals.grand)})`);
+        totalPaise: totals.grand,
+        cashPaise,
+        digitalPaise,
+        creditPaise
+      });
+      setCart([]);
+      setStatus(`Saved receipt ${offlineRef} (${formatPaiseINR(totals.grand)})`);
+    } catch (err) {
+      setStatus(err instanceof Error ? err.message : "Failed to save sale");
+    } finally {
+      setBusy(false);
+    }
   }
 
   return (
@@ -244,7 +271,7 @@ export function PosScreen({
         </View>
       )}
 
-      {filtered.slice(0, 6).map((it) => (
+      {filtered.slice(0, 25).map((it) => (
         <View
           key={it.item_id}
           style={{
@@ -408,10 +435,11 @@ export function PosScreen({
         </View>
 
         <TouchableOpacity
+          disabled={busy}
           onPress={() => void submitSale()}
-          style={{ backgroundColor: theme.primary, padding: 12, borderRadius: 8, alignItems: "center" }}
+          style={{ backgroundColor: theme.primary, padding: 12, borderRadius: 8, alignItems: "center", opacity: busy ? 0.6 : 1 }}
         >
-          <Text style={{ color: "#FFF", fontWeight: "700" }}>Finalize Bill (Works Offline)</Text>
+          <Text style={{ color: "#FFF", fontWeight: "700" }}>{busy ? "Finalizing..." : "Finalize Bill (Works Offline)"}</Text>
         </TouchableOpacity>
       </View>
 

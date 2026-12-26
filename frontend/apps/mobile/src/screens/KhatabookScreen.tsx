@@ -40,6 +40,7 @@ export function KhatabookScreen({
   const [mode, setMode] = useState<"GOT" | "GAVE">("GOT");
   const [amountRs, setAmountRs] = useState("");
   const [note, setNote] = useState("");
+  const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState("");
 
   const selectedId =
@@ -69,34 +70,43 @@ export function KhatabookScreen({
   const selectedCustomer = customers.find((c) => c.customer_id === selectedId);
 
   async function submitPayment() {
+    if (busy) return;
     if (!selectedId) {
       setStatus("Select or add a customer first.");
       return;
     }
-    const amountPaise = Math.round(Number(amountRs || 0) * 100);
-    if (amountPaise <= 0) {
+    const parsedRs = Number(amountRs);
+    const amountPaise = Math.round(parsedRs * 100);
+    if (!Number.isFinite(parsedRs) || !Number.isFinite(amountPaise) || amountPaise <= 0) {
       setStatus("Enter a valid amount greater than ₹0.");
       return;
     }
+    setBusy(true);
     const key = generateIdempotencyKey("mkha");
     const isGot = mode === "GOT";
-    await onRecordEntry(
-      {
-        customer_id: selectedId,
-        txn_id: key,
-        direction: isGot ? "CREDIT" : "DEBIT",
-        source_type: isGot ? "PAYMENT_GOT" : "MANUAL_GAVE",
-        amount_paise: amountPaise,
-        payment_mode: isGot ? "CASH" : undefined,
-        notes: note.trim() || (isGot ? "Mobile Payment Collection" : "Mobile Khata Udhaar")
-      },
-      key
-    );
-    setAmountRs("");
-    setNote("");
-    setStatus(
-      `${isGot ? "Payment Got (-Due)" : "Udhaar Given (+Due)"}: ${formatPaiseINR(amountPaise)} for ${selectedCustomer?.name || "customer"}`
-    );
+    try {
+      await onRecordEntry(
+        {
+          customer_id: selectedId,
+          txn_id: key,
+          direction: isGot ? "CREDIT" : "DEBIT",
+          source_type: isGot ? "PAYMENT_GOT" : "MANUAL_GAVE",
+          amount_paise: amountPaise,
+          payment_mode: isGot ? "CASH" : undefined,
+          notes: note.trim() || (isGot ? "Mobile Payment Collection" : "Mobile Khata Udhaar")
+        },
+        key
+      );
+      setAmountRs("");
+      setNote("");
+      setStatus(
+        `${isGot ? "Payment Got (-Due)" : "Udhaar Given (+Due)"}: ${formatPaiseINR(amountPaise)} for ${selectedCustomer?.name || "customer"}`
+      );
+    } catch (err) {
+      setStatus(err instanceof Error ? err.message : "Failed to save Khata entry");
+    } finally {
+      setBusy(false);
+    }
   }
 
   return (
@@ -169,11 +179,12 @@ export function KhatabookScreen({
           style={{ borderWidth: 1, borderColor: "#E2E8F0", padding: 8, borderRadius: 6, marginBottom: 8 }}
         />
         <TouchableOpacity
+          disabled={busy}
           onPress={() => void submitPayment()}
-          style={{ backgroundColor: theme.primary, padding: 10, borderRadius: 6, alignItems: "center" }}
+          style={{ backgroundColor: theme.primary, padding: 10, borderRadius: 6, alignItems: "center", opacity: busy ? 0.6 : 1 }}
         >
           <Text style={{ color: "#FFF", fontWeight: "700" }}>
-            {mode === "GOT" ? "Record Payment Got" : "Record Udhaar Given"}
+            {busy ? "Saving..." : mode === "GOT" ? "Record Payment Got" : "Record Udhaar Given"}
           </Text>
         </TouchableOpacity>
       </View>
@@ -203,7 +214,9 @@ export function KhatabookScreen({
           <TouchableOpacity
             onPress={() => {
               const msg = encodeURIComponent(`Reminder from ${branding.companyName}: Due balance ${formatPaiseINR(c.current_balance_paise)}`);
-              void Linking.openURL(`https://wa.me/91${c.phone}?text=${msg}`);
+              const digits = c.phone.replace(/\D/g, "");
+              const waPhone = digits.length === 10 ? `91${digits}` : digits;
+              void Linking.openURL(`https://wa.me/${waPhone}?text=${msg}`);
             }}
             style={{ marginTop: 6 }}
           >

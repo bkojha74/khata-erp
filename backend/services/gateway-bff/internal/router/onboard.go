@@ -56,6 +56,7 @@ type onboardReq struct {
 	GSTRegime    string `json:"gst_regime,omitempty"`
 	Domain       string `json:"custom_domain,omitempty"`
 	ShopImageURL string `json:"shop_image_url,omitempty"`
+	DeviceID     string `json:"device_id,omitempty"`
 }
 
 type tenantSummary struct {
@@ -419,11 +420,15 @@ func handleOnboardClient(cfg Config) http.HandlerFunc {
 		}
 
 		// 4. Issue active session via login
+		devID := strings.TrimSpace(in.DeviceID)
+		if devID == "" {
+			devID = "web-onboard"
+		}
 		code, loginBody, err := callServiceJSON(r.Context(), client, http.MethodPost, iamBase+"/api/v1/auth/login", map[string]any{
 			"identifier":  in.Email,
 			"password":    in.Password,
 			"tenant_code": tenResp.TenantCode,
-			"device_id":   "web-onboard",
+			"device_id":   devID,
 		}, nil, cfg.InternalSecret)
 		if err != nil || code >= 300 {
 			forwardError(w, code, loginBody, err)
@@ -437,6 +442,7 @@ func handleOnboardClient(cfg Config) http.HandlerFunc {
 		}
 		out["tenant_id"] = tenResp.TenantID
 		out["tenant_code"] = tenResp.TenantCode
+		out["device_id"] = devID
 
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusCreated)

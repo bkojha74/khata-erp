@@ -100,7 +100,8 @@ export function AuthScreen({ initialGatewayUrl, onAuthenticated }: AuthScreenPro
         postal_code: postalCode.trim() || undefined,
         gstin: gstin.trim() || undefined,
         gst_regime: "REGULAR",
-        shop_image_url: shopImageUrl.trim() || undefined
+        shop_image_url: shopImageUrl.trim() || undefined,
+        device_id: "mobile-expo"
       });
       await onAuthenticated(
         sess,

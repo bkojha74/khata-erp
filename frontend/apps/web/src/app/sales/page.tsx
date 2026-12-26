@@ -9,10 +9,11 @@ import {
   type SaleInvoice
 } from "@khata/shared-types";
 import { ErpAppShell } from "../../components/ErpAppShell";
+import { InvoiceReceiptModal } from "../../components/InvoiceReceiptModal";
 import { useAuth } from "../../context/AuthContext";
 
 export default function SalesPage() {
-  const { api, session, branding } = useAuth();
+  const { api, session, branding, taxProfile } = useAuth();
   const [sales, setSales] = useState<SaleInvoice[]>([]);
   const [conflicts, setConflicts] = useState<OfflineConflict[]>([]);
   const [selectedInvoice, setSelectedInvoice] = useState<SaleInvoice | null>(null);
@@ -299,70 +300,12 @@ export default function SalesPage() {
       </div>
 
       {receiptInvoice && (
-        <div
-          className="kh-print-sheet"
-          style={{
-            position: "fixed",
-            inset: 0,
-            background: "rgba(15, 23, 42, 0.45)",
-            display: "grid",
-            placeItems: "center",
-            padding: 16,
-            zIndex: 60
-          }}
-        >
-          <div className="kh-card kh-print-sheet" style={{ width: "100%", maxWidth: 460, padding: 20, background: "#fff" }}>
-            <div style={{ textAlign: "center", borderBottom: "1px dashed #cbd5e1", paddingBottom: 10, marginBottom: 10 }}>
-              <div style={{ fontWeight: 800, fontSize: 18 }}>{branding.companyName}</div>
-              {branding.invoiceHeader && <div style={{ fontSize: 12, color: "var(--brand-muted)" }}>{branding.invoiceHeader}</div>}
-              <div style={{ fontSize: 12, marginTop: 4 }}>
-                Tax Invoice: <strong>{receiptInvoice.invoice_number}</strong> • Date: {receiptInvoice.business_date}
-              </div>
-              {receiptInvoice.offline_receipt_ref && (
-                <div style={{ fontSize: 11, color: "var(--brand-muted)", marginTop: 2 }}>
-                  Mobile Ref: {receiptInvoice.offline_receipt_ref}
-                </div>
-              )}
-            </div>
-            <table className="kh-table" style={{ marginBottom: 10 }}>
-              <thead>
-                <tr>
-                  <th>Item</th>
-                  <th>Qty</th>
-                  <th>Tax</th>
-                  <th>Total</th>
-                </tr>
-              </thead>
-              <tbody>
-                {receiptInvoice.lines.map((l, i) => (
-                  <tr key={`${l.item_id}-${i}`}>
-                    <td>{l.name}</td>
-                    <td>{formatMilliQty(l.qty_milli)}</td>
-                    <td>{formatPaiseINR(l.cgst_paise + l.sgst_paise + l.igst_paise)}</td>
-                    <td>{formatPaiseINR(l.line_total_paise)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-            <div style={{ fontSize: 13, lineHeight: 1.7, borderTop: "1px dashed #cbd5e1", paddingTop: 8 }}>
-              <div>Taxable: {formatPaiseINR(receiptInvoice.taxable_total_paise)} | GST: {formatPaiseINR(receiptInvoice.tax_total_paise)}</div>
-              <div style={{ fontWeight: 800, fontSize: 15 }}>Grand Total: {formatPaiseINR(receiptInvoice.grand_total_paise)}</div>
-              <div style={{ fontSize: 12, color: "var(--brand-muted)" }}>
-                Cash: {formatPaiseINR(receiptInvoice.payments.cash_paise)} | Digital: {formatPaiseINR(receiptInvoice.payments.digital_paise)} | Khata Credit:{" "}
-                {formatPaiseINR(receiptInvoice.payments.credit_to_khata_paise)}
-              </div>
-              {branding.invoiceFooter && <div style={{ textAlign: "center", marginTop: 8, fontSize: 11 }}>{branding.invoiceFooter}</div>}
-            </div>
-            <div className="no-print" style={{ display: "flex", justifyContent: "flex-end", gap: 8, marginTop: 14 }}>
-              <button className="kh-btn kh-btn-secondary" onClick={() => setReceiptInvoice(null)}>
-                Close
-              </button>
-              <button className="kh-btn" onClick={() => window.print()}>
-                Print / Save PDF
-              </button>
-            </div>
-          </div>
-        </div>
+        <InvoiceReceiptModal
+          invoice={receiptInvoice}
+          branding={branding}
+          taxProfile={taxProfile}
+          onClose={() => setReceiptInvoice(null)}
+        />
       )}
     </ErpAppShell>
   );
