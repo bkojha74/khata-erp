@@ -102,7 +102,7 @@ func cleanObjectKey(k string) (string, error) {
 	return k, nil
 }
 
-func (m *MultiMediaStore) Upload(ctx context.Context, objectKey, contentType string, data []byte, publicBaseHint string) (MediaUploadResult, error) {
+func (m *MultiMediaStore) Upload(ctx context.Context, objectKey, declaredContentType string, data []byte, publicBaseHint string) (MediaUploadResult, error) {
 	key, err := cleanObjectKey(objectKey)
 	if err != nil {
 		return MediaUploadResult{}, err
@@ -111,11 +111,13 @@ func (m *MultiMediaStore) Upload(ctx context.Context, objectKey, contentType str
 	if err != nil {
 		return MediaUploadResult{}, err
 	}
-	contentType = ct
+	if ct == "" {
+		ct = declaredContentType
+	}
 
 	// 1. S3-compatible object store (Cloudflare R2 / AWS S3 + CloudFront)
 	if m.S3Bucket != "" && m.S3AccessKey != "" && m.S3SecretKey != "" {
-		if err := m.uploadS3(ctx, key, contentType, data); err != nil {
+		if err := m.uploadS3(ctx, key, ct, data); err != nil {
 			return MediaUploadResult{}, err
 		}
 		pubURL := ""
@@ -129,7 +131,7 @@ func (m *MultiMediaStore) Upload(ctx context.Context, objectKey, contentType str
 		return MediaUploadResult{
 			URL:         pubURL,
 			ObjectKey:   key,
-			ContentType: contentType,
+			ContentType: ct,
 			SizeBytes:   int64(len(data)),
 			Provider:    "s3-cdn",
 		}, nil
@@ -142,7 +144,7 @@ func (m *MultiMediaStore) Upload(ctx context.Context, objectKey, contentType str
 			client = NewGCSHTTPClient()
 		}
 		gcsObj := "media/" + key
-		if _, err := client.UploadObject(ctx, m.GCSBucket, gcsObj, contentType, data); err != nil {
+		if _, err := client.UploadObject(ctx, m.GCSBucket, gcsObj, ct, data); err != nil {
 			return MediaUploadResult{}, err
 		}
 		pubURL := fmt.Sprintf("https://storage.googleapis.com/%s/%s", m.GCSBucket, gcsObj)
@@ -152,7 +154,7 @@ func (m *MultiMediaStore) Upload(ctx context.Context, objectKey, contentType str
 		return MediaUploadResult{
 			URL:         pubURL,
 			ObjectKey:   key,
-			ContentType: contentType,
+			ContentType: ct,
 			SizeBytes:   int64(len(data)),
 			Provider:    "gcs-cdn",
 		}, nil
@@ -166,7 +168,7 @@ func (m *MultiMediaStore) Upload(ctx context.Context, objectKey, contentType str
 	if err := os.WriteFile(fullPath, data, 0o640); err != nil {
 		return MediaUploadResult{}, err
 	}
-	_ = os.WriteFile(fullPath+".ct", []byte(contentType), 0o640)
+	_ = os.WriteFile(fullPath+".ct", []byte(ct), 0o640)
 
 	base := m.CDNBaseURL
 	if base == "" {
@@ -178,7 +180,7 @@ func (m *MultiMediaStore) Upload(ctx context.Context, objectKey, contentType str
 	return MediaUploadResult{
 		URL:         base + "/" + key,
 		ObjectKey:   key,
-		ContentType: contentType,
+		ContentType: ct,
 		SizeBytes:   int64(len(data)),
 		Provider:    "local",
 	}, nil

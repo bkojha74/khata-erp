@@ -406,8 +406,6 @@ export function ErpAppShell({
             </button>
           </div>
         )}
-          </div>
-        )}
 
         <header className="kh-page-header">
           <div>
