@@ -16,6 +16,9 @@ export default function StoreOrdersPage() {
   const { api, session, branding, taxProfile } = useAuth();
   const [orders, setOrders] = useState<CustomerOrder[]>([]);
   const [filter, setFilter] = useState<"ALL" | "ACTIVE" | "READY" | "DONE">("ALL");
+  const [searchQ, setSearchQ] = useState("");
+  const [dateFilter, setDateFilter] = useState("");
+  const [fulfillmentFilter, setFulfillmentFilter] = useState<"ALL" | "DELIVERY" | "PICKUP">("ALL");
   const [extraDiscRs, setExtraDiscRs] = useState<Record<string, string>>({});
   const [discNote, setDiscNote] = useState<Record<string, string>>({});
   const [payModeByOrder, setPayModeByOrder] = useState<Record<string, "CASH" | "DIGITAL">>({});
@@ -38,13 +41,24 @@ export default function StoreOrdersPage() {
   }, [load]);
 
   const filtered = useMemo(() => {
+    const q = searchQ.trim().toLowerCase();
     return orders.filter((o) => {
-      if (filter === "ACTIVE") return o.status === "PLACED" || o.status === "PACKING";
-      if (filter === "READY") return o.status === "INVOICED" || o.status === "OUT_FOR_DELIVERY" || o.status === "READY_FOR_PICKUP";
-      if (filter === "DONE") return o.status === "DELIVERED" || o.status === "PICKED_UP";
+      if (filter === "ACTIVE" && !(o.status === "PLACED" || o.status === "PACKING")) return false;
+      if (filter === "READY" && !(o.status === "INVOICED" || o.status === "OUT_FOR_DELIVERY" || o.status === "READY_FOR_PICKUP")) return false;
+      if (filter === "DONE" && !(o.status === "DELIVERED" || o.status === "PICKED_UP")) return false;
+      if (fulfillmentFilter !== "ALL" && o.fulfillment_type !== fulfillmentFilter) return false;
+      if (dateFilter && !(o.created_at || "").startsWith(dateFilter)) return false;
+      if (q) {
+        const hit =
+          o.order_number.toLowerCase().includes(q) ||
+          o.customer_name.toLowerCase().includes(q) ||
+          o.customer_phone.toLowerCase().includes(q) ||
+          (o.invoice_number || "").toLowerCase().includes(q);
+        if (!hit) return false;
+      }
       return true;
     });
-  }, [orders, filter]);
+  }, [orders, filter, fulfillmentFilter, dateFilter, searchQ]);
 
   async function changeStatus(ord: CustomerOrder, nextStatus: string, notes?: string) {
     setBusyId(ord.order_id);
@@ -99,9 +113,35 @@ export default function StoreOrdersPage() {
             Gather ordered items, apply item/amount offers, generate GST invoice, and complete doorstep delivery or shop counter pickup
           </div>
         </div>
-        <button type="button" className="kh-btn kh-btn-secondary" onClick={() => void load()}>
-          Refresh Orders
-        </button>
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+          <input
+            className="kh-input"
+            style={{ width: 200 }}
+            placeholder="Search order # / customer / phone..."
+            value={searchQ}
+            onChange={(e) => setSearchQ(e.target.value)}
+          />
+          <input
+            type="date"
+            className="kh-input"
+            style={{ width: 145 }}
+            value={dateFilter}
+            onChange={(e) => setDateFilter(e.target.value)}
+          />
+          <select
+            className="kh-select"
+            style={{ width: 150 }}
+            value={fulfillmentFilter}
+            onChange={(e) => setFulfillmentFilter(e.target.value as "ALL" | "DELIVERY" | "PICKUP")}
+          >
+            <option value="ALL">All Fulfillment</option>
+            <option value="DELIVERY">Doorstep Delivery</option>
+            <option value="PICKUP">Shop Pickup</option>
+          </select>
+          <button type="button" className="kh-btn kh-btn-secondary" onClick={() => void load()}>
+            Refresh Orders
+          </button>
+        </div>
       </div>
 
       {msg && (

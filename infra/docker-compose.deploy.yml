@@ -20,6 +20,7 @@ services:
       INTERNAL_AUTH_SECRET: ${INTERNAL_AUTH_SECRET}
       HMAC_BLIND_INDEX_KEY: ${HMAC_BLIND_INDEX_KEY}
       MONGODB_URI: ${MONGODB_URI:-}
+      SALES_SERVICE_URL: "http://sales-service:8084"
       AUDIT_SERVICE_URL: "http://audit-service:8087"
       GCP_PROJECT_ID: ${GCP_PROJECT_ID:-}
     ports:
@@ -57,6 +58,7 @@ services:
       INTERNAL_AUTH_SECRET: ${INTERNAL_AUTH_SECRET}
       HMAC_BLIND_INDEX_KEY: ${HMAC_BLIND_INDEX_KEY}
       MONGODB_URI: ${MONGODB_URI:-}
+      SALES_SERVICE_URL: "http://sales-service:8084"
       AUDIT_SERVICE_URL: "http://audit-service:8087"
       GCP_PROJECT_ID: ${GCP_PROJECT_ID:-}
     restart: unless-stopped
@@ -72,6 +74,7 @@ services:
       INTERNAL_AUTH_SECRET: ${INTERNAL_AUTH_SECRET}
       HMAC_BLIND_INDEX_KEY: ${HMAC_BLIND_INDEX_KEY}
       MONGODB_URI: ${MONGODB_URI:-}
+      SALES_SERVICE_URL: "http://sales-service:8084"
       AUDIT_SERVICE_URL: "http://audit-service:8087"
       GCP_PROJECT_ID: ${GCP_PROJECT_ID:-}
     restart: unless-stopped

@@ -15,6 +15,7 @@ import (
 	"github.com/khata-erp/backend/pkg/idempotency"
 	"github.com/khata-erp/backend/pkg/outbox"
 	"github.com/khata-erp/backend/pkg/telemetry"
+	"github.com/khata-erp/backend/services/khatabook-service/internal/adapters/clients"
 	grpcadapter "github.com/khata-erp/backend/services/khatabook-service/internal/adapters/grpc"
 	httpadapter "github.com/khata-erp/backend/services/khatabook-service/internal/adapters/http"
 	"github.com/khata-erp/backend/services/khatabook-service/internal/adapters/memory"
@@ -79,6 +80,9 @@ func main() {
 	outbox.StartRelayLoop(relayCtx, 2*time.Second, 50, outbox.NewRelay(obStore, broker), logger)
 
 	svc := application.NewService(repo, seq, audPub, obStore).WithTxRunner(txRunner).WithBlindIndexKey(secrets.BlindIndexKey)
+	if salesURL := os.Getenv("SALES_SERVICE_URL"); salesURL != "" {
+		svc.WithSalesClient(clients.NewHTTPSalesShiftClient(salesURL, secrets.InternalAuthSecret))
+	}
 
 	grpcPort := os.Getenv("GRPC_PORT")
 	if grpcPort == "" {

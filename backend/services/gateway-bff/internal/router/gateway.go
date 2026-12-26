@@ -209,6 +209,7 @@ func NewGatewayHandler(cfg Config, tm *auth.TokenManager, rev auth.RevocationChe
 	// Inventory, Suppliers & Purchases
 	mux.Handle("/api/v1/inventory/", protect(invProxy))
 	mux.Handle("/api/v1/suppliers", protect(invProxy))
+	mux.Handle("/api/v1/suppliers/", protect(invProxy))
 	mux.Handle("/api/v1/purchases", protectIdem(invProxy))
 
 	// Public storefront discovery & customer order routes

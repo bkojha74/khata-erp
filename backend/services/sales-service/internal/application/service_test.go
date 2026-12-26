@@ -200,3 +200,26 @@ func TestSales_NegativePaymentAndRepeatedPartialReturnGuards(t *testing.T) {
 		t.Fatalf("expected ErrInvalidReturn when cumulative return exceeds original qty, got %v", err)
 	}
 }
+
+func TestSales_ShiftCashAdjustmentRecalculatesExpectedCash(t *testing.T) {
+	ctx := tenant.WithContext(context.Background(), tenant.SecurityContext{
+		TenantID: "ten_shift", BranchID: "br_1", ActorID: "cashier_1", RoleName: "CASHIER",
+	})
+	aud := audit.NewMemoryPublisher()
+	svc := application.NewService(memory.NewRepo(), &stubInv{}, &stubKha{}, db.NewMemorySequenceGenerator(), aud, outbox.NewMemoryStore())
+	sh, err := svc.OpenShift(ctx, 100000)
+	if err != nil || sh.ExpectedCashPaise != 100000 {
+		t.Fatalf("open shift failed: %+v err=%v", sh, err)
+	}
+	sh, updated, err := svc.ApplyShiftCashAdjustment(ctx, application.ShiftCashAdjustmentInput{
+		CashKhataCollectedPaise: 25000,
+		CashDrawerExpensesPaise: 5000,
+	})
+	if err != nil || !updated || sh.CashKhataCollectedPaise != 25000 || sh.CashDrawerExpensesPaise != 5000 || sh.ExpectedCashPaise != 120000 {
+		t.Fatalf("unexpected adjusted shift: %+v updated=%v err=%v", sh, updated, err)
+	}
+	closed, err := svc.CloseShift(ctx, sh.ShiftID, 120000)
+	if err != nil || closed.VariancePaise != 0 {
+		t.Fatalf("close shift failed: %+v err=%v", closed, err)
+	}
+}

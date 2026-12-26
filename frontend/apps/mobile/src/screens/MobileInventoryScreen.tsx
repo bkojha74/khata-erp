@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { Image, ScrollView, Text, TextInput, TouchableOpacity, View } from "react-native";
+import { Image, Modal, ScrollView, Text, TextInput, TouchableOpacity, View } from "react-native";
 import { ErpApiClient } from "@khata/api-client";
 import {
   formatItemOfferLabel,
@@ -12,6 +12,7 @@ import {
   type TenantBranding
 } from "@khata/shared-types";
 import { buildThemeTokens } from "@khata/theme-tokens";
+import { MobileImagePickerField } from "../components/MobileImagePickerField";
 
 export function MobileInventoryScreen({
   api,
@@ -29,6 +30,7 @@ export function MobileInventoryScreen({
   const theme = buildThemeTokens(branding);
   const [showAdd, setShowAdd] = useState(false);
   const [sku, setSku] = useState("");
+  const [barcode, setBarcode] = useState("");
   const [name, setName] = useState("");
   const [uom, setUom] = useState("pcs");
   const [priceRs, setPriceRs] = useState("100");
@@ -38,9 +40,80 @@ export function MobileInventoryScreen({
   const [offerLabel, setOfferLabel] = useState("");
   const [offerPct, setOfferPct] = useState("0");
   const [imageUrl, setImageUrl] = useState("");
+  const [editing, setEditing] = useState<InventoryItem | null>(null);
+  const [editName, setEditName] = useState("");
+  const [editBarcode, setEditBarcode] = useState("");
+  const [editCategory, setEditCategory] = useState("");
+  const [editUom, setEditUom] = useState("pcs");
+  const [editHsn, setEditHsn] = useState("");
+  const [editPriceRs, setEditPriceRs] = useState("0");
+  const [editCostRs, setEditCostRs] = useState("0");
+  const [editReorderQty, setEditReorderQty] = useState("5");
+  const [editGstBps, setEditGstBps] = useState("500");
+  const [editOfferLabel, setEditOfferLabel] = useState("");
+  const [editOfferPct, setEditOfferPct] = useState("0");
+  const [editOfferFlatRs, setEditOfferFlatRs] = useState("0");
+  const [editImageUrl, setEditImageUrl] = useState("");
+  const [editActive, setEditActive] = useState(true);
   const [search, setSearch] = useState("");
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState("");
+
+  function openEditModal(it: InventoryItem) {
+    setEditing(it);
+    setEditName(it.name);
+    setEditBarcode(it.barcode || "");
+    setEditCategory(it.category || "General");
+    setEditUom(it.uom || "pcs");
+    setEditHsn(it.hsn_code || "1006");
+    setEditPriceRs(String((it.selling_price_paise || 0) / 100));
+    setEditCostRs(String((it.wac_cost_paise || 0) / 100));
+    setEditReorderQty(String((it.reorder_level_milli || 0) / 1000));
+    setEditGstBps(String(it.gst_rate_bps ?? 500));
+    setEditOfferLabel(it.offer_label || "");
+    setEditOfferPct(String((it.offer_discount_bps || 0) / 100));
+    setEditOfferFlatRs(String((it.offer_discount_paise || 0) / 100));
+    setEditImageUrl(it.image_url || "");
+    setEditActive(it.active ?? true);
+  }
+
+  async function handleSaveEdit() {
+    if (!editing || !editName.trim()) {
+      setMsg("Item Name is required.");
+      return;
+    }
+    setBusy(true);
+    setMsg("");
+    try {
+      const updated = await api.updateItem(
+        editing.item_id,
+        {
+          name: editName.trim(),
+          barcode: editBarcode.trim() || undefined,
+          category: editCategory.trim() || "General",
+          uom: editUom.trim() || "pcs",
+          hsn_code: editHsn.trim() || "1006",
+          gst_rate_bps: Number(editGstBps || 0),
+          selling_price_paise: Math.round(Math.max(0, Number(editPriceRs || 0)) * 100),
+          wac_cost_paise: Math.round(Math.max(0, Number(editCostRs || 0)) * 100),
+          reorder_level_milli: Math.round(Math.max(0, Number(editReorderQty || 0)) * 1000),
+          offer_label: editOfferLabel.trim(),
+          offer_discount_bps: Math.round(Math.max(0, Number(editOfferPct || 0)) * 100),
+          offer_discount_paise: Math.round(Math.max(0, Number(editOfferFlatRs || 0)) * 100),
+          image_url: editImageUrl.trim(),
+          active: editActive
+        },
+        generateIdempotencyKey("medtitm")
+      );
+      setEditing(null);
+      setMsg(`Updated "${updated.name}" (${updated.sku}).`);
+      await onSynced();
+    } catch (err) {
+      setMsg(err instanceof Error ? err.message : "Failed to update SKU");
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function handleCreateItem() {
     if (!sku.trim() || !name.trim()) {
@@ -53,6 +126,7 @@ export function MobileInventoryScreen({
       const created = await api.createItem(
         {
           sku: sku.trim(),
+          barcode: barcode.trim() || undefined,
           name: name.trim(),
           category: "General",
           uom: uom.trim() || "pcs",
@@ -71,6 +145,7 @@ export function MobileInventoryScreen({
         generateIdempotencyKey("mitm")
       );
       setSku("");
+      setBarcode("");
       setName("");
       setOfferLabel("");
       setOfferPct("0");
@@ -145,6 +220,12 @@ export function MobileInventoryScreen({
             placeholder="Item Name *"
             style={{ borderWidth: 1, borderColor: "#CBD5E1", borderRadius: 6, padding: 8 }}
           />
+          <TextInput
+            value={barcode}
+            onChangeText={setBarcode}
+            placeholder="Barcode / EAN (optional)"
+            style={{ borderWidth: 1, borderColor: "#CBD5E1", borderRadius: 6, padding: 8 }}
+          />
           <View style={{ flexDirection: "row", gap: 8 }}>
             <TextInput
               value={uom}
@@ -198,12 +279,11 @@ export function MobileInventoryScreen({
               style={{ flex: 1, borderWidth: 1, borderColor: "#CBD5E1", borderRadius: 6, padding: 8 }}
             />
           </View>
-          <TextInput
+          <MobileImagePickerField
+            label="Item Image (optional — uploaded to CDN)"
             value={imageUrl}
-            onChangeText={setImageUrl}
-            autoCapitalize="none"
-            placeholder="Item Image CDN URL (optional)"
-            style={{ borderWidth: 1, borderColor: "#CBD5E1", borderRadius: 6, padding: 8 }}
+            onChange={setImageUrl}
+            onUpload={(blob) => api.uploadMedia(blob, "items")}
           />
           <TouchableOpacity
             disabled={busy}
@@ -259,6 +339,13 @@ export function MobileInventoryScreen({
               <View style={{ flexDirection: "row", gap: 6 }}>
                 <TouchableOpacity
                   disabled={busy}
+                  onPress={() => openEditModal(it)}
+                  style={{ backgroundColor: "#E2E8F0", paddingHorizontal: 10, paddingVertical: 6, borderRadius: 6 }}
+                >
+                  <Text style={{ color: "#1E293B", fontWeight: "700" }}>Edit</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  disabled={busy}
                   onPress={() => void quickAdjust(it, -1000)}
                   style={{ backgroundColor: "#FEE2E2", paddingHorizontal: 10, paddingVertical: 6, borderRadius: 6 }}
                 >
@@ -276,6 +363,128 @@ export function MobileInventoryScreen({
           );
         })}
       </View>
+
+      <Modal visible={Boolean(editing)} animationType="slide" transparent>
+        <View style={{ flex: 1, backgroundColor: "rgba(15,23,42,0.5)", justifyContent: "center", padding: 16 }}>
+          <ScrollView style={{ backgroundColor: "#FFF", borderRadius: 12, padding: 16, maxHeight: "88%" }}>
+            <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
+              <Text style={{ fontSize: 16, fontWeight: "700" }}>Edit Item — {editing?.sku}</Text>
+              <TouchableOpacity onPress={() => setEditing(null)}>
+                <Text style={{ fontWeight: "700", color: "#475569" }}>Close</Text>
+              </TouchableOpacity>
+            </View>
+            <View style={{ gap: 8, paddingBottom: 20 }}>
+              <TextInput
+                value={editName}
+                onChangeText={setEditName}
+                placeholder="Item Name *"
+                style={{ borderWidth: 1, borderColor: "#CBD5E1", borderRadius: 6, padding: 8 }}
+              />
+              <View style={{ flexDirection: "row", gap: 8 }}>
+                <TextInput
+                  value={editBarcode}
+                  onChangeText={setEditBarcode}
+                  placeholder="Barcode / EAN"
+                  style={{ flex: 1, borderWidth: 1, borderColor: "#CBD5E1", borderRadius: 6, padding: 8 }}
+                />
+                <TextInput
+                  value={editCategory}
+                  onChangeText={setEditCategory}
+                  placeholder="Category"
+                  style={{ flex: 1, borderWidth: 1, borderColor: "#CBD5E1", borderRadius: 6, padding: 8 }}
+                />
+              </View>
+              <View style={{ flexDirection: "row", gap: 8 }}>
+                <TextInput
+                  value={editUom}
+                  onChangeText={setEditUom}
+                  placeholder="UOM (pcs/kg)"
+                  style={{ flex: 1, borderWidth: 1, borderColor: "#CBD5E1", borderRadius: 6, padding: 8 }}
+                />
+                <TextInput
+                  value={editHsn}
+                  onChangeText={setEditHsn}
+                  placeholder="HSN Code"
+                  style={{ flex: 1, borderWidth: 1, borderColor: "#CBD5E1", borderRadius: 6, padding: 8 }}
+                />
+                <TextInput
+                  value={editGstBps}
+                  onChangeText={setEditGstBps}
+                  keyboardType="numeric"
+                  placeholder="GST bps"
+                  style={{ flex: 1, borderWidth: 1, borderColor: "#CBD5E1", borderRadius: 6, padding: 8 }}
+                />
+              </View>
+              <View style={{ flexDirection: "row", gap: 8 }}>
+                <TextInput
+                  value={editPriceRs}
+                  onChangeText={setEditPriceRs}
+                  keyboardType="numeric"
+                  placeholder="Sale INR"
+                  style={{ flex: 1, borderWidth: 1, borderColor: "#CBD5E1", borderRadius: 6, padding: 8 }}
+                />
+                <TextInput
+                  value={editCostRs}
+                  onChangeText={setEditCostRs}
+                  keyboardType="numeric"
+                  placeholder="WAC INR"
+                  style={{ flex: 1, borderWidth: 1, borderColor: "#CBD5E1", borderRadius: 6, padding: 8 }}
+                />
+                <TextInput
+                  value={editReorderQty}
+                  onChangeText={setEditReorderQty}
+                  keyboardType="numeric"
+                  placeholder="Reorder"
+                  style={{ flex: 1, borderWidth: 1, borderColor: "#CBD5E1", borderRadius: 6, padding: 8 }}
+                />
+              </View>
+              <View style={{ flexDirection: "row", gap: 8 }}>
+                <TextInput
+                  value={editOfferLabel}
+                  onChangeText={setEditOfferLabel}
+                  placeholder="Offer Label"
+                  style={{ flex: 2, borderWidth: 1, borderColor: "#CBD5E1", borderRadius: 6, padding: 8 }}
+                />
+                <TextInput
+                  value={editOfferPct}
+                  onChangeText={setEditOfferPct}
+                  keyboardType="numeric"
+                  placeholder="Offer %"
+                  style={{ flex: 1, borderWidth: 1, borderColor: "#CBD5E1", borderRadius: 6, padding: 8 }}
+                />
+                <TextInput
+                  value={editOfferFlatRs}
+                  onChangeText={setEditOfferFlatRs}
+                  keyboardType="numeric"
+                  placeholder="Flat INR"
+                  style={{ flex: 1, borderWidth: 1, borderColor: "#CBD5E1", borderRadius: 6, padding: 8 }}
+                />
+              </View>
+              <MobileImagePickerField
+                label="Item Image"
+                value={editImageUrl}
+                onChange={setEditImageUrl}
+                onUpload={(blob) => api.uploadMedia(blob, "items")}
+              />
+              <TouchableOpacity
+                onPress={() => setEditActive((v) => !v)}
+                style={{ backgroundColor: editActive ? "#DCFCE7" : "#FEE2E2", padding: 9, borderRadius: 6, alignItems: "center" }}
+              >
+                <Text style={{ fontWeight: "700", fontSize: 12, color: editActive ? "#166534" : "#991B1B" }}>
+                  Status: {editActive ? "ACTIVE SKU (tap to deactivate)" : "INACTIVE SKU (tap to activate)"}
+                </Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                disabled={busy}
+                onPress={() => void handleSaveEdit()}
+                style={{ backgroundColor: theme.primary, padding: 12, borderRadius: 8, alignItems: "center" }}
+              >
+                <Text style={{ color: "#FFF", fontWeight: "700" }}>{busy ? "Saving..." : "Save Item Changes"}</Text>
+              </TouchableOpacity>
+            </View>
+          </ScrollView>
+        </View>
+      </Modal>
     </ScrollView>
   );
 }

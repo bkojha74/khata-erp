@@ -148,6 +148,7 @@ func (s *Service) CreateCustomerOrder(ctx context.Context, in CreateOrderInput) 
 	if err := or.SaveOrder(ctx, ord); err != nil {
 		return domain.CustomerOrder{}, err
 	}
+	s.emitAudit(ctx, "ORDER_PLACED", "customer_order", ord.OrderID, ord.OrderNumber, nil, ord)
 	return ord, nil
 }
 
@@ -229,6 +230,7 @@ func (s *Service) UpdateCustomerOrderStatus(ctx context.Context, orderID string,
 	if err := or.SaveOrder(ctx, ord); err != nil {
 		return domain.CustomerOrder{}, err
 	}
+	s.emitAudit(ctx, "ORDER_STATUS_UPDATED", "customer_order", ord.OrderID, ord.OrderNumber, nil, ord)
 	return ord, nil
 }
 
@@ -326,5 +328,6 @@ func (s *Service) InvoiceCustomerOrder(ctx context.Context, orderID string, in I
 	if err := or.SaveOrder(ctx, ord); err != nil {
 		return domain.CustomerOrder{}, inv, err
 	}
+	s.emitAudit(ctx, "ORDER_INVOICED", "customer_order", ord.OrderID, inv.TxnID, nil, map[string]any{"order": ord, "invoice_id": inv.InvoiceID})
 	return ord, inv, nil
 }

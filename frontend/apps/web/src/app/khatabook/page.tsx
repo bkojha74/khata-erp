@@ -27,9 +27,16 @@ export default function KhatabookPage() {
   const [newLimitRs, setNewLimitRs] = useState("5000");
 
   const [entryType, setEntryType] = useState("PAYMENT_IN");
+  const [paymentMode, setPaymentMode] = useState<"CASH" | "UPI" | "BANK_TRANSFER">("CASH");
   const [amountRs, setAmountRs] = useState("");
   const [note, setNote] = useState("");
   const [channel, setChannel] = useState<"WHATSAPP" | "SMS" | "EMAIL">("WHATSAPP");
+  const [editingCustomer, setEditingCustomer] = useState(false);
+  const [editName, setEditName] = useState("");
+  const [editPhone, setEditPhone] = useState("");
+  const [editGstin, setEditGstin] = useState("");
+  const [editStateCode, setEditStateCode] = useState("27");
+  const [editLimitRs, setEditLimitRs] = useState("0");
   const [msg, setMsg] = useState("");
 
   const loadCustomers = useCallback(async () => {
@@ -93,7 +100,7 @@ export default function KhatabookPage() {
           direction: isDebit ? "DEBIT" : "CREDIT",
           source_type: entryType,
           amount_paise: Math.round(Number(amountRs) * 100),
-          payment_mode: entryType === "PAYMENT_IN" ? "CASH" : undefined,
+          payment_mode: entryType === "PAYMENT_IN" ? paymentMode : undefined,
           notes: note
         },
         generateIdempotencyKey("kha")
@@ -115,6 +122,39 @@ export default function KhatabookPage() {
     if (toDate) qs.set("to", toDate);
     const blob = await api.downloadBlob(`/api/v1/khatabook/customers/${selected.customer_id}/statement.pdf?${qs.toString()}`);
     downloadBlob(blob, `statement-${selected.name}.pdf`);
+  }
+
+  function openCustomerEdit(c: Customer) {
+    setEditName(c.name);
+    setEditPhone(c.phone);
+    setEditGstin(c.gstin || "");
+    setEditStateCode(c.state_code || "27");
+    setEditLimitRs(String((c.credit_limit_paise || 0) / 100));
+    setEditingCustomer(true);
+  }
+
+  async function handleSaveCustomerEdit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!selected) return;
+    try {
+      const updated = await api.updateCustomer(
+        selected.customer_id,
+        {
+          name: editName.trim(),
+          phone: editPhone.trim(),
+          gstin: editGstin.trim() || undefined,
+          state_code: editStateCode.trim() || undefined,
+          credit_limit_paise: Math.round(Math.max(0, Number(editLimitRs || 0)) * 100)
+        },
+        generateIdempotencyKey("custupd")
+      );
+      setSelected(updated);
+      setEditingCustomer(false);
+      setMsg(`Updated customer ${updated.name}`);
+      void loadCustomers();
+    } catch (err) {
+      setMsg(err instanceof Error ? err.message : "Failed to update customer");
+    }
   }
 
   async function handleSendReminder() {
@@ -190,6 +230,9 @@ export default function KhatabookPage() {
                 <button className="kh-btn kh-btn-secondary" onClick={() => void handleDownloadStatement()}>
                   Statement PDF
                 </button>
+                <button className="kh-btn kh-btn-secondary" onClick={() => openCustomerEdit(selected)}>
+                  Edit Customer
+                </button>
                 <select className="kh-select" style={{ width: 120 }} value={channel} onChange={(e) => setChannel(e.target.value as "WHATSAPP" | "SMS" | "EMAIL")}>
                   <option value="WHATSAPP">WhatsApp</option>
                   <option value="SMS">SMS</option>
@@ -199,6 +242,51 @@ export default function KhatabookPage() {
                   Remind
                 </button>
               </div>
+
+              {editingCustomer && (
+                <form
+                  onSubmit={handleSaveCustomerEdit}
+                  style={{
+                    padding: 12,
+                    borderRadius: 8,
+                    background: "var(--brand-surface)",
+                    border: "1px solid var(--brand-border)",
+                    marginBottom: 12,
+                    display: "grid",
+                    gap: 8
+                  }}
+                >
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                    <strong style={{ fontSize: 13 }}>Edit Customer Details</strong>
+                    <button type="button" className="kh-btn kh-btn-secondary" onClick={() => setEditingCustomer(false)}>
+                      ×
+                    </button>
+                  </div>
+                  <div className="kh-form-2" style={{ gap: 8 }}>
+                    <input className="kh-input" placeholder="Name" value={editName} onChange={(e) => setEditName(e.target.value)} required />
+                    <input className="kh-input" placeholder="Phone" value={editPhone} onChange={(e) => setEditPhone(e.target.value)} required />
+                    <input className="kh-input" placeholder="GSTIN (optional)" value={editGstin} onChange={(e) => setEditGstin(e.target.value)} />
+                    <input className="kh-input" placeholder="State Code" value={editStateCode} onChange={(e) => setEditStateCode(e.target.value)} />
+                    <input
+                      type="number"
+                      min="0"
+                      step="1"
+                      className="kh-input"
+                      placeholder="Credit Limit Rs"
+                      value={editLimitRs}
+                      onChange={(e) => setEditLimitRs(e.target.value)}
+                    />
+                  </div>
+                  <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+                    <button type="button" className="kh-btn kh-btn-secondary" onClick={() => setEditingCustomer(false)}>
+                      Cancel
+                    </button>
+                    <button type="submit" className="kh-btn">
+                      Save Customer
+                    </button>
+                  </div>
+                </form>
+              )}
 
               {aging && (
                 <div
@@ -247,6 +335,13 @@ export default function KhatabookPage() {
                   <option value="POS_SALE">POS_SALE (Debit)</option>
                   <option value="DISCOUNT_ADJ">DISCOUNT_ADJ (Credit)</option>
                 </select>
+                {entryType === "PAYMENT_IN" && (
+                  <select className="kh-select" value={paymentMode} onChange={(e) => setPaymentMode(e.target.value as "CASH" | "UPI" | "BANK_TRANSFER")}>
+                    <option value="CASH">Cash Drawer</option>
+                    <option value="UPI">UPI</option>
+                    <option value="BANK_TRANSFER">Bank Transfer</option>
+                  </select>
+                )}
                 <input className="kh-input" placeholder="Amount Rs" value={amountRs} onChange={(e) => setAmountRs(e.target.value)} required />
                 <input className="kh-input" placeholder="Note" value={note} onChange={(e) => setNote(e.target.value)} />
                 <button className="kh-btn" type="submit">

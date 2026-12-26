@@ -1,6 +1,7 @@
 package clients
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -88,6 +89,39 @@ func (c *HTTPSalesClient) ListSalesByDate(ctx context.Context, businessDate stri
 		cursor = payload.NextCursor
 	}
 	return all, nil
+}
+
+func (c *HTTPSalesClient) RecordShiftCashAdjustment(ctx context.Context, cashKhataCollectedPaise, cashDrawerExpensesPaise int64) error {
+	if c == nil || c.BaseURL == "" {
+		return nil
+	}
+	body, err := json.Marshal(map[string]int64{
+		"cash_khata_collected_paise": cashKhataCollectedPaise,
+		"cash_drawer_expenses_paise": cashDrawerExpensesPaise,
+	})
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.BaseURL+"/internal/v1/sales/shifts/cash-adjustment", bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if sc, err := tenant.FromContext(ctx); err == nil {
+		auth.InjectSignedSecurityHeaders(req.Header, sc, c.InternalSecret)
+	}
+	if tc, ok := telemetry.TraceFromContext(ctx); ok && tc.TraceID != "" {
+		req.Header.Set(telemetry.TraceparentHeader, fmt.Sprintf("00-%s-%s-01", tc.TraceID, tc.SpanID))
+	}
+	resp, err := c.Client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode >= 300 {
+		return fmt.Errorf("sales-service shift adjustment returned %d", resp.StatusCode)
+	}
+	return nil
 }
 
 type HTTPTenantScheduleClient struct {

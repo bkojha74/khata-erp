@@ -8,6 +8,7 @@ import {
   generateIdempotencyKey,
   type InventoryItem,
   type PurchaseBill,
+  type StockMovement,
   type Supplier
 } from "@khata/shared-types";
 import { ErpAppShell } from "../../components/ErpAppShell";
@@ -38,6 +39,7 @@ export default function InventoryPage() {
   const [openingStockQty, setOpeningStockQty] = useState("10");
   const [reorderQty, setReorderQty] = useState("5");
   const [gstBps, setGstBps] = useState("500");
+  const [cessBps, setCessBps] = useState("0");
   const [taxInclusive, setTaxInclusive] = useState(false);
   const [offerLabel, setOfferLabel] = useState("");
   const [offerDiscountPct, setOfferDiscountPct] = useState("0");
@@ -54,6 +56,7 @@ export default function InventoryPage() {
   const [editHsn, setEditHsn] = useState("");
   const [editTaxCat, setEditTaxCat] = useState("TAXABLE");
   const [editGstBps, setEditGstBps] = useState("500");
+  const [editCessBps, setEditCessBps] = useState("0");
   const [editPriceRs, setEditPriceRs] = useState("0");
   const [editCostRs, setEditCostRs] = useState("0");
   const [editReorderQty, setEditReorderQty] = useState("0");
@@ -77,12 +80,23 @@ export default function InventoryPage() {
   const [adjType, setAdjType] = useState("ADJUSTMENT_POS");
   const [adjReason, setAdjReason] = useState("STOCK_COUNT");
 
-  // Purchase bill
+  // Purchase bill (multi-line) & supplier payment settlement
   const [supId, setSupId] = useState("");
   const [supInvNo, setSupInvNo] = useState("");
-  const [purItemId, setPurItemId] = useState("");
-  const [purQty, setPurQty] = useState("10");
-  const [purCostRs, setPurCostRs] = useState("80");
+  const [purPaymentMode, setPurPaymentMode] = useState<"CREDIT_PAYABLE" | "CASH" | "BANK_UPI">("CREDIT_PAYABLE");
+  const [purLines, setPurLines] = useState<{ item_id: string; qty: string; unitCostRs: string }[]>([
+    { item_id: "", qty: "10", unitCostRs: "80" }
+  ]);
+  const [payingSup, setPayingSup] = useState<Supplier | null>(null);
+  const [payAmtRs, setPayAmtRs] = useState("");
+  const [payMode, setPayMode] = useState<"BANK_UPI" | "CASH">("BANK_UPI");
+  const [payRefNo, setPayRefNo] = useState("");
+  const [payNotes, setPayNotes] = useState("");
+
+  // Stock Movement History modal
+  const [movementModalItem, setMovementModalItem] = useState<InventoryItem | "ALL" | null>(null);
+  const [movements, setMovements] = useState<StockMovement[]>([]);
+  const [movementsLoading, setMovementsLoading] = useState(false);
 
   const load = useCallback(async () => {
     if (!session?.access_token) {
@@ -111,9 +125,26 @@ export default function InventoryPage() {
     setItems([]);
     setPurchases([]);
     setAdjItemId("");
-    setPurItemId("");
+    setPurLines([{ item_id: "", qty: "10", unitCostRs: "80" }]);
     void load();
   }, [load, activeBranchId]);
+
+  async function openMovements(target: InventoryItem | "ALL") {
+    setMovementModalItem(target);
+    setMovementsLoading(true);
+    try {
+      const res = await api.listMovements({
+        item_id: target === "ALL" ? undefined : target.item_id,
+        limit: 100
+      });
+      setMovements(res.movements || []);
+    } catch (err) {
+      setMsg(err instanceof Error ? err.message : "Failed to load stock movements");
+      setMovements([]);
+    } finally {
+      setMovementsLoading(false);
+    }
+  }
 
   const activeBranch = branches.find((b) => b.branch_id === activeBranchId);
 
@@ -129,6 +160,7 @@ export default function InventoryPage() {
     setEditHsn(it.hsn_code || "");
     setEditTaxCat(it.tax_category || "TAXABLE");
     setEditGstBps(String(it.gst_rate_bps ?? 500));
+    setEditCessBps(String(it.cess_bps ?? 0));
     setEditPriceRs(String((it.selling_price_paise || 0) / 100));
     setEditCostRs(String((it.wac_cost_paise || 0) / 100));
     setEditReorderQty(String((it.reorder_level_milli || 0) / 1000));
@@ -156,6 +188,7 @@ export default function InventoryPage() {
           hsn_code: editHsn.trim(),
           tax_category: editTaxCat,
           gst_rate_bps: Number(editGstBps),
+          cess_bps: Math.max(0, Number(editCessBps || 0)),
           tax_inclusive: editTaxInc,
           selling_price_paise: Math.round(Number(editPriceRs || 0) * 100),
           wac_cost_paise: Math.round(Number(editCostRs || 0) * 100),
@@ -186,7 +219,6 @@ export default function InventoryPage() {
   const supplierById = new Map(suppliers.map((s) => [s.supplier_id, s]));
   const itemById = new Map(items.map((it) => [it.item_id, it]));
   const selectedAdjItem = itemById.get(adjItemId);
-  const selectedPurItem = itemById.get(purItemId);
   const activeUomLabel = uom === "custom" ? customUom || "unit" : uom;
   const editUomLabel = editUom === "custom" ? editCustomUom || "unit" : editUom;
 
@@ -225,12 +257,14 @@ export default function InventoryPage() {
               const created = await api.createItem(
                 {
                   sku: sku.trim(),
+                  barcode: barcode.trim() || undefined,
                   name: name.trim(),
                   category: category.trim() || "General",
                   hsn_code: hsnCode.trim() || "1006",
                   uom: resolvedUom,
                   tax_category: taxCategory,
                   gst_rate_bps: Number(gstBps),
+                  cess_bps: Math.max(0, Number(cessBps || 0)),
                   opening_stock_milli: Math.round(Number(openingStockQty || 0) * 1000),
                   selling_price_paise: Math.round(Number(priceRs || 0) * 100),
                   opening_cost_paise: Math.round(Number(costRs || 0) * 100),
@@ -266,6 +300,10 @@ export default function InventoryPage() {
             <div>
               <label style={{ fontSize: 11, fontWeight: 600 }}>Item Name *</label>
               <input className="kh-input" placeholder="e.g. Basmati Rice 5kg" value={name} onChange={(e) => setName(e.target.value)} required />
+            </div>
+            <div>
+              <label style={{ fontSize: 11, fontWeight: 600 }}>Barcode / EAN</label>
+              <input className="kh-input" placeholder="e.g. 8901234567890" value={barcode} onChange={(e) => setBarcode(e.target.value)} />
             </div>
             <div>
               <label style={{ fontSize: 11, fontWeight: 600 }}>Stock Type / Unit (UOM) *</label>
@@ -322,6 +360,10 @@ export default function InventoryPage() {
                 <option value="1800">18% GST</option>
                 <option value="2800">28% GST</option>
               </select>
+            </div>
+            <div>
+              <label style={{ fontSize: 11, fontWeight: 600 }}>Cess (bps, optional)</label>
+              <input type="number" min="0" step="100" className="kh-input" placeholder="e.g. 500 = 5%" value={cessBps} onChange={(e) => setCessBps(e.target.value)} />
             </div>
             <div>
               <label style={{ fontSize: 11, fontWeight: 600 }}>Tax Category</label>
@@ -456,7 +498,12 @@ export default function InventoryPage() {
       <div className="kh-card" style={{ marginBottom: 16 }}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10, gap: 8, flexWrap: "wrap" }}>
           <h3 style={{ margin: 0 }}>SKU Catalog ({items.length})</h3>
-          <input className="kh-input" style={{ width: "100%", maxWidth: 260 }} placeholder="Search SKU / barcode / name" value={q} onChange={(e) => setQ(e.target.value)} />
+          <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+            <button type="button" className="kh-btn kh-btn-secondary" onClick={() => void openMovements("ALL")}>
+              Stock Movements Log
+            </button>
+            <input className="kh-input" style={{ width: "100%", maxWidth: 260 }} placeholder="Search SKU / barcode / name" value={q} onChange={(e) => setQ(e.target.value)} />
+          </div>
         </div>
         <table className="kh-table">
           <thead>
@@ -498,7 +545,7 @@ export default function InventoryPage() {
                         )}
                       </div>
                       <div style={{ fontSize: 11, color: "var(--brand-muted)" }}>
-                        {it.category || "General"} • HSN {it.hsn_code || "-"}
+                        {it.category || "General"} • HSN {it.hsn_code || "-"}{it.barcode ? ` • EAN ${it.barcode}` : ""}
                       </div>
                     </div>
                   </div>
@@ -510,11 +557,17 @@ export default function InventoryPage() {
                     {formatMilliQty(it.current_stock_milli, it.uom)}
                   </span>
                 </td>
-                <td>{(it.gst_rate_bps / 100).toFixed(0)}%</td>
+                <td>
+                  {(it.gst_rate_bps / 100).toFixed(0)}%
+                  {(it.cess_bps ?? 0) > 0 ? ` + ${((it.cess_bps ?? 0) / 100).toFixed(0)}% cess` : ""}
+                </td>
                 <td>
                   <span className="kh-badge">{it.active === false ? "INACTIVE" : "ACTIVE"}</span>
                 </td>
-                <td>
+                <td style={{ display: "flex", gap: 6 }}>
+                  <button type="button" className="kh-btn kh-btn-secondary" onClick={() => void openMovements(it)}>
+                    History
+                  </button>
                   <button type="button" className="kh-btn kh-btn-secondary" onClick={() => openEditModal(it)}>
                     Edit
                   </button>
@@ -574,113 +627,267 @@ export default function InventoryPage() {
           </button>
         </form>
         {suppliers.length > 0 && (
-          <div style={{ fontSize: 12, color: "var(--brand-muted)" }}>
-            Active: {suppliers.map((s) => `${s.name}${s.phone ? ` (${s.phone})` : ""}`).join(" • ")}
-          </div>
+          <table className="kh-table" style={{ marginTop: 10 }}>
+            <thead>
+              <tr>
+                <th>Supplier</th>
+                <th>Phone</th>
+                <th>GSTIN</th>
+                <th>State</th>
+                <th>Payable Balance</th>
+                <th />
+              </tr>
+            </thead>
+            <tbody>
+              {suppliers.map((s) => (
+                <tr key={s.supplier_id}>
+                  <td><strong>{s.name}</strong></td>
+                  <td>{s.phone || "—"}</td>
+                  <td>{s.gstin || "—"}</td>
+                  <td>{s.state_code || "—"}</td>
+                  <td style={{ fontWeight: 600, color: (s.payable_balance_paise || 0) > 0 ? "#B91C1C" : undefined }}>
+                    {formatPaiseINR(s.payable_balance_paise || 0)}
+                  </td>
+                  <td>
+                    {(s.payable_balance_paise || 0) > 0 ? (
+                      <button
+                        type="button"
+                        className="kh-btn kh-btn-secondary"
+                        onClick={() => {
+                          setPayingSup(s);
+                          setPayAmtRs(String((s.payable_balance_paise || 0) / 100));
+                          setPayMode("BANK_UPI");
+                          setPayRefNo("");
+                          setPayNotes("");
+                        }}
+                      >
+                        Settle Payable
+                      </button>
+                    ) : (
+                      <span style={{ fontSize: 12, color: "var(--brand-muted)" }}>Settled</span>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+
+        {payingSup && (
+          <form
+            style={{
+              marginTop: 12,
+              padding: 12,
+              borderRadius: 8,
+              background: "var(--brand-surface)",
+              border: "1px solid var(--brand-border)"
+            }}
+            onSubmit={async (e) => {
+              e.preventDefault();
+              try {
+                const amountPaise = Math.round(Number(payAmtRs || 0) * 100);
+                if (!Number.isFinite(amountPaise) || amountPaise <= 0) {
+                  setMsg("Payment amount must be positive.");
+                  return;
+                }
+                const res = await api.recordSupplierPayment(
+                  payingSup.supplier_id,
+                  {
+                    amount_paise: amountPaise,
+                    payment_mode: payMode,
+                    reference_no: payRefNo.trim() || undefined,
+                    notes: payNotes.trim() || undefined
+                  },
+                  generateIdempotencyKey("suppay")
+                );
+                setSuppliers((prev) => prev.map((x) => (x.supplier_id === res.supplier.supplier_id ? res.supplier : x)));
+                setPayingSup(null);
+                setMsg(`Settled ${formatPaiseINR(amountPaise)} for ${res.supplier.name}.`);
+              } catch (err) {
+                setMsg(err instanceof Error ? err.message : "Supplier payment failed");
+              }
+            }}
+          >
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
+              <strong style={{ fontSize: 13 }}>
+                Pay Supplier: {payingSup.name} (Due {formatPaiseINR(payingSup.payable_balance_paise || 0)})
+              </strong>
+              <button type="button" className="kh-btn kh-btn-secondary" onClick={() => setPayingSup(null)}>
+                ×
+              </button>
+            </div>
+            <div className="kh-form-row">
+              <input
+                type="number"
+                step="0.01"
+                min="0.01"
+                className="kh-input"
+                placeholder="Amount INR"
+                value={payAmtRs}
+                onChange={(e) => setPayAmtRs(e.target.value)}
+                required
+              />
+              <select className="kh-select" value={payMode} onChange={(e) => setPayMode(e.target.value as "BANK_UPI" | "CASH")}>
+                <option value="BANK_UPI">Bank / UPI</option>
+                <option value="CASH">Cash</option>
+              </select>
+              <input className="kh-input" placeholder="UTR / Ref # (optional)" value={payRefNo} onChange={(e) => setPayRefNo(e.target.value)} />
+              <input className="kh-input" placeholder="Notes (optional)" value={payNotes} onChange={(e) => setPayNotes(e.target.value)} />
+              <button className="kh-btn" type="submit">
+                Confirm Payment
+              </button>
+            </div>
+          </form>
         )}
       </div>
 
       <div className="kh-card">
-        <h3 style={{ marginTop: 0 }}>Record Purchase Bill (WAC Recalculation)</h3>
+        <h3 style={{ marginTop: 0 }}>Record Multi-Line Purchase Bill (WAC Recalculation)</h3>
         <form
-                className="kh-form-row"
-                style={{ marginBottom: 14 }}
-                onSubmit={async (e) => {
-                  e.preventDefault();
-                  const qtyMilli = Math.round(Number(purQty || 0) * 1000);
-                  if (qtyMilli <= 0) {
-                    setMsg("Purchase quantity must be greater than 0.");
-                    return;
-                  }
-                  try {
-                    const bill = await api.createPurchase(
-                      {
-                        supplier_id: supId,
-                        supplier_invoice_no: supInvNo.trim(),
-                        business_date: new Date().toISOString().slice(0, 10),
-                        buyer_state_code: "27",
-                        payment_mode: "CREDIT_PAYABLE",
-                        lines: [
-                          {
-                            item_id: purItemId,
-                            qty_milli: qtyMilli,
-                            unit_cost_paise: Math.round(Number(purCostRs || 0) * 100)
-                          }
-                        ]
-                      },
-                      generateIdempotencyKey("pur")
-                    );
-                    setSupInvNo("");
-                    setMsg(`Recorded Purchase Bill ${bill.doc_number}`);
-                    void load();
-                  } catch (err) {
-                    setMsg(err instanceof Error ? err.message : "Purchase failed");
-                  }
-                }}
-              >
-                <div>
-                  <label style={{ fontSize: 11, fontWeight: 600 }}>Supplier *</label>
-                  <select className="kh-select" value={supId} onChange={(e) => setSupId(e.target.value)} required>
-                    <option value="">Select Supplier</option>
-                    {suppliers.map((s) => (
-                      <option key={s.supplier_id} value={s.supplier_id}>
-                        {s.name}
-                      </option>
-                    ))}
-                  </select>
+          style={{ marginBottom: 14, display: "grid", gap: 10 }}
+          onSubmit={async (e) => {
+            e.preventDefault();
+            const parsedLines = purLines
+              .map((ln) => ({
+                item_id: ln.item_id,
+                qty_milli: Math.round(Number(ln.qty || 0) * 1000),
+                unit_cost_paise: Math.round(Number(ln.unitCostRs || 0) * 100)
+              }))
+              .filter((ln) => ln.item_id && ln.qty_milli > 0);
+            if (parsedLines.length === 0) {
+              setMsg("Add at least one purchase item line with qty > 0.");
+              return;
+            }
+            try {
+              const bill = await api.createPurchase(
+                {
+                  supplier_id: supId,
+                  supplier_invoice_no: supInvNo.trim(),
+                  business_date: new Date().toISOString().slice(0, 10),
+                  buyer_state_code: activeBranch?.state_code || "27",
+                  payment_mode: purPaymentMode,
+                  lines: parsedLines
+                },
+                generateIdempotencyKey("pur")
+              );
+              setSupInvNo("");
+              setPurLines([{ item_id: "", qty: "10", unitCostRs: "80" }]);
+              setMsg(`Recorded Purchase Bill ${bill.doc_number} (${parsedLines.length} lines)`);
+              void load();
+            } catch (err) {
+              setMsg(err instanceof Error ? err.message : "Purchase failed");
+            }
+          }}
+        >
+          <div className="kh-form-row">
+            <div>
+              <label style={{ fontSize: 11, fontWeight: 600 }}>Supplier *</label>
+              <select className="kh-select" value={supId} onChange={(e) => setSupId(e.target.value)} required>
+                <option value="">Select Supplier</option>
+                {suppliers.map((s) => (
+                  <option key={s.supplier_id} value={s.supplier_id}>
+                    {s.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label style={{ fontSize: 11, fontWeight: 600 }}>Supplier Invoice # (optional)</label>
+              <input
+                className="kh-input"
+                placeholder="Auto Bill # if blank"
+                value={supInvNo}
+                onChange={(e) => setSupInvNo(e.target.value)}
+              />
+            </div>
+            <div>
+              <label style={{ fontSize: 11, fontWeight: 600 }}>Payment Mode</label>
+              <select className="kh-select" value={purPaymentMode} onChange={(e) => setPurPaymentMode(e.target.value as "CREDIT_PAYABLE" | "CASH" | "BANK_UPI")}>
+                <option value="CREDIT_PAYABLE">Credit Payable</option>
+                <option value="CASH">Cash Paid</option>
+                <option value="BANK_UPI">Bank / UPI Paid</option>
+              </select>
+            </div>
+          </div>
+
+          <div style={{ display: "grid", gap: 8 }}>
+            {purLines.map((ln, idx) => {
+              const rowItem = itemById.get(ln.item_id);
+              return (
+                <div key={idx} className="kh-form-row" style={{ alignItems: "flex-end" }}>
+                  <div>
+                    <label style={{ fontSize: 11, fontWeight: 600 }}>Item #{idx + 1} *</label>
+                    <select
+                      className="kh-select"
+                      value={ln.item_id}
+                      onChange={(e) =>
+                        setPurLines((prev) => prev.map((row, i) => (i === idx ? { ...row, item_id: e.target.value } : row)))
+                      }
+                      required
+                    >
+                      <option value="">Select Item</option>
+                      {items.map((it) => (
+                        <option key={it.item_id} value={it.item_id}>
+                          {it.name} ({it.uom || "pcs"})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label style={{ fontSize: 11, fontWeight: 600 }}>Qty ({rowItem?.uom || "unit"}) *</label>
+                    <input
+                      type="number"
+                      step="0.001"
+                      min="0.001"
+                      className="kh-input"
+                      value={ln.qty}
+                      onChange={(e) =>
+                        setPurLines((prev) => prev.map((row, i) => (i === idx ? { ...row, qty: e.target.value } : row)))
+                      }
+                      required
+                    />
+                  </div>
+                  <div>
+                    <label style={{ fontSize: 11, fontWeight: 600 }}>Unit Cost (INR) *</label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      className="kh-input"
+                      value={ln.unitCostRs}
+                      onChange={(e) =>
+                        setPurLines((prev) => prev.map((row, i) => (i === idx ? { ...row, unitCostRs: e.target.value } : row)))
+                      }
+                      required
+                    />
+                  </div>
+                  {purLines.length > 1 && (
+                    <button
+                      type="button"
+                      className="kh-btn kh-btn-secondary"
+                      onClick={() => setPurLines((prev) => prev.filter((_, i) => i !== idx))}
+                    >
+                      Remove
+                    </button>
+                  )}
                 </div>
-                <div>
-                  <label style={{ fontSize: 11, fontWeight: 600 }}>Supplier Invoice # (optional)</label>
-                  <input
-                    className="kh-input"
-                    placeholder="Auto Bill # if blank"
-                    value={supInvNo}
-                    onChange={(e) => setSupInvNo(e.target.value)}
-                  />
-                </div>
-                <div>
-                  <label style={{ fontSize: 11, fontWeight: 600 }}>Item *</label>
-                  <select className="kh-select" value={purItemId} onChange={(e) => setPurItemId(e.target.value)} required>
-                    <option value="">Select Item</option>
-                    {items.map((it) => (
-                      <option key={it.item_id} value={it.item_id}>
-                        {it.name} ({it.uom || "pcs"})
-                      </option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label style={{ fontSize: 11, fontWeight: 600 }}>
-                    Qty ({selectedPurItem?.uom || "unit"}) *
-                  </label>
-                  <input
-                    type="number"
-                    step="0.001"
-                    min="0.001"
-                    className="kh-input"
-                    placeholder="e.g. 5"
-                    value={purQty}
-                    onChange={(e) => setPurQty(e.target.value)}
-                    required
-                  />
-                </div>
-                <div>
-                  <label style={{ fontSize: 11, fontWeight: 600 }}>Unit Cost (INR) *</label>
-                  <input
-                    type="number"
-                    step="0.01"
-                    min="0"
-                    className="kh-input"
-                    placeholder="e.g. 80"
-                    value={purCostRs}
-                    onChange={(e) => setPurCostRs(e.target.value)}
-                    required
-                  />
-                </div>
-                <button className="kh-btn" type="submit">
-                  Record Bill
-                </button>
-              </form>
+              );
+            })}
+          </div>
+
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+            <button
+              type="button"
+              className="kh-btn kh-btn-secondary"
+              onClick={() => setPurLines((prev) => [...prev, { item_id: "", qty: "1", unitCostRs: "0" }])}
+            >
+              + Add Line Item
+            </button>
+            <button className="kh-btn" type="submit">
+              Record Purchase Bill
+            </button>
+          </div>
+        </form>
 
               <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 8 }}>
                 Recent Purchase Bills ({purchases.length})
@@ -814,6 +1021,10 @@ export default function InventoryPage() {
                 </select>
               </div>
               <div>
+                <label style={{ fontSize: 11, fontWeight: 600 }}>Cess (bps)</label>
+                <input type="number" min="0" step="100" className="kh-input" value={editCessBps} onChange={(e) => setEditCessBps(e.target.value)} />
+              </div>
+              <div>
                 <label style={{ fontSize: 11, fontWeight: 600 }}>Tax Category</label>
                 <select className="kh-select" value={editTaxCat} onChange={(e) => setEditTaxCat(e.target.value)}>
                   <option value="TAXABLE">TAXABLE</option>
@@ -863,6 +1074,72 @@ export default function InventoryPage() {
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {movementModalItem && (
+        <div
+          style={{
+            position: "fixed",
+            inset: 0,
+            background: "rgba(15, 23, 42, 0.45)",
+            display: "grid",
+            placeItems: "center",
+            padding: 16,
+            zIndex: 55
+          }}
+        >
+          <div
+            className="kh-card"
+            style={{ width: "100%", maxWidth: 760, maxHeight: "82vh", overflow: "auto", padding: 20, boxShadow: "0 20px 40px rgba(0,0,0,0.2)" }}
+          >
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
+              <h3 style={{ margin: 0 }}>
+                Stock Movement History — {movementModalItem === "ALL" ? "All Items (Branch)" : `${movementModalItem.name} (${movementModalItem.sku})`}
+              </h3>
+              <button type="button" className="kh-btn kh-btn-secondary" onClick={() => setMovementModalItem(null)}>
+                ×
+              </button>
+            </div>
+            {movementsLoading ? (
+              <div style={{ fontSize: 13, color: "var(--brand-muted)" }}>Loading movements...</div>
+            ) : movements.length === 0 ? (
+              <div style={{ fontSize: 13, color: "var(--brand-muted)" }}>No stock movements recorded yet.</div>
+            ) : (
+              <table className="kh-table">
+                <thead>
+                  <tr>
+                    <th>Time</th>
+                    {movementModalItem === "ALL" && <th>Item</th>}
+                    <th>Type</th>
+                    <th>Delta</th>
+                    <th>Balance After</th>
+                    <th>Unit Cost</th>
+                    <th>Reason / Txn</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {movements.map((m) => {
+                    const it = itemById.get(m.item_id);
+                    return (
+                      <tr key={m.movement_id}>
+                        <td style={{ fontSize: 11 }}>{m.created_at.slice(0, 19).replace("T", " ")}</td>
+                        {movementModalItem === "ALL" && <td>{it ? it.name : m.item_id}</td>}
+                        <td><span className="kh-badge">{m.type}</span></td>
+                        <td style={{ fontWeight: 600, color: m.qty_delta_milli >= 0 ? "#15803D" : "#B91C1C" }}>
+                          {m.qty_delta_milli >= 0 ? "+" : ""}
+                          {formatMilliQty(m.qty_delta_milli, it?.uom || "unit")}
+                        </td>
+                        <td>{formatMilliQty(m.balance_after_milli, it?.uom || "unit")}</td>
+                        <td>{formatPaiseINR(m.unit_cost_paise)}</td>
+                        <td style={{ fontSize: 11 }}>{m.reason_code || m.txn_id}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            )}
+          </div>
         </div>
       )}
     </ErpAppShell>

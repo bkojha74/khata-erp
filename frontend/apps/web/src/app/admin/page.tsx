@@ -217,6 +217,7 @@ export default function AdminPage() {
   const [invitePhone, setInvitePhone] = useState("");
   const [invitePassword, setInvitePassword] = useState("");
   const [inviteRole, setInviteRole] = useState("CASHIER");
+  const [inviteBranchId, setInviteBranchId] = useState("*");
   const [supportReason, setSupportReason] = useState("");
   const [staffRecipient, setStaffRecipient] = useState("ALL");
   const [staffMessage, setStaffMessage] = useState("");
@@ -636,13 +637,14 @@ export default function AdminPage() {
                       phone: invitePhone.trim() || undefined,
                       password: invitePassword || undefined,
                       role_name: inviteRole,
-                      branch_ids: ["*"]
+                      branch_ids: [inviteBranchId || "*"]
                     },
                     generateIdempotencyKey("mem")
                   );
                   setInviteEmail("");
                   setInvitePhone("");
                   setInvitePassword("");
+                  setInviteBranchId("*");
                   setMsg(`Assigned ${saved.email || saved.user_id} as ${saved.role_name}.`);
                   void loadAdminData();
                 } catch (err) {
@@ -668,6 +670,17 @@ export default function AdminPage() {
                   {assignableRoles.map((rn) => (
                     <option key={rn} value={rn}>
                       {rn}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label style={{ fontSize: 11, fontWeight: 600 }}>Branch Scope</label>
+                <select className="kh-select" value={inviteBranchId} onChange={(e) => setInviteBranchId(e.target.value)}>
+                  <option value="*">All Branches (*)</option>
+                  {branches.map((b) => (
+                    <option key={b.branch_id} value={b.branch_id}>
+                      {b.name} ({b.state_code})
                     </option>
                   ))}
                 </select>
@@ -699,6 +712,7 @@ export default function AdminPage() {
                 <tr>
                   <th>User</th>
                   <th>Role</th>
+                  <th>Branches</th>
                   <th>Status</th>
                   <th />
                 </tr>
@@ -743,6 +757,37 @@ export default function AdminPage() {
                       )}
                     </td>
                     <td>
+                      {m.role_name === "TENANT_ADMIN" && !isPlatformOwner ? (
+                        <span className="kh-badge">All Branches</span>
+                      ) : (
+                        <select
+                          className="kh-select"
+                          style={{ maxWidth: 180 }}
+                          value={(m.branch_ids && m.branch_ids[0]) || "*"}
+                          onChange={async (e) => {
+                            const nextBranch = e.target.value;
+                            try {
+                              await api.inviteMember(
+                                { user_id: m.user_id, email: m.email, role_name: m.role_name, branch_ids: [nextBranch] },
+                                generateIdempotencyKey("mbr")
+                              );
+                              setMsg(`Updated ${m.email || m.user_id} branch assignment.`);
+                              void loadAdminData();
+                            } catch (err) {
+                              setMsg(err instanceof Error ? err.message : "Failed to update branch scope");
+                            }
+                          }}
+                        >
+                          <option value="*">All Branches (*)</option>
+                          {branches.map((b) => (
+                            <option key={b.branch_id} value={b.branch_id}>
+                              {b.name}
+                            </option>
+                          ))}
+                        </select>
+                      )}
+                    </td>
+                    <td>
                       <span
                         className="kh-badge"
                         style={{
@@ -753,25 +798,41 @@ export default function AdminPage() {
                         {m.status}
                       </span>
                     </td>
-                    <td>
+                    <td style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
                       {m.role_name === "TENANT_ADMIN" && !isPlatformOwner ? (
                         <span style={{ fontSize: 11, color: "var(--brand-muted)" }}>Protected</span>
                       ) : (
-                        <button
-                          className="kh-btn kh-btn-secondary"
-                          onClick={async () => {
-                            try {
-                              const next = m.status === "ACTIVE" ? "SUSPENDED" : "ACTIVE";
-                              await api.setMemberStatus(m.user_id, next, generateIdempotencyKey("mst"));
-                              setMsg(`${m.email || m.user_id} marked ${next}.`);
-                              void loadAdminData();
-                            } catch (err) {
-                              setMsg(err instanceof Error ? err.message : "Failed to update member status");
-                            }
-                          }}
-                        >
-                          {m.status === "ACTIVE" ? "Suspend" : m.status === "PENDING" ? "Approve & Activate" : "Activate"}
-                        </button>
+                        <>
+                          <button
+                            className="kh-btn kh-btn-secondary"
+                            onClick={async () => {
+                              try {
+                                const next = m.status === "ACTIVE" ? "SUSPENDED" : "ACTIVE";
+                                await api.setMemberStatus(m.user_id, next, generateIdempotencyKey("mst"));
+                                setMsg(`${m.email || m.user_id} marked ${next}.`);
+                                void loadAdminData();
+                              } catch (err) {
+                                setMsg(err instanceof Error ? err.message : "Failed to update member status");
+                              }
+                            }}
+                          >
+                            {m.status === "ACTIVE" ? "Suspend" : m.status === "PENDING" ? "Approve & Activate" : "Activate"}
+                          </button>
+                          <button
+                            type="button"
+                            className="kh-btn kh-btn-secondary"
+                            onClick={async () => {
+                              try {
+                                await api.revokeUserSessions(m.user_id, generateIdempotencyKey("revk"));
+                                setMsg(`Revoked all active sessions for ${m.email || m.user_id}.`);
+                              } catch (err) {
+                                setMsg(err instanceof Error ? err.message : "Failed to revoke sessions");
+                              }
+                            }}
+                          >
+                            Revoke Sessions
+                          </button>
+                        </>
                       )}
                     </td>
                   </tr>
