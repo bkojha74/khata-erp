@@ -21,10 +21,11 @@
 
 | Role | Visible Sidebar Tabs (`ErpAppShell`) | Key Capabilities |
 | :--- | :--- | :--- |
-| `TENANT_ADMIN` | Dashboard, Quick Sale (POS), Sales & Returns, Khatabook Ledgers, Inventory, Daily Close & Reports, Audit & Traceability, Company & Users | Full access (`*`) across tenant settings, staff RBAC, branches, sales, inventory, reports, and audit |
-| `INVENTORY_MANAGER` | Dashboard, Inventory | Create/edit SKUs, manage suppliers, record purchase bills (WAC), stock adjustments |
-| `CASHIER` | Dashboard, Quick Sale (POS), Sales & Returns, Khatabook Ledgers, Inventory (read-only) | Open/close cash shifts, create POS invoices, record returns, view/post Khata entries |
-| `ACCOUNTANT` | Dashboard, Sales & Returns (read-only), Khatabook Ledgers (read-only), Daily Close & Reports, Audit & Traceability, Inventory (read-only) | View reports, GSTR-1/3B summary, profit breakdown, expenses, and audit hash chain |
+| `TENANT_ADMIN` | Dashboard, Quick Sale (POS), Online Orders, Sales & Returns, Khatabook Ledgers, Inventory, Daily Close & Reports, Audit & Traceability, Company & Users, Settings | Full access (`*`) across tenant settings, staff RBAC (non-`TENANT_ADMIN`), branches, sales, orders, inventory, reports, and audit |
+| `INVENTORY_MANAGER` | Dashboard, Inventory, Settings | Create/edit SKUs (including barcode, cess, CDN images), view stock movements, settle supplier payables, multi-line purchase bills |
+| `CASHIER` | Dashboard (Cashier Workspace), Quick Sale (POS), Online Orders, Sales & Returns, Khatabook Ledgers, Inventory (read-only), Settings | 1-day counter branch lock, cross-branch POS + Invoice/Slip pickup, cash shifts, returns, Khata receipts |
+| `ACCOUNTANT` | Dashboard, Online Orders (read-only), Sales & Returns (read-only), Khatabook Ledgers (read-only), Daily Close & Reports, Audit & Traceability, Inventory (read-only), Settings | View reports, sealed EOD snapshots, GSTR/Profit CSV exports, expenses, and audit hash chain |
+| `CUSTOMER` | Hyperlocal Nearby Shops (`/shop`) | Discover shops by PIN code, order items (Doorstep Delivery / Counter Pickup), track orders |
 
 ---
 
@@ -38,6 +39,8 @@
 3. Fill in sample test data (use a unique email/phone if re-testing):
    - **Business / Store Name:** `Anu Fashion Mart`
    - **State:** `27`
+   - **Local ZIP / PIN Code:** `400001` *(auto-filled or entered)*
+   - **Shop / Office Photo:** *(optional upload to CDN via `/api/v1/auth/onboard-media`)*
    - **GSTIN:** *(optional, e.g. leave blank or enter valid 15-char GSTIN)*
    - **GST Regime:** `REGULAR`
    - **Owner Phone:** `9876500001`
@@ -108,8 +111,9 @@
    - Click **Create / Assign**.
 5. **Test Custom Role Creation (Optional):**
    - Under **Custom Roles & TOTP MFA**, enter role name `STORE_SUPERVISOR`, select permissions, and save.
-6. **Test Inline Role Reassignment:**
-   - In the Team Members table, change `accounts@anufashion.in` role dropdown temporarily and verify the confirmation message (`Updated accounts@anufashion.in role to ...`), then switch it back to `ACCOUNTANT`.
+6. **Test Inline Role Reassignment, Branch Scope & Session Revocation:**
+   - In the Team Members table, assign a specific **Branch Scope**, change `accounts@anufashion.in` role dropdown temporarily and verify (`Updated accounts@anufashion.in role to ...`), switch back to `ACCOUNTANT`, and click **Revoke Sessions** to verify active tokens are invalidated.
+   - *(Note: Non-Platform admins cannot create or modify `TENANT_ADMIN` accounts.)*
 
 **Expected Result:**
 - Team Members table lists 4 active members (`admin@anufashion.in` + the 3 staff accounts) with their email, phone, role dropdown, and `ACTIVE` badge.
@@ -126,15 +130,17 @@
 5. Under **Add Inventory SKU**, create an item:
    - **SKU:** `KURTI-001`
    - **Name:** `Cotton Kurti`
+   - **Barcode / EAN:** *(optional)*
    - **UOM:** `pcs`
    - **HSN:** `6204`
    - **Selling Price (Rs):** `500`
    - **Cost Price (Rs):** `300`
    - **Opening Stock:** `10`
-   - **GST (bps):** `500` *(5%)*
-   - Submit the form and verify `Cotton Kurti` appears in **SKU Catalog** with stock `10 pcs`.
+   - **GST (bps):** `500` *(5%)*, **Cess (bps):** `0`
+   - **Item Image:** *(optional CDN upload)*
+   - Submit the form and verify `Cotton Kurti` appears in **SKU Catalog** with stock `10 pcs`. Click **History** on the row to inspect **Stock Movement History**.
 6. Under **Suppliers**, add a supplier (e.g., `Surat Textiles`, Phone `9811100001`, State `27`).
-7. Under **Record Purchase Bill (WAC Recalculation)**, record a purchase of `5` units (`Qty (pcs)`: `5`) at `Unit Cost (INR)`: `320` for `Cotton Kurti` (leaving **Supplier Invoice #** blank or entering `INV-001`) and verify stock increases to `15 pcs`, WAC updates, and the bill row appears in **Recent Purchase Bills** with an auto-generated `PUR/...` Bill #.
+7. Under **Record Multi-Line Purchase Bill (WAC Recalculation)**, record a `CREDIT_PAYABLE` purchase of `5` units (`Qty (pcs)`: `5`) at `Unit Cost (INR)`: `320` for `Cotton Kurti` and verify stock increases to `15 pcs`, WAC updates, and `Surat Textiles` shows `₹1,680.00` payable balance (or click **Settle Payable** to record a partial/full `BANK_UPI` or `CASH` settlement).
 
 **Expected Result:**
 - Item, supplier, and purchase bill persist after page refresh (`F5`).
@@ -146,8 +152,9 @@
 
 1. Click **Sign Out**.
 2. Sign in on `/login` as **`cashier@anufashion.in`** / **`CashierPass#1`**.
-3. Verify sidebar shows **Dashboard**, **Quick Sale (POS)**, **Sales & Returns**, **Khatabook Ledgers**, and **Inventory**.
-4. Open **Quick Sale (POS)** (`/sales/pos`).
+3. If prompted for **Select Today's Counter Branch**, choose your active branch (valid for max 1 day, also visible/locked in `/settings`).
+4. Verify sidebar shows **Dashboard**, **Quick Sale (POS)**, **Online Orders**, **Sales & Returns**, **Khatabook Ledgers**, **Inventory**, and **Settings**.
+5. Open **Quick Sale (POS)** (`/sales/pos`) and verify items across all store branches are searchable (no 200-SKU cap).
 5. Click **Open Cash Shift** with an opening float (e.g., `1000` Rs).
 6. Select or add a customer:
    - Click **Quick Add Customer**, enter Name `Rahul Traders`, Phone `9822200001`, Credit Limit `50000`, and save.
@@ -227,7 +234,7 @@
 
 1. **Suspended Staff Blocked:**
    - As `admin@anufashion.in`, go to `/admin` and click **Suspend** next to `cashier@anufashion.in`.
-   - Sign out and attempt to log in as `cashier@anufashion.in` → must be rejected (`ErrMembershipNotFound` / `401`).
+   - Sign out and attempt to log in as `cashier@anufashion.in` → must be rejected (`SUSPENDED` / `your workspace access is suspended; contact your Workspace Admin`).
    - Log back in as admin and click **Activate** to restore access.
 2. **Unauthorized Route Blocked:**
    - Sign in as `inventory@anufashion.in` (`INVENTORY_MANAGER`) and navigate directly in the address bar to `<APP_URL>/admin`.
@@ -246,19 +253,33 @@
 
 ---
 
+### TC-13: Hyperlocal Storefront (`/shop`) & Online Order Fulfillment (`/orders`)
+**Goal:** Verify a registered customer can browse PIN-matched shops, place an online/COD order, and the shop owner can discount, invoice, and deliver or fulfill pickup.
+
+1. On `/login` → **Register User Only**, create a customer user (`customer@test.in`, PIN `400001`, Password `CustPass#1`).
+2. Sign in and select **Browse Nearby Shops** (`/shop`). Verify `Anu Fashion Mart` appears (`In Your PIN`).
+3. Add an item to cart, select **Doorstep Delivery** or **Pick Up at Shop**, submit order.
+4. Sign in as `admin@anufashion.in` or `cashier@anufashion.in`, open **Online Orders** (`/orders`), click **Gather Ordered Items**, apply an extra bill discount if desired, click **Apply Offer & Generate GST Invoice**, and complete delivery/pickup.
+
+**Expected Result:**
+- Order generates an official GST invoice, deducts inventory, and reflects in **Sales & Returns** (`/sales`) and **Reports** (`/reports`).
+
+---
+
 ## 4. Test Sign-Off Sheet
 
 | Test Case | Scenario | Tester | Status (`PASS`/`FAIL`) | Notes / Trace ID |
 | :--- | :--- | :--- | :---: | :--- |
-| TC-01 | Business Onboarding & Default Admin | | | |
+| TC-01 | Business Onboarding, PIN & Default Admin | | | |
 | TC-02 | Business Admin Login / Logout | | | |
-| TC-03 | Branding, Branch & Tax Settings | | | |
-| TC-04 | Create Staff Users & Assign / Change Roles | | | |
-| TC-05 | Inventory Manager Login, SKU, Supplier & Purchase | | | |
-| TC-06 | Cashier Shift, Quick Add & Split Cash/Credit POS | | | |
-| TC-07 | Khatabook Ledger, Payment & Reminder | | | |
-| TC-08 | Sales Invoice History & Return Reversal | | | |
-| TC-09 | Expenses, GSTR, Profit, EOD Seal & CSV/PDF/XLSX Export | | | |
-| TC-10 | Audit Hash-Chain Verification & Notifications | | | |
-| TC-11 | Staff Suspension & RBAC 403 Enforcement | | | |
+| TC-03 | Branding, Multi-Branch & Tax Settings | | | |
+| TC-04 | Create Staff Users, Branch Scope & Revoke Sessions | | | |
+| TC-05 | Inventory Manager Login, Movements, Supplier Settlement & Multi-Line Purchase | | | |
+| TC-06 | Cashier 1-Day Branch Lock, Shift, Quick Add & Split Cash/Credit POS | | | |
+| TC-07 | Khatabook Customer Edit, Ledger, UPI/Cash Payment & Reminder | | | |
+| TC-08 | Sales History Filters, Partial/Full Return & Void Reversal | | | |
+| TC-09 | Expenses, Sealed EOD Viewer, GSTR/Profit CSV & EOD Exports | | | |
+| TC-10 | Audit Hash-Chain Verification, WORM Archive & Notification Messages | | | |
+| TC-11 | `SUSPENDED` Login Rejection & RBAC 403 Enforcement | | | |
 | TC-12 | Multi-Tenant Workspace Isolation | | | |
+| TC-13 | Hyperlocal `/shop` Storefront & `/orders` Fulfillment | | | |

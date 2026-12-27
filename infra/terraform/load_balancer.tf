@@ -108,9 +108,19 @@ resource "google_compute_global_forwarding_rule" "erp_https_rule" {
   ip_address            = google_compute_global_address.erp_anycast_ip.id
 }
 
+resource "google_compute_url_map" "erp_http_redirect" {
+  count = length(var.domain_names) > 0 ? 1 : 0
+  name  = "khata-erp-http-redirect"
+  default_url_redirect {
+    https_redirect         = true
+    redirect_response_code = "MOVED_PERMANENTLY_DEFAULT"
+    strip_query            = false
+  }
+}
+
 resource "google_compute_target_http_proxy" "erp_http_proxy" {
   name    = "khata-erp-http-proxy"
-  url_map = google_compute_url_map.erp_url_map.id
+  url_map = length(var.domain_names) > 0 ? google_compute_url_map.erp_http_redirect[0].id : google_compute_url_map.erp_url_map.id
 }
 
 resource "google_compute_global_forwarding_rule" "erp_http_rule" {

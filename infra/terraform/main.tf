@@ -179,7 +179,7 @@ resource "google_compute_security_policy" "erp_edge_armor" {
     priority = 2000
     match {
       expr {
-        expression = "request.path == '/api/v1/auth/login' || request.path == '/api/v1/auth/register' || request.path == '/api/v1/auth/refresh'"
+        expression = "request.path == '/api/v1/auth/login' || request.path == '/api/v1/auth/register' || request.path == '/api/v1/auth/refresh' || request.path == '/api/v1/auth/onboard' || request.path == '/api/v1/auth/onboard-media' || request.path == '/api/v1/auth/setup-workspace'"
       }
     }
     rate_limit_options {

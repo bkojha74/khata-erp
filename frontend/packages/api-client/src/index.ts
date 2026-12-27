@@ -495,6 +495,18 @@ export class ErpApiClient {
     return this.get<{ items: InventoryItem[]; next_cursor?: string; has_more?: boolean }>(`/api/v1/inventory/items?${qs.toString()}`);
   }
 
+  async listAllItems(params?: { q?: string; barcode?: string; all_branches?: boolean }): Promise<{ items: InventoryItem[] }> {
+    const all: InventoryItem[] = [];
+    let cursor = "";
+    for (let page = 0; page < 50; page++) {
+      const res = await this.listItems({ ...params, limit: 200, cursor: cursor || undefined });
+      if (res.items?.length) all.push(...res.items);
+      if (!res.next_cursor || res.next_cursor === cursor) break;
+      cursor = res.next_cursor;
+    }
+    return { items: all };
+  }
+
   createItem(
     body: {
       sku: string;
@@ -560,8 +572,13 @@ export class ErpApiClient {
     );
   }
 
-  listPurchases() {
-    return this.get<{ purchases: PurchaseBill[]; next_cursor?: string; has_more?: boolean }>("/api/v1/purchases");
+  listPurchases(params?: { business_date?: string; limit?: number; cursor?: string }) {
+    const qs = new URLSearchParams();
+    if (params?.business_date) qs.set("business_date", params.business_date);
+    if (params?.limit) qs.set("limit", String(params.limit));
+    if (params?.cursor) qs.set("cursor", params.cursor);
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return this.get<{ purchases: PurchaseBill[]; next_cursor?: string; has_more?: boolean }>(`/api/v1/purchases${suffix}`);
   }
 
   createPurchase(
@@ -578,9 +595,17 @@ export class ErpApiClient {
     return this.mutate<typeof body, PurchaseBill>("/api/v1/purchases", body, key, "POST");
   }
 
-  listCustomers(q?: string) {
-    const qs = q ? `?q=${encodeURIComponent(q)}` : "";
-    return this.get<{ customers: Customer[]; next_cursor?: string; has_more?: boolean }>(`/api/v1/khatabook/customers${qs}`);
+  listCustomers(qOrParams?: string | { q?: string; limit?: number; cursor?: string }) {
+    const qs = new URLSearchParams();
+    if (typeof qOrParams === "string") {
+      if (qOrParams) qs.set("q", qOrParams);
+    } else if (qOrParams) {
+      if (qOrParams.q) qs.set("q", qOrParams.q);
+      if (qOrParams.limit) qs.set("limit", String(qOrParams.limit));
+      if (qOrParams.cursor) qs.set("cursor", qOrParams.cursor);
+    }
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return this.get<{ customers: Customer[]; next_cursor?: string; has_more?: boolean }>(`/api/v1/khatabook/customers${suffix}`);
   }
 
   createCustomer(body: { name: string; phone: string; gstin?: string; state_code?: string; credit_limit_paise: number }, key: string) {
@@ -616,13 +641,20 @@ export class ErpApiClient {
     return this.mutate<typeof body, KhataEntry>("/api/v1/khatabook/entries", body, key, "POST", { offlineOrigin });
   }
 
-  getCustomerLedger(customerId: string, params?: { from?: string; to?: string }) {
+  getCustomerLedger(customerId: string, params?: { from?: string; to?: string; limit?: number; cursor?: string }) {
     const qs = new URLSearchParams();
     if (params?.from) qs.set("from", params.from);
     if (params?.to) qs.set("to", params.to);
-    return this.get<{ customer: Customer; entries: KhataEntry[]; aging?: AgingSummary; current_balance_paise?: number }>(
-      `/api/v1/khatabook/customers/${customerId}/ledger?${qs.toString()}`
-    );
+    if (params?.limit) qs.set("limit", String(params.limit));
+    if (params?.cursor) qs.set("cursor", params.cursor);
+    return this.get<{
+      customer: Customer;
+      entries: KhataEntry[];
+      aging?: AgingSummary;
+      current_balance_paise?: number;
+      next_cursor?: string;
+      has_more?: boolean;
+    }>(`/api/v1/khatabook/customers/${customerId}/ledger?${qs.toString()}`);
   }
 
   reverseKhataEntry(entryId: string, reason: string, key: string) {
@@ -634,10 +666,18 @@ export class ErpApiClient {
     );
   }
 
-  async listSales(businessDate?: string) {
-    const qs = businessDate ? `?business_date=${encodeURIComponent(businessDate)}` : "";
+  async listSales(businessDateOrParams?: string | { business_date?: string; limit?: number; cursor?: string }) {
+    const qs = new URLSearchParams();
+    if (typeof businessDateOrParams === "string") {
+      if (businessDateOrParams) qs.set("business_date", businessDateOrParams);
+    } else if (businessDateOrParams) {
+      if (businessDateOrParams.business_date) qs.set("business_date", businessDateOrParams.business_date);
+      if (businessDateOrParams.limit) qs.set("limit", String(businessDateOrParams.limit));
+      if (businessDateOrParams.cursor) qs.set("cursor", businessDateOrParams.cursor);
+    }
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
     const res = await this.get<{ invoices?: SaleInvoice[]; sales?: SaleInvoice[]; next_cursor?: string; has_more?: boolean }>(
-      `/api/v1/sales${qs}`
+      `/api/v1/sales${suffix}`
     );
     return {
       sales: res.invoices ?? res.sales ?? [],
@@ -688,9 +728,17 @@ export class ErpApiClient {
     );
   }
 
-  listExpenses(businessDate?: string) {
-    const qs = businessDate ? `?business_date=${encodeURIComponent(businessDate)}` : "";
-    return this.get<{ expenses: Expense[] }>(`/api/v1/expenses${qs}`);
+  listExpenses(businessDateOrParams?: string | { business_date?: string; limit?: number; cursor?: string }) {
+    const qs = new URLSearchParams();
+    if (typeof businessDateOrParams === "string") {
+      if (businessDateOrParams) qs.set("business_date", businessDateOrParams);
+    } else if (businessDateOrParams) {
+      if (businessDateOrParams.business_date) qs.set("business_date", businessDateOrParams.business_date);
+      if (businessDateOrParams.limit) qs.set("limit", String(businessDateOrParams.limit));
+      if (businessDateOrParams.cursor) qs.set("cursor", businessDateOrParams.cursor);
+    }
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return this.get<{ expenses: Expense[]; next_cursor?: string; has_more?: boolean }>(`/api/v1/expenses${suffix}`);
   }
 
   recordExpense(body: { business_date?: string; category: string; description: string; amount_paise: number; payment_mode: string }, key: string) {
@@ -713,11 +761,15 @@ export class ErpApiClient {
     return this.get<ProfitBreakdownReport>(`/api/v1/reports/profit?business_date=${encodeURIComponent(businessDate)}`);
   }
 
-  listAuditEvents(params?: { entity_type?: string; txn_id?: string }) {
+  listAuditEvents(params?: { entity_type?: string; txn_id?: string; limit?: number; cursor?: string }) {
     const qs = new URLSearchParams();
     if (params?.entity_type) qs.set("entity_type", params.entity_type);
     if (params?.txn_id) qs.set("txn_id", params.txn_id);
-    return this.get<{ events: AuditEvent[]; count: number }>(`/api/v1/audit/events?${qs.toString()}`);
+    if (params?.limit) qs.set("limit", String(params.limit));
+    if (params?.cursor) qs.set("cursor", params.cursor);
+    return this.get<{ events: AuditEvent[]; count: number; next_cursor?: string; has_more?: boolean }>(
+      `/api/v1/audit/events?${qs.toString()}`
+    );
   }
 
   verifyAuditChain() {
@@ -738,9 +790,19 @@ export class ErpApiClient {
     return this.mutate<typeof body, NotificationReceipt>("/api/v1/notifications/reminders", body, key, "POST");
   }
 
-  listNotifications(channel?: string) {
-    const qs = channel ? `?channel=${encodeURIComponent(channel)}` : "";
-    return this.get<{ notifications: NotificationReceipt[] }>(`/api/v1/notifications${qs}`);
+  listNotifications(channelOrParams?: string | { channel?: string; limit?: number; cursor?: string }) {
+    const qs = new URLSearchParams();
+    if (typeof channelOrParams === "string") {
+      if (channelOrParams) qs.set("channel", channelOrParams);
+    } else if (channelOrParams) {
+      if (channelOrParams.channel) qs.set("channel", channelOrParams.channel);
+      if (channelOrParams.limit) qs.set("limit", String(channelOrParams.limit));
+      if (channelOrParams.cursor) qs.set("cursor", channelOrParams.cursor);
+    }
+    const suffix = qs.toString() ? `?${qs.toString()}` : "";
+    return this.get<{ notifications: NotificationReceipt[]; next_cursor?: string; has_more?: boolean }>(
+      `/api/v1/notifications${suffix}`
+    );
   }
 
   listPlatformTenants() {

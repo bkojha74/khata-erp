@@ -14,8 +14,10 @@ import { downloadBlob, useAuth } from "../../context/AuthContext";
 export default function KhatabookPage() {
   const { api, session } = useAuth();
   const [customers, setCustomers] = useState<Customer[]>([]);
+  const [customersNextCursor, setCustomersNextCursor] = useState<string | undefined>(undefined);
   const [selected, setSelected] = useState<Customer | null>(null);
   const [entries, setEntries] = useState<KhataEntry[]>([]);
+  const [entriesNextCursor, setEntriesNextCursor] = useState<string | undefined>(undefined);
   const [aging, setAging] = useState<AgingSummary | null>(null);
   const [reversingId, setReversingId] = useState<string | null>(null);
   const [reverseReason, setReverseReason] = useState("Correction / Manual reversal");
@@ -42,8 +44,9 @@ export default function KhatabookPage() {
   const loadCustomers = useCallback(async () => {
     if (!session?.access_token) return;
     try {
-      const res = await api.listCustomers();
+      const res = await api.listCustomers({ limit: 100 });
       setCustomers(res.customers || []);
+      setCustomersNextCursor(res.next_cursor);
     } catch {
       // ignore
     }
@@ -53,12 +56,18 @@ export default function KhatabookPage() {
     async (c: Customer) => {
       setSelected(c);
       try {
-        const res = await api.getCustomerLedger(c.customer_id, { from: fromDate || undefined, to: toDate || undefined });
+        const res = await api.getCustomerLedger(c.customer_id, {
+          from: fromDate || undefined,
+          to: toDate || undefined,
+          limit: 100
+        });
         setEntries(res.entries || []);
+        setEntriesNextCursor(res.next_cursor);
         setAging(res.aging || null);
         if (res.customer) setSelected(res.customer);
       } catch {
         setEntries([]);
+        setEntriesNextCursor(undefined);
         setAging(null);
       }
     },
@@ -212,6 +221,21 @@ export default function KhatabookPage() {
               ))}
             </tbody>
           </table>
+          {customersNextCursor && (
+            <div style={{ marginTop: 10 }}>
+              <button
+                type="button"
+                className="kh-btn kh-btn-secondary"
+                onClick={async () => {
+                  const more = await api.listCustomers({ limit: 100, cursor: customersNextCursor });
+                  setCustomers((prev) => [...prev, ...(more.customers || [])]);
+                  setCustomersNextCursor(more.next_cursor);
+                }}
+              >
+                Load More Customers
+              </button>
+            </div>
+          )}
         </div>
 
         <div className="kh-card">
@@ -422,6 +446,26 @@ export default function KhatabookPage() {
                   ))}
                 </tbody>
               </table>
+              {entriesNextCursor && (
+                <div style={{ marginTop: 10 }}>
+                  <button
+                    type="button"
+                    className="kh-btn kh-btn-secondary"
+                    onClick={async () => {
+                      const more = await api.getCustomerLedger(selected.customer_id, {
+                        from: fromDate || undefined,
+                        to: toDate || undefined,
+                        limit: 100,
+                        cursor: entriesNextCursor
+                      });
+                      setEntries((prev) => [...prev, ...(more.entries || [])]);
+                      setEntriesNextCursor(more.next_cursor);
+                    }}
+                  >
+                    Load More Entries
+                  </button>
+                </div>
+              )}
             </>
           )}
         </div>

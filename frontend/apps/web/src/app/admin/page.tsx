@@ -18,6 +18,7 @@ import {
 } from "@khata/shared-types";
 import { ErpAppShell } from "../../components/ErpAppShell";
 import { ImageUploadField } from "../../components/ImageUploadField";
+import { MfaEnrollmentCard } from "../../components/MfaEnrollmentCard";
 import {
   KpiCard,
   OperationalWatchlistCard,
@@ -204,11 +205,6 @@ export default function AdminPage() {
   const [newRoleName, setNewRoleName] = useState("");
   const [newRolePerms, setNewRolePerms] = useState<string[]>(["inventory:item:read", "sales:invoice:read"]);
 
-  // MFA Enrollment
-  const [mfaSecret, setMfaSecret] = useState("");
-  const [mfaUri, setMfaUri] = useState("");
-  const [mfaCode, setMfaCode] = useState("");
-
   // Branch & Staff forms
   const [branchName, setBranchName] = useState("");
   const [branchState, setBranchState] = useState("27");
@@ -313,7 +309,7 @@ export default function AdminPage() {
         api.listMembers(),
         api.listRoles(),
         api.getTenant(),
-        api.listItems({ limit: 200 }),
+        api.listAllItems(),
         api.listCustomers(),
         api.listSales(),
         api.listPurchases(),
@@ -1345,53 +1341,10 @@ export default function AdminPage() {
             title="Account TOTP 2FA Security"
             subtitle="Enroll Google Authenticator or Authy TOTP two-factor authentication on your account"
           >
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap", marginBottom: 10 }}>
-              <p style={{ fontSize: 12, color: "var(--brand-muted)", margin: 0 }}>
-                Enroll Google Authenticator / Authy for your admin login before enabling <code>REQUIRE_ADMIN_MFA=true</code> in production.
-              </p>
-              <button
-                type="button"
-                className="kh-btn kh-btn-secondary"
-                onClick={async () => {
-                  try {
-                    const res = await api.enrollMfa(generateIdempotencyKey("mfa"));
-                    setMfaSecret(res.secret);
-                    setMfaUri(res.otpauth_uri);
-                  } catch (err) {
-                    setMsg(err instanceof Error ? err.message : "MFA enroll failed");
-                  }
-                }}
-              >
-                Generate TOTP Secret
-              </button>
-            </div>
-            {mfaSecret && (
-              <div style={{ fontSize: 12, background: "var(--brand-surface)", padding: 10, borderRadius: 8 }}>
-                <div>
-                  Secret: <code>{mfaSecret}</code>
-                </div>
-                <div style={{ wordBreak: "break-all", fontSize: 11, color: "var(--brand-muted)", marginBottom: 8 }}>{mfaUri}</div>
-                <div className="kh-form-row">
-                  <input className="kh-input" placeholder="Enter 6-digit TOTP code" value={mfaCode} onChange={(e) => setMfaCode(e.target.value)} />
-                  <button
-                    type="button"
-                    className="kh-btn"
-                    onClick={async () => {
-                      try {
-                        await api.verifyMfa(mfaCode.trim(), generateIdempotencyKey("mfav"));
-                        setMsg("TOTP MFA verified and enabled on your account.");
-                        setMfaSecret("");
-                        setMfaCode("");
-                      } catch (err) {
-                        setMsg(err instanceof Error ? err.message : "Invalid TOTP code");
-                      }
-                    }}
-                  >
-                    Verify &amp; Enable
-                  </button>
-                </div>
-              </div>
-            )}
+            <MfaEnrollmentCard
+              description="Enroll Google Authenticator / Authy for your admin login before enabling REQUIRE_ADMIN_MFA=true in production."
+              onMessage={setMsg}
+            />
           </CollapsibleCard>
 
           <CollapsibleCard

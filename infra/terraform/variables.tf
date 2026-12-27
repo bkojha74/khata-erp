@@ -34,6 +34,54 @@ variable "media_cdn_base_url" {
   default     = ""
 }
 
+variable "media_s3_endpoint" {
+  description = "Optional S3-compatible / Cloudflare R2 endpoint URL (e.g. https://<account>.r2.cloudflarestorage.com)"
+  type        = string
+  default     = ""
+}
+
+variable "media_s3_bucket" {
+  description = "Optional S3 / Cloudflare R2 bucket name for uploaded shop & item images"
+  type        = string
+  default     = ""
+}
+
+variable "media_s3_region" {
+  description = "Region for S3 / R2 media bucket (use 'auto' for Cloudflare R2)"
+  type        = string
+  default     = "auto"
+}
+
+variable "media_s3_access_key_secret" {
+  description = "Optional Secret Manager secret ID holding MEDIA_S3_ACCESS_KEY"
+  type        = string
+  default     = ""
+}
+
+variable "media_s3_secret_key_secret" {
+  description = "Optional Secret Manager secret ID holding MEDIA_S3_SECRET_KEY"
+  type        = string
+  default     = ""
+}
+
+variable "whatsapp_webhook_url" {
+  description = "Optional HTTP webhook endpoint for WhatsApp notification dispatch"
+  type        = string
+  default     = ""
+}
+
+variable "sms_webhook_url" {
+  description = "Optional HTTP webhook endpoint for SMS notification dispatch"
+  type        = string
+  default     = ""
+}
+
+variable "email_webhook_url" {
+  description = "Optional HTTP webhook endpoint for Email notification dispatch"
+  type        = string
+  default     = ""
+}
+
 variable "atlas_psc_service_attachment" {
   description = "MongoDB Atlas Private Service Connect GCP service attachment URI (non-empty creates PSC forwarding rule)"
   type        = string
