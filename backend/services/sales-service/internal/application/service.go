@@ -571,6 +571,11 @@ func (s *Service) ReturnOrVoidSale(ctx context.Context, in ReturnSaleInput) (dom
 	}); err != nil {
 		return domain.SalesReturn{}, err
 	}
+	audAction := "SALE_RETURNED"
+	if in.ReturnType == "VOID" {
+		audAction = "SALE_VOIDED"
+	}
+	s.emitAudit(ctx, audAction, "sales_return", ret.ReturnID, ret.TxnID, nil, ret)
 	return ret, nil
 }
 
@@ -596,6 +601,7 @@ func (s *Service) OpenShift(ctx context.Context, openingFloatPaise int64) (domai
 	if err := s.repo.SaveShift(ctx, sh); err != nil {
 		return domain.CashShift{}, err
 	}
+	s.emitAudit(ctx, "SHIFT_OPENED", "cash_shift", sh.ShiftID, sh.ShiftID, nil, sh)
 	return sh, nil
 }
 
@@ -622,6 +628,7 @@ func (s *Service) CloseShift(ctx context.Context, shiftID string, countedCashPai
 	if err != nil {
 		return domain.CashShift{}, err
 	}
+	before := sh
 	now := time.Now().UTC()
 	sh.Status = "CLOSED"
 	sh.CountedCashPaise = countedCashPaise
@@ -630,7 +637,65 @@ func (s *Service) CloseShift(ctx context.Context, shiftID string, countedCashPai
 	if err := s.repo.SaveShift(ctx, sh); err != nil {
 		return domain.CashShift{}, err
 	}
+	s.emitAudit(ctx, "SHIFT_CLOSED", "cash_shift", sh.ShiftID, sh.ShiftID, before, sh)
 	return sh, nil
+}
+
+type ShiftCashAdjustmentInput struct {
+	ShiftID                 string `json:"shift_id,omitempty"`
+	CashKhataCollectedPaise int64  `json:"cash_khata_collected_paise,omitempty"`
+	CashDrawerExpensesPaise int64  `json:"cash_drawer_expenses_paise,omitempty"`
+}
+
+// ApplyShiftCashAdjustment updates the active cashier shift drawer expectations when cash Khata recoveries
+// or cash-drawer operating expenses are recorded. Returns updated=false if no open shift is present.
+func (s *Service) ApplyShiftCashAdjustment(ctx context.Context, in ShiftCashAdjustmentInput) (domain.CashShift, bool, error) {
+	if in.CashKhataCollectedPaise <= 0 && in.CashDrawerExpensesPaise <= 0 {
+		return domain.CashShift{}, false, nil
+	}
+	sc, err := tenant.FromContext(ctx)
+	if err != nil {
+		return domain.CashShift{}, false, err
+	}
+	branchID := firstNonEmpty(sc.BranchID, "default")
+	var sh domain.CashShift
+	if strings.TrimSpace(in.ShiftID) != "" {
+		found, getErr := s.repo.GetShift(ctx, sc.TenantID, strings.TrimSpace(in.ShiftID))
+		if getErr != nil {
+			return domain.CashShift{}, false, getErr
+		}
+		sh = found
+	} else if open, openErr := s.repo.GetOpenShift(ctx, sc.TenantID, branchID, sc.ActorID); openErr == nil {
+		sh = open
+	} else {
+		allOpen, listErr := s.repo.ListShifts(ctx, sc.TenantID, "", "", "OPEN")
+		if listErr != nil || len(allOpen) == 0 {
+			return domain.CashShift{}, false, nil
+		}
+		matched := false
+		for _, cand := range allOpen {
+			if cand.BranchID == branchID || branchID == "default" {
+				sh = cand
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			sh = allOpen[0]
+		}
+	}
+	if sh.Status != "OPEN" {
+		return domain.CashShift{}, false, nil
+	}
+	before := sh
+	sh.CashKhataCollectedPaise += in.CashKhataCollectedPaise
+	sh.CashDrawerExpensesPaise += in.CashDrawerExpensesPaise
+	sh.ExpectedCashPaise = sh.OpeningFloatPaise + sh.CashSalesPaise + sh.CashKhataCollectedPaise - sh.CashRefundsPaise - sh.CashDrawerExpensesPaise
+	if err := s.repo.SaveShift(ctx, sh); err != nil {
+		return domain.CashShift{}, false, err
+	}
+	s.emitAudit(ctx, "SHIFT_CASH_ADJUSTED", "cash_shift", sh.ShiftID, sh.ShiftID, before, sh)
+	return sh, true, nil
 }
 
 func (s *Service) ListInvoices(ctx context.Context, businessDate string) ([]domain.Invoice, error) {
@@ -666,6 +731,7 @@ func (s *Service) ResolveOfflineConflict(ctx context.Context, conflictID, note s
 	if err != nil {
 		return domain.OfflineConflict{}, err
 	}
+	before := c
 	c.Status = "RESOLVED"
 	c.ResolvedBy = sc.ActorID
 	c.ResolutionNote = note
@@ -678,7 +744,17 @@ func (s *Service) ResolveOfflineConflict(ctx context.Context, conflictID, note s
 			_ = s.repo.SaveInvoice(ctx, inv)
 		}
 	}
+	s.emitAudit(ctx, "OFFLINE_CONFLICT_RESOLVED", "offline_conflict", c.ConflictID, c.TxnID, before, c)
 	return c, nil
+}
+
+func (s *Service) emitAudit(ctx context.Context, action, entityType, entityID, txnID string, before, after any) {
+	if s.audit == nil {
+		return
+	}
+	if evt, err := audit.BuildEvent(ctx, action, entityType, entityID, txnID, before, after); err == nil {
+		_ = s.audit.Publish(ctx, evt)
+	}
 }
 
 func firstNonEmpty(a, b string) string {

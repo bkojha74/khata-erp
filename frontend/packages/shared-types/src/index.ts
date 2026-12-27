@@ -239,6 +239,21 @@ export interface InventoryItem {
   updated_at?: string;
 }
 
+export interface StockMovement {
+  movement_id: string;
+  tenant_id: string;
+  branch_id?: string;
+  item_id: string;
+  txn_id: string;
+  type: string;
+  qty_delta_milli: number;
+  balance_after_milli: number;
+  unit_cost_paise: number;
+  reason_code?: string;
+  actor_id?: string;
+  created_at: string;
+}
+
 export interface Supplier {
   supplier_id: string;
   tenant_id: string;
@@ -247,6 +262,19 @@ export interface Supplier {
   gstin?: string;
   state_code?: string;
   payable_balance_paise?: number;
+}
+
+export interface SupplierPayment {
+  payment_id: string;
+  tenant_id: string;
+  branch_id?: string;
+  supplier_id: string;
+  amount_paise: number;
+  payment_mode: "CASH" | "BANK_UPI" | string;
+  reference_no?: string;
+  notes?: string;
+  actor_id?: string;
+  created_at: string;
 }
 
 export interface PurchaseBillLine {
@@ -368,6 +396,10 @@ export interface CashShift {
   branch_id: string;
   cashier_id: string;
   opening_float_paise: number;
+  cash_sales_paise?: number;
+  cash_khata_collected_paise?: number;
+  cash_refunds_paise?: number;
+  cash_drawer_expenses_paise?: number;
   expected_cash_paise: number;
   counted_cash_paise: number;
   variance_paise: number;
@@ -440,6 +472,41 @@ export interface InventoryEODLine {
   adjusted_milli: number;
   closing_milli: number;
   closing_value_paise: number;
+}
+
+export interface DailyEODSnapshot {
+  snapshot_id: string;
+  tenant_id: string;
+  branch_id: string;
+  business_date: string;
+  sales_summary: {
+    invoice_count: number;
+    gross_sales_paise: number;
+    returns_paise: number;
+    net_sales_paise: number;
+    tax_collected_paise: number;
+    round_off_net_paise?: number;
+    cash_paise: number;
+    digital_paise: number;
+    credit_to_khata_paise: number;
+  };
+  profit_summary: {
+    net_taxable_revenue_paise: number;
+    cogs_paise: number;
+    gross_profit_paise: number;
+    operating_expense_paise: number;
+    net_profit_paise: number;
+    gross_margin_bps?: number;
+  };
+  cash_reconciliation?: {
+    opening_float_paise?: number;
+    expected_cash_paise?: number;
+    counted_cash_paise?: number;
+    variance_paise?: number;
+  };
+  inventory_snapshot?: InventoryEODLine[];
+  closed_by?: string;
+  created_at?: string;
 }
 
 export interface ProfitBreakdownReport {

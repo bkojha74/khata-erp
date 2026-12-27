@@ -7,6 +7,7 @@ import {
   type Branch,
   type CashShift,
   type Customer,
+  type DailyEODSnapshot,
   type Expense,
   type GSTRSummary,
   type InventoryItem,
@@ -22,7 +23,9 @@ import {
   type PublicShopSummary,
   type RoleDefinition,
   type SaleInvoice,
+  type StockMovement,
   type Supplier,
+  type SupplierPayment,
   type SupportConsent,
   type Tenant,
   type TenantBranding,
@@ -448,6 +451,10 @@ export class ErpApiClient {
     return this.mutate<{ status: string }, UserMember>(`/api/v1/iam/members/${userId}/status`, { status }, key, "PATCH");
   }
 
+  revokeUserSessions(userId: string, key: string) {
+    return this.mutate<Record<string, never>, void>(`/api/v1/iam/users/${encodeURIComponent(userId)}/revoke`, {}, key, "POST");
+  }
+
   listRoles() {
     return this.get<{ roles: RoleDefinition[] }>("/api/v1/iam/roles");
   }
@@ -491,11 +498,13 @@ export class ErpApiClient {
   createItem(
     body: {
       sku: string;
+      barcode?: string;
       name: string;
       category?: string;
       hsn_code: string;
       tax_category?: string;
       gst_rate_bps: number;
+      cess_bps?: number;
       uom: string;
       opening_stock_milli?: number;
       reorder_level_milli?: number;
@@ -512,6 +521,16 @@ export class ErpApiClient {
     return this.mutate<typeof body, InventoryItem>("/api/v1/inventory/items", body, key, "POST");
   }
 
+  listMovements(params?: { item_id?: string; limit?: number; cursor?: string }) {
+    const qs = new URLSearchParams();
+    if (params?.item_id) qs.set("item_id", params.item_id);
+    if (params?.limit) qs.set("limit", String(params.limit));
+    if (params?.cursor) qs.set("cursor", params.cursor);
+    return this.get<{ movements: StockMovement[]; next_cursor?: string; has_more?: boolean }>(
+      `/api/v1/inventory/movements?${qs.toString()}`
+    );
+  }
+
   updateItem(itemId: string, body: Partial<InventoryItem>, key: string) {
     return this.mutate<typeof body, InventoryItem>(`/api/v1/inventory/items/${itemId}`, body, key, "PATCH");
   }
@@ -526,6 +545,19 @@ export class ErpApiClient {
 
   createSupplier(body: { name: string; phone: string; gstin?: string; state_code?: string }, key: string) {
     return this.mutate<typeof body, Supplier>("/api/v1/suppliers", body, key, "POST");
+  }
+
+  recordSupplierPayment(
+    supplierId: string,
+    body: { amount_paise: number; payment_mode: "CASH" | "BANK_UPI" | string; reference_no?: string; notes?: string },
+    key: string
+  ) {
+    return this.mutate<typeof body, { supplier: Supplier; payment: SupplierPayment }>(
+      `/api/v1/suppliers/${encodeURIComponent(supplierId)}/payments`,
+      body,
+      key,
+      "POST"
+    );
   }
 
   listPurchases() {
@@ -553,6 +585,19 @@ export class ErpApiClient {
 
   createCustomer(body: { name: string; phone: string; gstin?: string; state_code?: string; credit_limit_paise: number }, key: string) {
     return this.mutate<typeof body, Customer>("/api/v1/khatabook/customers", body, key, "POST");
+  }
+
+  updateCustomer(
+    customerId: string,
+    body: { name?: string; phone?: string; gstin?: string; state_code?: string; credit_limit_paise?: number },
+    key: string
+  ) {
+    return this.mutate<typeof body, Customer>(
+      `/api/v1/khatabook/customers/${encodeURIComponent(customerId)}`,
+      body,
+      key,
+      "PATCH"
+    );
   }
 
   postKhataEntry(
@@ -653,7 +698,11 @@ export class ErpApiClient {
   }
 
   closeDayEod(body: Record<string, unknown>, key: string) {
-    return this.mutate<typeof body, Record<string, unknown>>("/api/v1/reports/eod/close", body, key, "POST");
+    return this.mutate<typeof body, DailyEODSnapshot>("/api/v1/reports/eod/close", body, key, "POST");
+  }
+
+  getEodSnapshot(businessDate: string) {
+    return this.get<DailyEODSnapshot>(`/api/v1/reports/eod?business_date=${encodeURIComponent(businessDate)}`);
   }
 
   getGstrSummary(businessDate: string) {
@@ -673,6 +722,16 @@ export class ErpApiClient {
 
   verifyAuditChain() {
     return this.get<{ valid: boolean; checked: number; error?: string }>("/api/v1/audit/verify");
+  }
+
+  archiveAuditEvents(businessDate?: string, key = `worm-${Date.now()}`) {
+    const qs = businessDate ? `?business_date=${encodeURIComponent(businessDate)}` : "";
+    return this.mutate<Record<string, never>, { archive_uri: string; archived_events: number }>(
+      `/api/v1/audit/archive${qs}`,
+      {},
+      key,
+      "POST"
+    );
   }
 
   sendReminder(body: { channel: "IN_APP" | "WHATSAPP" | "SMS" | "EMAIL"; recipient: string; customer_id: string; message: string }, key: string) {

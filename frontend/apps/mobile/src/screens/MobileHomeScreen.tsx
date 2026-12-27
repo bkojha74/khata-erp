@@ -1,9 +1,9 @@
 import React from "react";
 import { ScrollView, Text, TouchableOpacity, View } from "react-native";
-import { formatPaiseINR, type TenantBranding, type WorkspaceMembership } from "@khata/shared-types";
+import { formatPaiseINR, type Branch, type TenantBranding, type WorkspaceMembership } from "@khata/shared-types";
 import { buildThemeTokens } from "@khata/theme-tokens";
 
-export type MobileTab = "HOME" | "POS" | "ORDERS" | "KHATA" | "STOCK" | "ADMIN" | "CONFLICTS";
+export type MobileTab = "HOME" | "POS" | "ORDERS" | "SALES" | "KHATA" | "STOCK" | "ADMIN" | "CONFLICTS";
 
 export interface MobileHomeProps {
   branding: TenantBranding;
@@ -14,6 +14,10 @@ export interface MobileHomeProps {
   canManageAdmin?: boolean;
   workspaces?: WorkspaceMembership[];
   activeTenantId?: string;
+  branches?: Branch[];
+  activeBranchId?: string;
+  needsDailyBranchPick?: boolean;
+  onSelectBranch?: (branch: Branch) => void;
   todayProfitPaise?: number;
   todaySalesPaise?: number;
   todayOrdersCount?: number;
@@ -39,6 +43,10 @@ export function MobileHomeScreen({
   canManageAdmin = false,
   workspaces = [],
   activeTenantId,
+  branches = [],
+  activeBranchId = "default",
+  needsDailyBranchPick = false,
+  onSelectBranch,
   todayProfitPaise = 0,
   todaySalesPaise = 0,
   todayOrdersCount = 0,
@@ -55,6 +63,8 @@ export function MobileHomeScreen({
   onNavigate
 }: MobileHomeProps) {
   const theme = buildThemeTokens(branding);
+  const isCashier = userRole === "CASHIER";
+  const activeBranch = branches.find((b) => b.branch_id === activeBranchId);
 
   return (
     <ScrollView style={{ flex: 1, backgroundColor: theme.surface, padding: 16 }}>
@@ -62,8 +72,60 @@ export function MobileHomeScreen({
         <Text style={{ color: "#FFFFFF", fontSize: 20, fontWeight: "700" }}>{branding.companyName}</Text>
         <Text style={{ color: "#CBD5E1", fontSize: 12 }}>
           Workspace: {branding.tenantCode} {userRole ? `• ${userRole}` : ""}
+          {activeBranch ? ` • ${activeBranch.name}` : ""}
         </Text>
       </View>
+
+      {isCashier && needsDailyBranchPick && branches.length > 0 && onSelectBranch && (
+        <View style={{ backgroundColor: "#FEF3C7", borderWidth: 1, borderColor: "#F59E0B", padding: 14, borderRadius: 12, marginBottom: 14 }}>
+          <Text style={{ color: "#92400E", fontSize: 14, fontWeight: "700", marginBottom: 4 }}>
+            Select Today&apos;s Counter Branch
+          </Text>
+          <Text style={{ color: "#78350F", fontSize: 12, marginBottom: 8 }}>
+            Your cashier counter selection stays active for max 1 day (until midnight).
+          </Text>
+          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+            {branches.map((br) => (
+              <TouchableOpacity
+                key={br.branch_id}
+                onPress={() => onSelectBranch(br)}
+                style={{ paddingHorizontal: 12, paddingVertical: 8, borderRadius: 8, backgroundColor: theme.primary }}
+              >
+                <Text style={{ color: "#FFF", fontSize: 12, fontWeight: "700" }}>
+                  {br.name} ({br.state_code})
+                </Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+        </View>
+      )}
+
+      {!isCashier && branches.length > 1 && onSelectBranch && (
+        <View style={{ backgroundColor: "#FFFFFF", padding: 14, borderRadius: 12, marginBottom: 14 }}>
+          <Text style={{ color: theme.textPrimary, fontSize: 13, fontWeight: "700", marginBottom: 8 }}>Active Branch</Text>
+          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+            {branches.map((br) => {
+              const active = br.branch_id === activeBranchId;
+              return (
+                <TouchableOpacity
+                  key={br.branch_id}
+                  onPress={() => !active && onSelectBranch(br)}
+                  style={{
+                    paddingHorizontal: 10,
+                    paddingVertical: 6,
+                    borderRadius: 6,
+                    backgroundColor: active ? theme.primary : "#E2E8F0"
+                  }}
+                >
+                  <Text style={{ color: active ? "#FFF" : "#1E293B", fontSize: 12, fontWeight: "600" }}>
+                    {br.name} ({br.state_code})
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+        </View>
+      )}
 
       {workspaces.length > 1 && onSwitchWorkspace && (
         <View style={{ backgroundColor: "#FFFFFF", padding: 14, borderRadius: 12, marginBottom: 14 }}>
@@ -153,12 +215,20 @@ export function MobileHomeScreen({
             <Text style={{ color: "#FFFFFF", fontWeight: "600" }}>Khatabook</Text>
           </TouchableOpacity>
           {canManageOrders && (
-            <TouchableOpacity
-              onPress={() => onNavigate("ORDERS")}
-              style={{ minWidth: "47%", flex: 1, backgroundColor: "#1D4ED8", padding: 12, borderRadius: 8, alignItems: "center" }}
-            >
-              <Text style={{ color: "#FFFFFF", fontWeight: "600" }}>Online Orders</Text>
-            </TouchableOpacity>
+            <>
+              <TouchableOpacity
+                onPress={() => onNavigate("ORDERS")}
+                style={{ minWidth: "47%", flex: 1, backgroundColor: "#1D4ED8", padding: 12, borderRadius: 8, alignItems: "center" }}
+              >
+                <Text style={{ color: "#FFFFFF", fontWeight: "600" }}>Online Orders</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                onPress={() => onNavigate("SALES")}
+                style={{ minWidth: "47%", flex: 1, backgroundColor: "#0F766E", padding: 12, borderRadius: 8, alignItems: "center" }}
+              >
+                <Text style={{ color: "#FFFFFF", fontWeight: "600" }}>Sales &amp; Shifts</Text>
+              </TouchableOpacity>
+            </>
           )}
           {canManageInventory && (
             <TouchableOpacity

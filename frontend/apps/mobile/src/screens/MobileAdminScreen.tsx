@@ -11,6 +11,7 @@ import {
   type UserMember
 } from "@khata/shared-types";
 import { buildThemeTokens } from "@khata/theme-tokens";
+import { MobileImagePickerField } from "../components/MobileImagePickerField";
 
 export function MobileAdminScreen({
   api,
@@ -26,7 +27,7 @@ export function MobileAdminScreen({
   onRefreshWorkspace?: () => Promise<void>;
 }) {
   const theme = buildThemeTokens(branding);
-  const [section, setSection] = useState<"TEAM" | "BRANCHES" | "EOD">("TEAM");
+  const [section, setSection] = useState<"TEAM" | "BRANCHES" | "BRANDING" | "EOD">("TEAM");
   const [tenant, setTenant] = useState<Tenant | null>(null);
   const [members, setMembers] = useState<UserMember[]>([]);
   const [roles, setRoles] = useState<RoleDefinition[]>([]);
@@ -37,6 +38,13 @@ export function MobileAdminScreen({
   const [staffPhone, setStaffPhone] = useState("");
   const [staffPassword, setStaffPassword] = useState("");
   const [staffRole, setStaffRole] = useState("CASHIER");
+  const [staffBranchId, setStaffBranchId] = useState("*");
+
+  // Branding state
+  const [companyName, setCompanyName] = useState(branding.companyName);
+  const [shopImageUrl, setShopImageUrl] = useState(branding.shopImageUrl || "");
+  const [logoLightUrl, setLogoLightUrl] = useState(branding.logoLightUrl || "");
+  const [invoiceFooter, setInvoiceFooter] = useState(branding.invoiceFooter || "");
 
   // Add branch form
   const [branchName, setBranchName] = useState("");
@@ -61,6 +69,10 @@ export function MobileAdminScreen({
       if (tRes.status === "fulfilled") {
         setTenant(tRes.value);
         if (tRes.value.tax_profile?.state_code) setBranchState(tRes.value.tax_profile.state_code);
+        setCompanyName(tRes.value.company_name || branding.companyName);
+        if (tRes.value.branding?.shop_image_url !== undefined) setShopImageUrl(tRes.value.branding.shop_image_url || "");
+        if (tRes.value.branding?.logo_light_url !== undefined) setLogoLightUrl(tRes.value.branding.logo_light_url || "");
+        if (tRes.value.branding?.invoice_footer !== undefined) setInvoiceFooter(tRes.value.branding.invoice_footer || "");
       }
       if (mRes.status === "fulfilled") setMembers(mRes.value.members || []);
       if (rRes.status === "fulfilled") setRoles(rRes.value.roles || []);
@@ -102,13 +114,14 @@ export function MobileAdminScreen({
           phone: staffPhone.trim() || undefined,
           password: staffPassword || undefined,
           role_name: staffRole,
-          branch_ids: ["*"]
+          branch_ids: [staffBranchId || "*"]
         },
         generateIdempotencyKey("mmem")
       );
       setStaffEmail("");
       setStaffPhone("");
       setStaffPassword("");
+      setStaffBranchId("*");
       setMsg(`Assigned ${saved.email || saved.user_id} as ${saved.role_name}.`);
       void load();
     } catch (err) {
@@ -164,6 +177,29 @@ export function MobileAdminScreen({
     }
   }
 
+  async function handleSaveBranding() {
+    setBusy(true);
+    setMsg("");
+    try {
+      await api.updateBranding(
+        {
+          ...(tenant?.branding || {}),
+          company_name: companyName.trim() || branding.companyName,
+          shop_image_url: shopImageUrl.trim(),
+          logo_light_url: logoLightUrl.trim(),
+          invoice_footer: invoiceFooter.trim()
+        },
+        generateIdempotencyKey("mbrd")
+      );
+      setMsg("Saved shop branding & images.");
+      await onRefreshWorkspace?.();
+    } catch (err) {
+      setMsg(err instanceof Error ? err.message : "Failed to save branding");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function handleSealEod() {
     const today = new Date().toISOString().slice(0, 10);
     setBusy(true);
@@ -200,7 +236,7 @@ export function MobileAdminScreen({
       </View>
 
       <View style={{ flexDirection: "row", gap: 6, marginBottom: 12 }}>
-        {(["TEAM", "BRANCHES", "EOD"] as const).map((s) => (
+        {(["TEAM", "BRANCHES", "BRANDING", "EOD"] as const).map((s) => (
           <TouchableOpacity
             key={s}
             onPress={() => setSection(s)}
@@ -212,8 +248,14 @@ export function MobileAdminScreen({
               backgroundColor: section === s ? theme.primary : "#E2E8F0"
             }}
           >
-            <Text style={{ color: section === s ? "#FFF" : "#1E293B", fontWeight: "700", fontSize: 12 }}>
-              {s === "TEAM" ? `Staff (${members.length})` : s === "BRANCHES" ? `Branches (${branches.length})` : "Daily EOD"}
+            <Text style={{ color: section === s ? "#FFF" : "#1E293B", fontWeight: "700", fontSize: 11 }}>
+              {s === "TEAM"
+                ? `Staff (${members.length})`
+                : s === "BRANCHES"
+                  ? `Branches (${branches.length})`
+                  : s === "BRANDING"
+                    ? "Branding"
+                    : "EOD"}
             </Text>
           </TouchableOpacity>
         ))}
@@ -270,6 +312,36 @@ export function MobileAdminScreen({
                 </TouchableOpacity>
               ))}
             </ScrollView>
+            <Text style={{ fontSize: 11, fontWeight: "700", color: "#64748B" }}>Branch Scope</Text>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+              <TouchableOpacity
+                onPress={() => setStaffBranchId("*")}
+                style={{
+                  paddingHorizontal: 10,
+                  paddingVertical: 6,
+                  borderRadius: 6,
+                  marginRight: 6,
+                  backgroundColor: staffBranchId === "*" ? theme.primary : "#E2E8F0"
+                }}
+              >
+                <Text style={{ color: staffBranchId === "*" ? "#FFF" : "#1E293B", fontSize: 12 }}>All Branches (*)</Text>
+              </TouchableOpacity>
+              {branches.map((b) => (
+                <TouchableOpacity
+                  key={b.branch_id}
+                  onPress={() => setStaffBranchId(b.branch_id)}
+                  style={{
+                    paddingHorizontal: 10,
+                    paddingVertical: 6,
+                    borderRadius: 6,
+                    marginRight: 6,
+                    backgroundColor: staffBranchId === b.branch_id ? theme.primary : "#E2E8F0"
+                  }}
+                >
+                  <Text style={{ color: staffBranchId === b.branch_id ? "#FFF" : "#1E293B", fontSize: 12 }}>{b.name}</Text>
+                </TouchableOpacity>
+              ))}
+            </ScrollView>
             <TouchableOpacity
               disabled={busy}
               onPress={() => void handleAddStaff()}
@@ -303,20 +375,39 @@ export function MobileAdminScreen({
               {m.role_name === "TENANT_ADMIN" && !isPlatformOwner ? (
                 <Text style={{ fontSize: 11, color: "#64748B" }}>Protected</Text>
               ) : (
-                <TouchableOpacity
-                  disabled={busy}
-                  onPress={() => void handleToggleMemberStatus(m)}
-                  style={{
-                    backgroundColor: m.status === "ACTIVE" ? "#FEE2E2" : "#DCFCE7",
-                    paddingHorizontal: 10,
-                    paddingVertical: 7,
-                    borderRadius: 6
-                  }}
-                >
-                  <Text style={{ color: m.status === "ACTIVE" ? "#991B1B" : "#166534", fontWeight: "700", fontSize: 12 }}>
-                    {m.status === "ACTIVE" ? "Suspend" : m.status === "PENDING" ? "Approve" : "Activate"}
-                  </Text>
-                </TouchableOpacity>
+                <View style={{ flexDirection: "row", gap: 6 }}>
+                  <TouchableOpacity
+                    disabled={busy}
+                    onPress={() => void handleToggleMemberStatus(m)}
+                    style={{
+                      backgroundColor: m.status === "ACTIVE" ? "#FEE2E2" : "#DCFCE7",
+                      paddingHorizontal: 10,
+                      paddingVertical: 7,
+                      borderRadius: 6
+                    }}
+                  >
+                    <Text style={{ color: m.status === "ACTIVE" ? "#991B1B" : "#166534", fontWeight: "700", fontSize: 12 }}>
+                      {m.status === "ACTIVE" ? "Suspend" : m.status === "PENDING" ? "Approve" : "Activate"}
+                    </Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    disabled={busy}
+                    onPress={async () => {
+                      setBusy(true);
+                      try {
+                        await api.revokeUserSessions(m.user_id, generateIdempotencyKey("mrevk"));
+                        setMsg(`Revoked active sessions for ${m.email || m.user_id}.`);
+                      } catch (err) {
+                        setMsg(err instanceof Error ? err.message : "Revoke failed");
+                      } finally {
+                        setBusy(false);
+                      }
+                    }}
+                    style={{ backgroundColor: "#E2E8F0", paddingHorizontal: 10, paddingVertical: 7, borderRadius: 6 }}
+                  >
+                    <Text style={{ color: "#1E293B", fontWeight: "700", fontSize: 12 }}>Revoke</Text>
+                  </TouchableOpacity>
+                </View>
               )}
             </View>
           ))}
@@ -392,6 +483,43 @@ export function MobileAdminScreen({
               </Text>
             </View>
           ))}
+        </View>
+      )}
+
+      {section === "BRANDING" && (
+        <View style={{ backgroundColor: "#FFF", padding: 14, borderRadius: 10, gap: 10, marginBottom: 24 }}>
+          <Text style={{ fontWeight: "700", fontSize: 15 }}>Shop Photo &amp; Branding</Text>
+          <TextInput
+            value={companyName}
+            onChangeText={setCompanyName}
+            placeholder="Company / Store Name"
+            style={{ borderWidth: 1, borderColor: "#CBD5E1", borderRadius: 6, padding: 8 }}
+          />
+          <MobileImagePickerField
+            label="Shop / Storefront Photo (CDN)"
+            value={shopImageUrl}
+            onChange={setShopImageUrl}
+            onUpload={(blob) => api.uploadMedia(blob, "shop")}
+          />
+          <MobileImagePickerField
+            label="Invoice Header Logo (CDN)"
+            value={logoLightUrl}
+            onChange={setLogoLightUrl}
+            onUpload={(blob) => api.uploadMedia(blob, "shop")}
+          />
+          <TextInput
+            value={invoiceFooter}
+            onChangeText={setInvoiceFooter}
+            placeholder="Thermal Receipt Footer Note"
+            style={{ borderWidth: 1, borderColor: "#CBD5E1", borderRadius: 6, padding: 8 }}
+          />
+          <TouchableOpacity
+            disabled={busy}
+            onPress={() => void handleSaveBranding()}
+            style={{ backgroundColor: theme.primary, padding: 12, borderRadius: 8, alignItems: "center" }}
+          >
+            <Text style={{ color: "#FFF", fontWeight: "700" }}>{busy ? "Saving..." : "Save Branding"}</Text>
+          </TouchableOpacity>
         </View>
       )}
 

@@ -62,12 +62,17 @@ type UpdateCustomerInput struct {
 	CreditLimitPaise *int64  `json:"credit_limit_paise,omitempty"`
 }
 
+type SalesShiftClient interface {
+	RecordShiftCashAdjustment(ctx context.Context, cashKhataCollectedPaise, cashDrawerExpensesPaise int64) error
+}
+
 type Service struct {
 	repo     Repository
 	seq      db.SequenceGenerator
 	audit    audit.Publisher
 	outbox   outbox.Store
 	tx       db.TxRunner
+	sales    SalesShiftClient
 	blindKey []byte
 }
 
@@ -78,6 +83,13 @@ func NewService(repo Repository, seq db.SequenceGenerator, aud audit.Publisher, 
 func (s *Service) WithTxRunner(tx db.TxRunner) *Service {
 	if tx != nil {
 		s.tx = tx
+	}
+	return s
+}
+
+func (s *Service) WithSalesClient(c SalesShiftClient) *Service {
+	if c != nil {
+		s.sales = c
 	}
 	return s
 }
@@ -121,6 +133,11 @@ func (s *Service) CreateCustomer(ctx context.Context, in CreateCustomerInput) (d
 	}
 	if err := s.repo.SaveCustomer(ctx, c); err != nil {
 		return domain.Customer{}, err
+	}
+	if s.audit != nil {
+		if evt, err := audit.BuildEvent(ctx, "CUSTOMER_CREATED", "customer", c.CustomerID, c.CustomerID, nil, c); err == nil {
+			_ = s.audit.Publish(ctx, evt)
+		}
 	}
 	if in.OpeningBalancePaise > 0 {
 		_, _ = s.PostEntry(ctx, PostEntryInput{
@@ -166,6 +183,11 @@ func (s *Service) UpdateCustomer(ctx context.Context, customerID string, in Upda
 	}
 	if err := s.repo.SaveCustomer(ctx, c); err != nil {
 		return domain.Customer{}, err
+	}
+	if s.audit != nil {
+		if evt, err := audit.BuildEvent(ctx, "CUSTOMER_CREATED", "customer", c.CustomerID, c.CustomerID, nil, c); err == nil {
+			_ = s.audit.Publish(ctx, evt)
+		}
 	}
 	if s.audit != nil {
 		if evt, err := audit.BuildEvent(ctx, "CUSTOMER_UPDATED", "customer", c.CustomerID, c.CustomerID, before, c); err == nil {
@@ -243,6 +265,9 @@ func (s *Service) PostEntry(ctx context.Context, in PostEntryInput) (domain.Khat
 		if evt, err := audit.BuildEvent(ctx, "KHATA_ENTRY_POSTED", "khata_entry", entry.EntryID, entry.TxnID, nil, entry); err == nil {
 			_ = s.audit.Publish(ctx, evt)
 		}
+	}
+	if s.sales != nil && entry.Direction == domain.DirectionCredit && entry.SourceType == domain.SourcePaymentGot && strings.EqualFold(strings.TrimSpace(entry.PaymentMode), "CASH") {
+		_ = s.sales.RecordShiftCashAdjustment(ctx, entry.AmountPaise, 0)
 	}
 	return entry, nil
 }

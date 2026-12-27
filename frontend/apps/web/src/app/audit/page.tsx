@@ -9,18 +9,20 @@ export default function AuditPage() {
   const { api, session } = useAuth();
   const [events, setEvents] = useState<AuditEvent[]>([]);
   const [notifications, setNotifications] = useState<NotificationReceipt[]>([]);
+  const [entityTypeFilter, setEntityTypeFilter] = useState("");
   const [txnFilter, setTxnFilter] = useState("");
   const [verifyMsg, setVerifyMsg] = useState("");
+  const [archiveBusy, setArchiveBusy] = useState(false);
 
   const load = useCallback(async () => {
     if (!session?.access_token) return;
     const [eRes, nRes] = await Promise.allSettled([
-      api.listAuditEvents({ txn_id: txnFilter || undefined }),
+      api.listAuditEvents({ entity_type: entityTypeFilter || undefined, txn_id: txnFilter || undefined }),
       api.listNotifications()
     ]);
     if (eRes.status === "fulfilled") setEvents(eRes.value.events || []);
     if (nRes.status === "fulfilled") setNotifications(nRes.value.notifications || []);
-  }, [api, session, txnFilter]);
+  }, [api, session, entityTypeFilter, txnFilter]);
 
   useEffect(() => {
     void load();
@@ -31,10 +33,33 @@ export default function AuditPage() {
       <div className="kh-card" style={{ marginBottom: 16 }}>
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap", marginBottom: 12 }}>
           <h3 style={{ margin: 0 }}>Immutable Hash-Chain Audit Trail</h3>
-          <div style={{ display: "flex", gap: 8 }}>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+            <select
+              className="kh-select"
+              style={{ width: 175 }}
+              value={entityTypeFilter}
+              onChange={(e) => setEntityTypeFilter(e.target.value)}
+            >
+              <option value="">All Entity Types</option>
+              <option value="sales_invoice">sales_invoice</option>
+              <option value="sales_return">sales_return</option>
+              <option value="cash_shift">cash_shift</option>
+              <option value="customer_order">customer_order</option>
+              <option value="item">item</option>
+              <option value="purchase_bill">purchase_bill</option>
+              <option value="supplier">supplier</option>
+              <option value="customer">customer</option>
+              <option value="khata_entry">khata_entry</option>
+              <option value="expense">expense</option>
+              <option value="daily_eod_snapshot">daily_eod_snapshot</option>
+              <option value="user">user</option>
+              <option value="membership">membership</option>
+              <option value="role">role</option>
+              <option value="support_consent">support_consent</option>
+            </select>
             <input
               className="kh-input"
-              style={{ width: 220 }}
+              style={{ width: 200 }}
               placeholder="Filter by Txn ID"
               value={txnFilter}
               onChange={(e) => setTxnFilter(e.target.value)}
@@ -42,11 +67,33 @@ export default function AuditPage() {
             <button
               className="kh-btn"
               onClick={async () => {
-                const res = await api.verifyAuditChain();
-                setVerifyMsg(res.valid ? `Valid chain verified (${res.checked} records).` : `Tamper detected: ${res.error}`);
+                try {
+                  const res = await api.verifyAuditChain();
+                  setVerifyMsg(res.valid ? `Valid chain verified (${res.checked} records).` : `Tamper detected: ${res.error}`);
+                } catch (err) {
+                  setVerifyMsg(err instanceof Error ? err.message : "Chain verification failed");
+                }
               }}
             >
               Verify Hash Chain
+            </button>
+            <button
+              type="button"
+              className="kh-btn kh-btn-secondary"
+              disabled={archiveBusy}
+              onClick={async () => {
+                setArchiveBusy(true);
+                try {
+                  const res = await api.archiveAuditEvents();
+                  setVerifyMsg(`Archived ${res.archived_events} verified audit record(s) to WORM storage: ${res.archive_uri}`);
+                } catch (err) {
+                  setVerifyMsg(err instanceof Error ? err.message : "WORM archive failed (bucket may not be configured)");
+                } finally {
+                  setArchiveBusy(false);
+                }
+              }}
+            >
+              {archiveBusy ? "Archiving..." : "Archive to WORM"}
             </button>
           </div>
         </div>
@@ -86,6 +133,7 @@ export default function AuditPage() {
             <tr>
               <th>Channel</th>
               <th>Recipient</th>
+              <th>Message</th>
               <th>Status</th>
               <th>Sent At</th>
             </tr>
@@ -95,6 +143,7 @@ export default function AuditPage() {
               <tr key={n.notification_id}>
                 <td>{n.channel}</td>
                 <td>{n.recipient}</td>
+                <td style={{ maxWidth: 360, whiteSpace: "pre-wrap", fontSize: 12 }}>{n.message || "—"}</td>
                 <td>
                   <span className="kh-badge">{n.status}</span>
                 </td>

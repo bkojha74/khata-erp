@@ -112,6 +112,19 @@ type Supplier struct {
 	CreatedAt           time.Time `json:"created_at" bson:"created_at"`
 }
 
+type SupplierPayment struct {
+	PaymentID   string    `json:"payment_id" bson:"_id"`
+	TenantID    string    `json:"tenant_id" bson:"tenant_id"`
+	BranchID    string    `json:"branch_id" bson:"branch_id"`
+	SupplierID  string    `json:"supplier_id" bson:"supplier_id"`
+	AmountPaise int64     `json:"amount_paise" bson:"amount_paise"`
+	PaymentMode string    `json:"payment_mode" bson:"payment_mode"` // CASH | BANK_UPI
+	ReferenceNo string    `json:"reference_no,omitempty" bson:"reference_no,omitempty"`
+	Notes       string    `json:"notes,omitempty" bson:"notes,omitempty"`
+	ActorID     string    `json:"actor_id" bson:"actor_id"`
+	CreatedAt   time.Time `json:"created_at" bson:"created_at"`
+}
+
 type PurchaseLine struct {
 	ItemID         string `json:"item_id"`
 	QtyMilli       int64  `json:"qty_milli"`

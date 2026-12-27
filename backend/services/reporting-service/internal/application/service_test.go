@@ -136,3 +136,36 @@ func TestReporting_HandlePubSubSaleReturned(t *testing.T) {
 		t.Fatalf("unexpected projected return summary: %+v %+v", snap.SalesSummary, snap.ProfitSummary)
 	}
 }
+
+type stubShiftAdjuster struct {
+	drawerExpenses int64
+}
+
+func (s *stubShiftAdjuster) RecordShiftCashAdjustment(_ context.Context, _ int64, cashDrawerExpensesPaise int64) error {
+	s.drawerExpenses += cashDrawerExpensesPaise
+	return nil
+}
+
+func TestReporting_CashDrawerExpenseAndCSVExports(t *testing.T) {
+	ctx := tenant.WithContext(context.Background(), tenant.SecurityContext{TenantID: "ten_csv", BranchID: "br_1", ActorID: "usr_1"})
+	svc := application.NewService(memory.NewRepo(), outbox.NewMemoryStore(), audit.NewMemoryPublisher())
+	stubShift := &stubShiftAdjuster{}
+	svc.WithSalesShiftClient(stubShift)
+
+	if _, err := svc.RecordExpense(ctx, application.RecordExpenseInput{
+		BusinessDate: "2026-12-26", Category: "TEA", Description: "Counter snacks", AmountPaise: 15000, PaymentMode: "CASH_DRAWER",
+	}); err != nil {
+		t.Fatalf("record expense failed: %v", err)
+	}
+	if stubShift.drawerExpenses != 15000 {
+		t.Fatalf("expected 15000 drawer expense forwarded to shift, got %d", stubShift.drawerExpenses)
+	}
+	gstrCSV, err := svc.ExportGSTRCSV(ctx, "2026-12-26")
+	if err != nil || !strings.Contains(gstrCSV, "GST Rate (%)") {
+		t.Fatalf("unexpected gstr csv: %q err=%v", gstrCSV, err)
+	}
+	profitCSV, err := svc.ExportProfitCSV(ctx, "2026-12-26")
+	if err != nil || !strings.Contains(profitCSV, "SUMMARY") {
+		t.Fatalf("unexpected profit csv: %q err=%v", profitCSV, err)
+	}
+}

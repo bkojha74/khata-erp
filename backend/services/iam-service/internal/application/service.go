@@ -192,6 +192,9 @@ func (s *Service) RegisterUser(ctx context.Context, in RegisterUserInput) (domai
 	if err := s.repo.CreateUser(ctx, u); err != nil {
 		return domain.User{}, err
 	}
+	s.emitAudit(ctx, "platform", u.UserID, "USER_REGISTERED", "user", u.UserID, u.UserID, nil, map[string]any{
+		"user_id": u.UserID, "email": u.Email, "account_type": u.AccountType,
+	})
 	return u, nil
 }
 
@@ -340,6 +343,7 @@ func (s *Service) AddMembership(ctx context.Context, in AddMemberInput) (domain.
 	if err := s.repo.UpsertMembership(ctx, m); err != nil {
 		return domain.TenantMembership{}, err
 	}
+	s.emitAudit(ctx, m.TenantID, m.UserID, "MEMBER_UPSERTED", "membership", m.UserID, m.UserID, nil, m)
 	return m, nil
 }
 
@@ -382,10 +386,12 @@ func (s *Service) SetMemberStatus(ctx context.Context, userID, status string) (d
 			if ctxErr == nil && !isPlatformOwner && strings.EqualFold(m.RoleName, "TENANT_ADMIN") {
 				return domain.TenantMembership{}, ErrTenantAdminRestricted
 			}
+			before := m
 			m.Status = status
 			if err := s.repo.UpsertMembership(ctx, m); err != nil {
 				return domain.TenantMembership{}, err
 			}
+			s.emitAudit(ctx, tid, userID, "MEMBER_STATUS_UPDATED", "membership", userID, userID, before, m)
 			if status == "SUSPENDED" {
 				_ = s.RevokeUserSessions(ctx, userID)
 			}
@@ -645,7 +651,11 @@ func (s *Service) VerifyAndEnableMFA(ctx context.Context, userID, code string) e
 		return ErrMFARequired
 	}
 	u.MFAEnabled = true
-	return s.repo.UpdateUser(ctx, u)
+	if err := s.repo.UpdateUser(ctx, u); err != nil {
+		return err
+	}
+	s.emitAudit(ctx, "platform", u.UserID, "MFA_ENABLED", "user", u.UserID, u.UserID, nil, map[string]any{"user_id": u.UserID, "mfa_enabled": true})
+	return nil
 }
 
 func (s *Service) RevokeUserSessions(ctx context.Context, userID string) error {
@@ -688,6 +698,7 @@ func (s *Service) RevokeUserSessions(ctx context.Context, userID string) error {
 			_ = s.outbox.Append(evtCtx, evt)
 		}
 	}
+	s.emitAudit(ctx, "", userID, "USER_SESSIONS_REVOKED", "user", userID, userID, nil, map[string]any{"user_id": userID, "token_version": u.TokenVersion})
 	return nil
 }
 
@@ -717,6 +728,7 @@ func (s *Service) CreateCustomRole(ctx context.Context, name string, perms []str
 	if err := s.repo.SaveRole(ctx, r); err != nil {
 		return domain.Role{}, err
 	}
+	s.emitAudit(ctx, sc.TenantID, sc.ActorID, "CUSTOM_ROLE_CREATED", "role", r.RoleID, r.RoleID, nil, r)
 	return r, nil
 }
 
@@ -746,7 +758,28 @@ func (s *Service) GrantSupportConsent(ctx context.Context, reason string, ttlMin
 	if err := s.repo.SaveSupportConsent(ctx, c); err != nil {
 		return domain.SupportConsent{}, err
 	}
+	s.emitAudit(ctx, sc.TenantID, sc.ActorID, "SUPPORT_CONSENT_GRANTED", "support_consent", c.ConsentID, c.ConsentID, nil, c)
 	return c, nil
+}
+
+func (s *Service) emitAudit(ctx context.Context, fallbackTenantID, fallbackActorID, action, entityType, entityID, txnID string, before, after any) {
+	if s.audit == nil {
+		return
+	}
+	audCtx := ctx
+	if sc, err := tenant.FromContext(ctx); err != nil || sc.TenantID == "" {
+		tid := fallbackTenantID
+		if tid == "" {
+			tid = "platform"
+		}
+		audCtx = tenant.WithContext(ctx, tenant.SecurityContext{
+			TenantID: tid,
+			ActorID:  fallbackActorID,
+		})
+	}
+	if evt, err := audit.BuildEvent(audCtx, action, entityType, entityID, txnID, before, after); err == nil {
+		_ = s.audit.Publish(audCtx, evt)
+	}
 }
 
 func (s *Service) AssumeSupportSession(ctx context.Context, consentID string) (string, error) {
