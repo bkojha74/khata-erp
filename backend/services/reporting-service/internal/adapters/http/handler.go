@@ -137,6 +137,17 @@ func RegisterRoutesWithSecret(mux *http.ServeMux, svc *application.Service, tm *
 		_ = json.NewEncoder(w).Encode(summary)
 	}))))
 
+	mux.Handle("GET /api/v1/reports/gstr/export.csv", withCtx(auth.RequirePermission("reports:sales:read", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		csvData, err := svc.ExportGSTRCSV(r.Context(), r.URL.Query().Get("business_date"))
+		if err != nil {
+			http.Error(w, `{"code":"INTERNAL_ERROR"}`, http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "text/csv")
+		w.Header().Set("Content-Disposition", `attachment; filename="gstr-summary.csv"`)
+		_, _ = w.Write([]byte(csvData))
+	}))))
+
 	mux.Handle("GET /api/v1/reports/profit", withCtx(auth.RequirePermission("reports:profit:read", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		report, err := svc.GetProfitBreakdown(r.Context(), r.URL.Query().Get("business_date"))
 		if err != nil {
@@ -145,6 +156,17 @@ func RegisterRoutesWithSecret(mux *http.ServeMux, svc *application.Service, tm *
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(report)
+	}))))
+
+	mux.Handle("GET /api/v1/reports/profit/export.csv", withCtx(auth.RequirePermission("reports:profit:read", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		csvData, err := svc.ExportProfitCSV(r.Context(), r.URL.Query().Get("business_date"))
+		if err != nil {
+			http.Error(w, `{"code":"INTERNAL_ERROR"}`, http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "text/csv")
+		w.Header().Set("Content-Disposition", `attachment; filename="profit-breakdown.csv"`)
+		_, _ = w.Write([]byte(csvData))
 	}))))
 
 	mux.HandleFunc("POST /internal/v1/events/pubsub", func(w http.ResponseWriter, r *http.Request) {

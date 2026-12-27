@@ -20,10 +20,14 @@ export default function SalesPage() {
   const [receiptInvoice, setReceiptInvoice] = useState<SaleInvoice | null>(null);
   const [resolvingConflictId, setResolvingConflictId] = useState<string | null>(null);
   const [resolveNote, setResolveNote] = useState("Reconciled after stock/credit verification");
-  const [returnType, setReturnType] = useState<"PARTIAL_RETURN" | "VOID">("PARTIAL_RETURN");
+  const [returnType, setReturnType] = useState<"PARTIAL_RETURN" | "FULL_RETURN" | "VOID">("PARTIAL_RETURN");
+  const [refundMode, setRefundMode] = useState<"CASH" | "DIGITAL" | "STORE_CREDIT">("CASH");
   const [reasonCode, setReasonCode] = useState("CUSTOMER_RETURN");
   const [approvedBy, setApprovedBy] = useState("");
   const [returnQtyByItem, setReturnQtyByItem] = useState<Record<string, string>>({});
+  const [searchQ, setSearchQ] = useState("");
+  const [dateFilter, setDateFilter] = useState("");
+  const [statusFilter, setStatusFilter] = useState("ALL");
   const [statusMsg, setStatusMsg] = useState("");
 
   const load = useCallback(async () => {
@@ -32,7 +36,7 @@ export default function SalesPage() {
       return;
     }
     try {
-      const [sRes, cRes] = await Promise.allSettled([api.listSales(), api.listOfflineConflicts()]);
+      const [sRes, cRes] = await Promise.allSettled([api.listSales(dateFilter || undefined), api.listOfflineConflicts()]);
       if (sRes.status === "fulfilled") {
         setSales(sRes.value.sales || []);
       } else {
@@ -42,7 +46,7 @@ export default function SalesPage() {
     } catch (err) {
       setStatusMsg(err instanceof Error ? err.message : "Failed to load sales data");
     }
-  }, [api, session]);
+  }, [api, session, dateFilter]);
 
   useEffect(() => {
     void load();
@@ -66,20 +70,21 @@ export default function SalesPage() {
       const lines = selectedInvoice.lines
         .map((l) => ({
           item_id: l.item_id,
-          qty_milli: returnType === "VOID" ? l.qty_milli : Math.round(Number(returnQtyByItem[l.item_id] || 0) * 1000)
+          qty_milli: returnType === "VOID" || returnType === "FULL_RETURN" ? l.qty_milli : Math.round(Number(returnQtyByItem[l.item_id] || 0) * 1000)
         }))
         .filter((l) => l.qty_milli > 0);
       await api.returnOrVoidSale(
         {
           original_invoice_id: selectedInvoice.invoice_id,
           return_type: returnType,
+          refund_mode: refundMode,
           reason_code: reasonCode,
           approved_by: approvedBy || undefined,
           lines
         },
         generateIdempotencyKey("ret")
       );
-      setStatusMsg(`${returnType} processed for ${selectedInvoice.invoice_number}`);
+      setStatusMsg(`${returnType} processed for ${selectedInvoice.invoice_number} (${refundMode})`);
       setSelectedInvoice(null);
       void load();
     } catch (err) {
@@ -87,23 +92,58 @@ export default function SalesPage() {
     }
   }
 
+  const filteredSales = sales.filter((inv) => {
+    if (statusFilter !== "ALL" && inv.status !== statusFilter) return false;
+    const q = searchQ.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      inv.invoice_number.toLowerCase().includes(q) ||
+      (inv.offline_receipt_ref || "").toLowerCase().includes(q) ||
+      (inv.cashier_id || "").toLowerCase().includes(q)
+    );
+  });
+
   return (
     <ErpAppShell>
       {statusMsg && <div className="kh-card" style={{ marginBottom: 14 }}>{statusMsg}</div>}
 
       <div className="kh-card" style={{ marginBottom: 16 }}>
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
-          <h3 style={{ margin: 0 }}>Sales Invoices &amp; Returns</h3>
-          <button
-            type="button"
-            className="kh-btn kh-btn-secondary"
-            onClick={() => {
-              void load();
-              setStatusMsg("Refreshed sales invoices.");
-            }}
-          >
-            Refresh
-          </button>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10, gap: 8, flexWrap: "wrap" }}>
+          <h3 style={{ margin: 0 }}>Sales Invoices &amp; Returns ({filteredSales.length})</h3>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+            <input
+              className="kh-input"
+              style={{ width: 200 }}
+              placeholder="Search invoice # / ref..."
+              value={searchQ}
+              onChange={(e) => setSearchQ(e.target.value)}
+            />
+            <input
+              type="date"
+              className="kh-input"
+              style={{ width: 150 }}
+              value={dateFilter}
+              onChange={(e) => setDateFilter(e.target.value)}
+            />
+            <select className="kh-select" style={{ width: 165 }} value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
+              <option value="ALL">All Statuses</option>
+              <option value="FINALIZED">FINALIZED</option>
+              <option value="PARTIAL_RETURN">PARTIAL_RETURN</option>
+              <option value="FULL_RETURN">FULL_RETURN</option>
+              <option value="VOIDED">VOIDED</option>
+              <option value="NEEDS_RECONCILIATION">NEEDS_RECONCILIATION</option>
+            </select>
+            <button
+              type="button"
+              className="kh-btn kh-btn-secondary"
+              onClick={() => {
+                void load();
+                setStatusMsg("Refreshed sales invoices.");
+              }}
+            >
+              Refresh
+            </button>
+          </div>
         </div>
         <table className="kh-table">
           <thead>
@@ -117,7 +157,7 @@ export default function SalesPage() {
             </tr>
           </thead>
           <tbody>
-            {sales.map((inv) => (
+            {filteredSales.map((inv) => (
               <tr key={inv.invoice_id}>
                 <td>
                   <div>{inv.invoice_number}</div>
@@ -150,7 +190,7 @@ export default function SalesPage() {
                 </td>
               </tr>
             ))}
-            {sales.length === 0 && (
+            {filteredSales.length === 0 && (
               <tr>
                 <td colSpan={6} style={{ color: "var(--brand-muted)" }}>
                   No invoices found.
@@ -165,9 +205,23 @@ export default function SalesPage() {
         <form onSubmit={handleReturnOrVoid} className="kh-card" style={{ marginBottom: 16 }}>
           <h4 style={{ marginTop: 0 }}>Process Return / Void — {selectedInvoice.invoice_number}</h4>
           <div className="kh-form-row" style={{ gap: 10, marginBottom: 10 }}>
-            <select className="kh-select" value={returnType} onChange={(e) => setReturnType(e.target.value as "PARTIAL_RETURN" | "VOID")}>
+            <select
+              className="kh-select"
+              value={returnType}
+              onChange={(e) => setReturnType(e.target.value as "PARTIAL_RETURN" | "FULL_RETURN" | "VOID")}
+            >
               <option value="PARTIAL_RETURN">PARTIAL_RETURN</option>
+              <option value="FULL_RETURN">FULL_RETURN (All remaining items)</option>
               <option value="VOID">VOID (Requires Supervisor)</option>
+            </select>
+            <select
+              className="kh-select"
+              value={refundMode}
+              onChange={(e) => setRefundMode(e.target.value as "CASH" | "DIGITAL" | "STORE_CREDIT")}
+            >
+              <option value="CASH">Refund: Cash</option>
+              <option value="DIGITAL">Refund: UPI / Digital</option>
+              <option value="STORE_CREDIT">Refund: Khata / Store Credit</option>
             </select>
             <input className="kh-input" value={reasonCode} onChange={(e) => setReasonCode(e.target.value)} placeholder="Reason code" />
             <input

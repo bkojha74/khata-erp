@@ -139,6 +139,21 @@ func RegisterRoutesWithSecret(mux *http.ServeMux, svc *application.Service, tm *
 		_ = json.NewEncoder(w).Encode(sh)
 	}))))
 
+	mux.Handle("POST /internal/v1/sales/shifts/cash-adjustment", withCtx(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var in application.ShiftCashAdjustmentInput
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			http.Error(w, `{"code":"BAD_REQUEST"}`, http.StatusBadRequest)
+			return
+		}
+		sh, updated, err := svc.ApplyShiftCashAdjustment(r.Context(), in)
+		if err != nil {
+			http.Error(w, `{"code":"NOT_FOUND","message":"`+err.Error()+`"}`, http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"updated": updated, "shift": sh})
+	})))
+
 	mux.Handle("GET /api/v1/sales/offline-conflicts", withCtx(auth.RequirePermission("offline:conflict:resolve", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		list, err := svc.ListOfflineConflicts(r.Context())
 		if err != nil {

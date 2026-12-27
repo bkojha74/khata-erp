@@ -60,12 +60,14 @@ export function CustomerShopScreen({
   const [busy, setBusy] = useState(false);
   const [statusMsg, setStatusMsg] = useState("");
 
-  const loadShops = useCallback(async () => {
+  const loadShops = useCallback(async (pinOverride?: string, queryOverride?: string) => {
     setBusy(true);
     try {
+      const pin = (pinOverride ?? postalFilter).trim();
+      const q = (queryOverride ?? searchQuery).trim();
       const res = await api.listMarketplaceShops({
-        postal_code: postalFilter.trim() || undefined,
-        q: searchQuery.trim() || undefined
+        postal_code: pin || undefined,
+        q: q || undefined
       });
       setShops(res.shops || []);
     } catch (err) {
@@ -85,9 +87,15 @@ export function CustomerShopScreen({
   }, [api]);
 
   useEffect(() => {
-    void loadShops();
+    const t = setTimeout(() => {
+      void loadShops(postalFilter, searchQuery);
+    }, 350);
+    return () => clearTimeout(t);
+  }, [postalFilter, searchQuery, loadShops]);
+
+  useEffect(() => {
     void loadOrders();
-  }, [loadShops, loadOrders]);
+  }, [loadOrders]);
 
   async function selectShop(shop: PublicShopSummary) {
     setSelectedShop(shop);
@@ -104,10 +112,12 @@ export function CustomerShopScreen({
 
   function addToCart(it: PublicShopItem) {
     if (it.current_stock_milli <= 0) return;
+    const firstQty = Math.min(it.current_stock_milli, 1000);
     setCart((prev) => {
       const idx = prev.findIndex((c) => c.item.item_id === it.item_id);
       if (idx >= 0) {
         const copy = [...prev];
+        if (copy[idx].qtyMilli >= it.current_stock_milli) return prev;
         const nextQty = Math.min(it.current_stock_milli, copy[idx].qtyMilli + 1000);
         copy[idx] = {
           ...copy[idx],
@@ -116,7 +126,7 @@ export function CustomerShopScreen({
         };
         return copy;
       }
-      return [...prev, { item: it, qtyMilli: 1000, discountPaise: computeItemOfferDiscountPaise(it, 1000) }];
+      return [...prev, { item: it, qtyMilli: firstQty, discountPaise: computeItemOfferDiscountPaise(it, firstQty) }];
     });
   }
 

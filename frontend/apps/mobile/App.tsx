@@ -20,6 +20,7 @@ import { CustomerShopScreen } from "./src/screens/CustomerShopScreen";
 import { MobileAdminScreen } from "./src/screens/MobileAdminScreen";
 import { MobileHomeScreen, type MobileTab } from "./src/screens/MobileHomeScreen";
 import { MobileInventoryScreen } from "./src/screens/MobileInventoryScreen";
+import { MobileSalesScreen } from "./src/screens/MobileSalesScreen";
 import { PosScreen } from "./src/screens/PosScreen";
 import { KhatabookScreen } from "./src/screens/KhatabookScreen";
 import { ConflictsScreen } from "./src/screens/ConflictsScreen";
@@ -39,6 +40,22 @@ const KV_SESSION = "auth_session_v1";
 const KV_BRANDING = "tenant_branding_v1";
 const KV_GATEWAY = "gateway_url_v1";
 const KV_TAX_PROFILE = "tenant_tax_profile_v1";
+const MAX_BRANCH_VALIDITY_MS = 24 * 60 * 60 * 1000;
+
+interface DailyBranchLock {
+  branchId: string;
+  dateKey: string;
+  expiresAt: number;
+}
+
+function getLocalDateKey(now = Date.now()): string {
+  const d = new Date(now);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+function dailyBranchKey(s: AuthSession): string {
+  return `daily_branch_lock_v1:${s.tenant_id}:${s.user_id}`;
+}
 
 export default function App() {
   const [booted, setBooted] = useState(false);
@@ -52,6 +69,8 @@ export default function App() {
   const [monthSalesPaise, setMonthSalesPaise] = useState(0);
   const [monthOrdersCount, setMonthOrdersCount] = useState(0);
   const [branches, setBranches] = useState<Branch[]>([]);
+  const [activeBranchId, setActiveBranchId] = useState("default");
+  const [needsDailyBranchPick, setNeedsDailyBranchPick] = useState(false);
   const [sellerStateCode, setSellerStateCode] = useState("27");
   const [syncStatus, setSyncStatus] = useState("");
   const [tab, setTab] = useState<MobileTab>("HOME");
@@ -88,7 +107,7 @@ export default function App() {
         getRefreshToken: () => session?.refresh_token ?? null,
         getDeviceId: () => session?.device_id ?? "mobile-expo",
         getTenantCode: () => session?.tenant_code ?? null,
-        getBranchId: () => session?.branch_id ?? null,
+        getBranchId: () => activeBranchId || session?.branch_id || null,
         onTokensRefreshed: (refreshed) => {
           void persistSession({ ...refreshed, device_id: refreshed.device_id ?? session?.device_id ?? "mobile-expo" });
         },
@@ -119,7 +138,31 @@ export default function App() {
       if (rawGw) setGatewayUrl(rawGw);
       if (rawSess) {
         try {
-          setSession(JSON.parse(rawSess) as AuthSession);
+          const parsed = JSON.parse(rawSess) as AuthSession;
+          setSession(parsed);
+          if (parsed.role_name === "CASHIER") {
+            const rawLock = await storage.getKv(dailyBranchKey(parsed));
+            let validLock: DailyBranchLock | null = null;
+            if (rawLock) {
+              try {
+                const lock = JSON.parse(rawLock) as DailyBranchLock;
+                if (lock.dateKey === getLocalDateKey() && Date.now() < lock.expiresAt) {
+                  validLock = lock;
+                }
+              } catch {
+                // ignore
+              }
+            }
+            if (validLock) {
+              setActiveBranchId(validLock.branchId);
+              setNeedsDailyBranchPick(false);
+            } else {
+              setActiveBranchId(parsed.branch_id || "default");
+              setNeedsDailyBranchPick(true);
+            }
+          } else if (parsed.branch_id) {
+            setActiveBranchId(parsed.branch_id);
+          }
         } catch {
           // ignore
         }
@@ -270,6 +313,25 @@ export default function App() {
     }
   }, [booted, session?.tenant_id]);
 
+  async function handleSelectBranch(branch: Branch) {
+    setActiveBranchId(branch.branch_id);
+    if (session?.role_name === "CASHIER") {
+      const now = Date.now();
+      const endOfDay = new Date(now);
+      endOfDay.setHours(23, 59, 59, 999);
+      const lock: DailyBranchLock = {
+        branchId: branch.branch_id,
+        dateKey: getLocalDateKey(now),
+        expiresAt: Math.min(endOfDay.getTime(), now + MAX_BRANCH_VALIDITY_MS)
+      };
+      await storage.setKv(dailyBranchKey(session), JSON.stringify(lock));
+      setNeedsDailyBranchPick(false);
+    }
+    if (session?.access_token) {
+      await syncWithClient(api, { ...session, branch_id: branch.branch_id });
+    }
+  }
+
   async function syncNow() {
     const ok = await syncWithClient(api, session);
     if (ok) {
@@ -282,14 +344,35 @@ export default function App() {
     setGatewayUrl(nextGw);
     await persistSession(nextSession);
     await persistBranding(nextBranding);
+    let initBranch = nextSession.branch_id || "default";
+    if (nextSession.role_name === "CASHIER") {
+      const rawLock = await storage.getKv(dailyBranchKey(nextSession));
+      let locked = false;
+      if (rawLock) {
+        try {
+          const parsedLock = JSON.parse(rawLock) as DailyBranchLock;
+          if (parsedLock.dateKey === getLocalDateKey() && Date.now() < parsedLock.expiresAt) {
+            initBranch = parsedLock.branchId;
+            locked = true;
+          }
+        } catch {
+          // ignore
+        }
+      }
+      setNeedsDailyBranchPick(!locked);
+    } else {
+      setNeedsDailyBranchPick(false);
+    }
+    setActiveBranchId(initBranch);
     const authedClient = new ErpApiClient({
       baseUrl: nextGw,
       getToken: () => nextSession.access_token,
       getRefreshToken: () => nextSession.refresh_token,
+      getDeviceId: () => nextSession.device_id ?? "mobile-expo",
       getTenantCode: () => nextSession.tenant_code,
-      getBranchId: () => nextSession.branch_id
+      getBranchId: () => initBranch
     });
-    await syncWithClient(authedClient, nextSession);
+    await syncWithClient(authedClient, { ...nextSession, branch_id: initBranch });
     setTab("HOME");
   }
 
@@ -372,11 +455,18 @@ export default function App() {
   const canKhata = hasPermission(perms, "khatabook:customer:read");
   const canStock = hasPermission(perms, "inventory:item:create") || hasPermission(perms, "inventory:stock:adjust");
   const canAdmin = hasPermission(perms, "tenant:admin:manage");
+  const activeWs = session.workspaces?.find((w) => w.tenant_id === session.tenant_id);
+  const allowedBranchIds = activeWs?.branch_ids || ["*"];
+  const permittedBranches =
+    allowedBranchIds.includes("*") || branches.length === 0
+      ? branches
+      : branches.filter((b) => allowedBranchIds.includes(b.branch_id));
 
   const visibleTabs: { key: MobileTab; icon: string; label: string }[] = [
     { key: "HOME", icon: "🏠", label: "Home" },
     ...(canPos ? [{ key: "POS" as const, icon: "🧾", label: "POS" }] : []),
     ...(canOrders ? [{ key: "ORDERS" as const, icon: "📦", label: "Orders" }] : []),
+    ...(canOrders ? [{ key: "SALES" as const, icon: "📄", label: "Bills" }] : []),
     ...(canKhata ? [{ key: "KHATA" as const, icon: "📒", label: "Khata" }] : []),
     ...(canStock ? [{ key: "STOCK" as const, icon: "🏷", label: "Stock" }] : []),
     ...(canAdmin ? [{ key: "ADMIN" as const, icon: "⚙", label: "Admin" }] : []),
@@ -396,6 +486,10 @@ export default function App() {
             canManageAdmin={canAdmin}
             workspaces={session.workspaces}
             activeTenantId={session.tenant_id}
+            branches={permittedBranches}
+            activeBranchId={activeBranchId}
+            needsDailyBranchPick={session.role_name === "CASHIER" && needsDailyBranchPick && permittedBranches.length > 1}
+            onSelectBranch={(br) => void handleSelectBranch(br)}
             todayProfitPaise={todayProfitPaise}
             todaySalesPaise={todaySalesPaise}
             todayOrdersCount={todayOrdersCount}
@@ -465,6 +559,17 @@ export default function App() {
             }}
           />
         )}
+        {tab === "SALES" && (
+          <MobileSalesScreen
+            api={api}
+            branding={branding}
+            canManageShift={hasPermission(perms, "sales:shift:manage")}
+            canCreateReturn={hasPermission(perms, "sales:return:create")}
+            onChanged={() => {
+              void syncNow();
+            }}
+          />
+        )}
         {tab === "STOCK" && (
           <MobileInventoryScreen
             api={api}
@@ -485,8 +590,10 @@ export default function App() {
         )}
         {tab === "CONFLICTS" && (
           <ConflictsScreen
+            api={api}
             branding={branding}
             conflicts={conflicts}
+            canResolveServer={hasPermission(perms, "offline:conflict:resolve")}
             onDismiss={async (id) => {
               await queue.dismissConflict(id);
               await refreshLocal();

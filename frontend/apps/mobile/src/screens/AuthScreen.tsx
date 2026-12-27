@@ -2,6 +2,7 @@ import React, { useState } from "react";
 import { ScrollView, Text, TextInput, TouchableOpacity, View } from "react-native";
 import { ErpApiClient } from "@khata/api-client";
 import { normalizeAuthSession, normalizeTenantBranding, type AuthSession, type TenantBranding, type WorkspaceMembership } from "@khata/shared-types";
+import { MobileImagePickerField } from "../components/MobileImagePickerField";
 
 export interface AuthScreenProps {
   initialGatewayUrl: string;
@@ -21,6 +22,8 @@ export function AuthScreen({ initialGatewayUrl, onAuthenticated }: AuthScreenPro
   const [postalCode, setPostalCode] = useState("");
   const [gstin, setGstin] = useState("");
   const [shopImageUrl, setShopImageUrl] = useState("");
+  const [customerName, setCustomerName] = useState("");
+  const [customerPostal, setCustomerPostal] = useState("");
   const [mfaPrompted, setMfaPrompted] = useState(false);
   const [setupToken, setSetupToken] = useState("");
   const [workspaces, setWorkspaces] = useState<WorkspaceMembership[]>([]);
@@ -251,12 +254,11 @@ export function AuthScreen({ initialGatewayUrl, onAuthenticated }: AuthScreenPro
                 style={{ flex: 2, borderWidth: 1, borderColor: "#CBD5E1", borderRadius: 6, padding: 9 }}
               />
             </View>
-            <TextInput
+            <MobileImagePickerField
+              label="Shop / Office Image (optional — uploaded to CDN)"
               value={shopImageUrl}
-              onChangeText={setShopImageUrl}
-              autoCapitalize="none"
-              placeholder="Shop / Office Image URL (optional)"
-              style={{ borderWidth: 1, borderColor: "#CBD5E1", borderRadius: 6, padding: 9 }}
+              onChange={setShopImageUrl}
+              onUpload={(blob) => client.uploadOnboardMedia(blob, "shop")}
             />
             <TextInput
               value={tenantCode}
@@ -278,35 +280,57 @@ export function AuthScreen({ initialGatewayUrl, onAuthenticated }: AuthScreenPro
         {status ? <Text style={{ color: "#DC2626", fontSize: 12 }}>{status}</Text> : null}
 
         {setupToken ? (
-          <TouchableOpacity
-            disabled={busy}
-            onPress={async () => {
-              setBusy(true);
-              try {
-                const res = await client.setupWorkspace(setupToken, { action: "customer" });
-                const custSess = normalizeAuthSession(res);
-                setSetupToken("");
-                await onAuthenticated(
-                  custSess,
-                  {
-                    companyName: "Nearby Shops",
-                    tenantCode: "marketplace",
-                    primaryHex: "#0F766E",
-                    secondaryHex: "#1E293B",
-                    accentHex: "#F59E0B"
-                  },
-                  gatewayUrl.trim() || initialGatewayUrl
-                );
-              } catch (err) {
-                setStatus(err instanceof Error ? err.message : "Failed to open shops");
-              } finally {
-                setBusy(false);
-              }
-            }}
-            style={{ backgroundColor: "#1D4ED8", padding: 12, borderRadius: 8, alignItems: "center" }}
-          >
-            <Text style={{ color: "#FFF", fontWeight: "700" }}>Browse Nearby Shops ›</Text>
-          </TouchableOpacity>
+          <View style={{ gap: 8, padding: 10, borderRadius: 8, backgroundColor: "#EFF6FF", borderWidth: 1, borderColor: "#BFDBFE" }}>
+            <Text style={{ fontSize: 12, fontWeight: "700", color: "#1E3A8A" }}>
+              Set Locality PIN for Nearby Shops
+            </Text>
+            <TextInput
+              value={customerName}
+              onChangeText={setCustomerName}
+              placeholder="Your Full Name (optional)"
+              style={{ backgroundColor: "#FFF", borderWidth: 1, borderColor: "#CBD5E1", borderRadius: 6, padding: 8 }}
+            />
+            <TextInput
+              value={customerPostal}
+              onChangeText={setCustomerPostal}
+              keyboardType="numeric"
+              placeholder="Your ZIP / PIN Code (e.g. 400001)"
+              style={{ backgroundColor: "#FFF", borderWidth: 1, borderColor: "#CBD5E1", borderRadius: 6, padding: 8 }}
+            />
+            <TouchableOpacity
+              disabled={busy}
+              onPress={async () => {
+                setBusy(true);
+                try {
+                  const res = await client.setupWorkspace(setupToken, {
+                    action: "customer",
+                    name: customerName.trim() || undefined,
+                    postal_code: customerPostal.trim() || undefined
+                  });
+                  const custSess = normalizeAuthSession(res);
+                  setSetupToken("");
+                  await onAuthenticated(
+                    custSess,
+                    {
+                      companyName: "Nearby Shops",
+                      tenantCode: "marketplace",
+                      primaryHex: "#0F766E",
+                      secondaryHex: "#1E293B",
+                      accentHex: "#F59E0B"
+                    },
+                    gatewayUrl.trim() || initialGatewayUrl
+                  );
+                } catch (err) {
+                  setStatus(err instanceof Error ? err.message : "Failed to open shops");
+                } finally {
+                  setBusy(false);
+                }
+              }}
+              style={{ backgroundColor: "#1D4ED8", padding: 12, borderRadius: 8, alignItems: "center" }}
+            >
+              <Text style={{ color: "#FFF", fontWeight: "700" }}>Browse Nearby Shops ›</Text>
+            </TouchableOpacity>
+          </View>
         ) : null}
 
         {workspaces.map((ws) => (

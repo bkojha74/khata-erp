@@ -155,6 +155,22 @@ func RegisterRoutesWithIdempotency(mux *http.ServeMux, svc *application.Service,
 		_ = json.NewEncoder(w).Encode(map[string]any{"suppliers": sups})
 	}))))
 
+	mux.Handle("POST /api/v1/suppliers/{supplierID}/payments", withIdem(auth.RequirePermission("inventory:supplier:manage", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var in application.SupplierPaymentInput
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			http.Error(w, `{"code":"BAD_REQUEST"}`, http.StatusBadRequest)
+			return
+		}
+		sup, pay, err := svc.RecordSupplierPayment(r.Context(), r.PathValue("supplierID"), in)
+		if err != nil {
+			http.Error(w, `{"code":"BAD_REQUEST","message":"`+err.Error()+`"}`, http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(map[string]any{"supplier": sup, "payment": pay})
+	}))))
+
 	mux.Handle("GET /api/v1/purchases", withCtx(auth.RequirePermission("inventory:item:read", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
 		bills, err := svc.ListPurchaseBills(r.Context(), q.Get("business_date"))

@@ -55,6 +55,7 @@ type UpdateItemInput struct {
 	HSNCode            *string `json:"hsn_code,omitempty"`
 	TaxCategory        *string `json:"tax_category,omitempty"`
 	GSTRateBps         *int64  `json:"gst_rate_bps,omitempty"`
+	CessBps            *int64  `json:"cess_bps,omitempty"`
 	TaxInclusive       *bool   `json:"tax_inclusive,omitempty"`
 	WACCostPaise       *int64  `json:"wac_cost_paise,omitempty"`
 	SellingPricePaise  *int64  `json:"selling_price_paise,omitempty"`
@@ -333,6 +334,9 @@ func (s *Service) UpdateItem(ctx context.Context, itemID string, in UpdateItemIn
 	if in.GSTRateBps != nil {
 		it.GSTRateBps = *in.GSTRateBps
 	}
+	if in.CessBps != nil {
+		it.CessBps = *in.CessBps
+	}
 	if in.TaxInclusive != nil {
 		it.TaxInclusive = *in.TaxInclusive
 	}
@@ -413,6 +417,72 @@ func (s *Service) ListSuppliers(ctx context.Context) ([]domain.Supplier, error) 
 		return nil, err
 	}
 	return s.repo.ListSuppliers(ctx, sc.TenantID)
+}
+
+type SupplierPaymentInput struct {
+	AmountPaise int64  `json:"amount_paise"`
+	PaymentMode string `json:"payment_mode"` // CASH | BANK_UPI
+	ReferenceNo string `json:"reference_no,omitempty"`
+	Notes       string `json:"notes,omitempty"`
+}
+
+// RecordSupplierPayment settles part or all of a supplier's outstanding payable balance.
+func (s *Service) RecordSupplierPayment(ctx context.Context, supplierID string, in SupplierPaymentInput) (domain.Supplier, domain.SupplierPayment, error) {
+	sc, err := tenant.FromContext(ctx)
+	if err != nil {
+		return domain.Supplier{}, domain.SupplierPayment{}, err
+	}
+	if in.AmountPaise <= 0 {
+		return domain.Supplier{}, domain.SupplierPayment{}, errors.New("payment amount must be positive")
+	}
+	mode := strings.ToUpper(strings.TrimSpace(in.PaymentMode))
+	if mode == "" {
+		mode = "BANK_UPI"
+	}
+	branchID := sc.BranchID
+	if branchID == "" {
+		branchID = "default"
+	}
+	var (
+		beforeSup domain.Supplier
+		afterSup  domain.Supplier
+	)
+	if err := s.txRunner().WithTransaction(ctx, func(txCtx context.Context) error {
+		sup, err := s.repo.GetSupplier(txCtx, sc.TenantID, supplierID)
+		if err != nil {
+			return err
+		}
+		if in.AmountPaise > sup.PayableBalancePaise {
+			return errors.New("payment exceeds outstanding payable balance")
+		}
+		beforeSup = sup
+		sup.PayableBalancePaise -= in.AmountPaise
+		if err := s.repo.SaveSupplier(txCtx, sup); err != nil {
+			return err
+		}
+		afterSup = sup
+		return nil
+	}); err != nil {
+		return domain.Supplier{}, domain.SupplierPayment{}, err
+	}
+	pay := domain.SupplierPayment{
+		PaymentID:   ulid.New(),
+		TenantID:    sc.TenantID,
+		BranchID:    branchID,
+		SupplierID:  afterSup.SupplierID,
+		AmountPaise: in.AmountPaise,
+		PaymentMode: mode,
+		ReferenceNo: strings.TrimSpace(in.ReferenceNo),
+		Notes:       strings.TrimSpace(in.Notes),
+		ActorID:     sc.ActorID,
+		CreatedAt:   time.Now().UTC(),
+	}
+	s.emitAudit(ctx, "SUPPLIER_PAYMENT_RECORDED", "supplier", afterSup.SupplierID, pay.PaymentID, beforeSup, map[string]any{
+		"supplier": afterSup,
+		"payment":  pay,
+	})
+	s.emitOutbox(ctx, "inventory.stock.moved", "SupplierPaymentRecorded", pay.PaymentID, pay.PaymentID, pay)
+	return afterSup, pay, nil
 }
 
 func (s *Service) RecordPurchaseBill(ctx context.Context, in RecordPurchaseInput) (domain.PurchaseBill, error) {

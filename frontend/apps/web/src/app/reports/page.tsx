@@ -5,6 +5,7 @@ import {
   formatMilliQty,
   formatPaiseINR,
   generateIdempotencyKey,
+  type DailyEODSnapshot,
   type Expense,
   type GSTRSummary,
   type InventoryEODLine,
@@ -21,6 +22,7 @@ export default function ReportsPage() {
   const [expenses, setExpenses] = useState<Expense[]>([]);
   const [gstr, setGstr] = useState<GSTRSummary | null>(null);
   const [profit, setProfit] = useState<ProfitBreakdownReport | null>(null);
+  const [eodSnapshot, setEodSnapshot] = useState<DailyEODSnapshot | null>(null);
   const [items, setItems] = useState<InventoryItem[]>([]);
   const [closingQtyByItem, setClosingQtyByItem] = useState<Record<string, string>>({});
   const [damageWriteOffRs, setDamageWriteOffRs] = useState("0");
@@ -29,19 +31,23 @@ export default function ReportsPage() {
   const [cat, setCat] = useState("UTILITIES");
   const [desc, setDesc] = useState("");
   const [amountRs, setAmountRs] = useState("");
+  const [expenseMode, setExpenseMode] = useState<"CASH_DRAWER" | "PETTY_CASH" | "BANK_UPI">("CASH_DRAWER");
   const [msg, setMsg] = useState("");
 
   const load = useCallback(async () => {
     if (!session?.access_token) return;
-    const [eRes, gRes, pRes, iRes] = await Promise.allSettled([
+    const [eRes, gRes, pRes, iRes, eodRes] = await Promise.allSettled([
       api.listExpenses(date),
       api.getGstrSummary(date),
       api.getProfitBreakdown(date),
-      api.listItems({ limit: 200 })
+      api.listItems({ limit: 200 }),
+      api.getEodSnapshot(date)
     ]);
     if (eRes.status === "fulfilled") setExpenses(eRes.value.expenses || []);
     if (gRes.status === "fulfilled") setGstr(gRes.value);
     if (pRes.status === "fulfilled") setProfit(pRes.value);
+    if (eodRes.status === "fulfilled") setEodSnapshot(eodRes.value);
+    else setEodSnapshot(null);
     if (iRes.status === "fulfilled") {
       const list = iRes.value.items || [];
       setItems(list);
@@ -117,18 +123,86 @@ export default function ReportsPage() {
         </div>
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
           <button className="kh-btn kh-btn-secondary" onClick={() => void handleExport("csv")}>
-            Export CSV
+            EOD CSV
           </button>
           <button className="kh-btn kh-btn-secondary" onClick={() => void handleExport("pdf")}>
-            Export PDF
+            EOD PDF
           </button>
           <button className="kh-btn kh-btn-secondary" onClick={() => void handleExport("xlsx")}>
-            Export XLSX
+            EOD XLSX
+          </button>
+          <button
+            className="kh-btn kh-btn-secondary"
+            onClick={async () => {
+              try {
+                const blob = await api.downloadBlob(`/api/v1/reports/gstr/export.csv?business_date=${encodeURIComponent(date)}`);
+                downloadBlob(blob, `gstr-summary-${date}.csv`);
+              } catch (err) {
+                setMsg(err instanceof Error ? err.message : "GSTR CSV export failed");
+              }
+            }}
+          >
+            GSTR CSV
+          </button>
+          <button
+            className="kh-btn kh-btn-secondary"
+            onClick={async () => {
+              try {
+                const blob = await api.downloadBlob(`/api/v1/reports/profit/export.csv?business_date=${encodeURIComponent(date)}`);
+                downloadBlob(blob, `profit-breakdown-${date}.csv`);
+              } catch (err) {
+                setMsg(err instanceof Error ? err.message : "Profit CSV export failed");
+              }
+            }}
+          >
+            Profit CSV
           </button>
         </div>
       </div>
 
       {msg && <div className="kh-card" style={{ marginBottom: 14 }}>{msg}</div>}
+
+      {eodSnapshot && (
+        <div className="kh-card" style={{ marginBottom: 16, borderColor: "#14B8A6", background: "#F0FDFA" }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap", marginBottom: 8 }}>
+            <div>
+              <h3 style={{ margin: 0 }}>Sealed EOD Snapshot — {eodSnapshot.business_date}</h3>
+              <div style={{ fontSize: 12, color: "var(--brand-muted)" }}>
+                Snapshot ID: {eodSnapshot.snapshot_id} • Branch: {eodSnapshot.branch_id} • Invoices: {eodSnapshot.sales_summary.invoice_count}
+              </div>
+            </div>
+            <span className="kh-badge" style={{ background: "#DCFCE7", color: "#166534", fontWeight: 700 }}>SEALED</span>
+          </div>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 10, fontSize: 13 }}>
+            <div>
+              <div style={{ fontSize: 11, color: "var(--brand-muted)" }}>Net Sales (Gross − Returns)</div>
+              <strong>{formatPaiseINR(eodSnapshot.sales_summary.net_sales_paise)}</strong>
+              <div style={{ fontSize: 11, color: "var(--brand-muted)" }}>Returns: {formatPaiseINR(eodSnapshot.sales_summary.returns_paise)}</div>
+            </div>
+            <div>
+              <div style={{ fontSize: 11, color: "var(--brand-muted)" }}>Collection Mix</div>
+              <strong>Cash {formatPaiseINR(eodSnapshot.sales_summary.cash_paise)}</strong>
+              <div style={{ fontSize: 11, color: "var(--brand-muted)" }}>
+                Digital {formatPaiseINR(eodSnapshot.sales_summary.digital_paise)} • Khata {formatPaiseINR(eodSnapshot.sales_summary.credit_to_khata_paise)}
+              </div>
+            </div>
+            <div>
+              <div style={{ fontSize: 11, color: "var(--brand-muted)" }}>Net Profit (Sealed)</div>
+              <strong>{formatPaiseINR(eodSnapshot.profit_summary.net_profit_paise)}</strong>
+              <div style={{ fontSize: 11, color: "var(--brand-muted)" }}>OpEx: {formatPaiseINR(eodSnapshot.profit_summary.operating_expense_paise)}</div>
+            </div>
+            {eodSnapshot.cash_reconciliation && (
+              <div>
+                <div style={{ fontSize: 11, color: "var(--brand-muted)" }}>Cash Reconciliation</div>
+                <strong>Expected {formatPaiseINR(eodSnapshot.cash_reconciliation.expected_cash_paise || 0)}</strong>
+                <div style={{ fontSize: 11, color: "var(--brand-muted)" }}>
+                  Counted {formatPaiseINR(eodSnapshot.cash_reconciliation.counted_cash_paise || 0)} • Var {formatPaiseINR(eodSnapshot.cash_reconciliation.variance_paise || 0)}
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
 
       {showEodStock && (
         <div className="kh-card" style={{ marginBottom: 16 }}>
@@ -307,24 +381,34 @@ export default function ReportsPage() {
           style={{ marginBottom: 12 }}
           onSubmit={async (e) => {
             e.preventDefault();
-            await api.recordExpense(
-              {
-                business_date: date,
-                category: cat,
-                description: desc,
-                amount_paise: Math.round(Number(amountRs) * 100),
-                payment_mode: "CASH_DRAWER"
-              },
-              generateIdempotencyKey("exp")
-            );
-            setDesc("");
-            setAmountRs("");
-            void load();
+            try {
+              await api.recordExpense(
+                {
+                  business_date: date,
+                  category: cat,
+                  description: desc,
+                  amount_paise: Math.round(Number(amountRs) * 100),
+                  payment_mode: expenseMode
+                },
+                generateIdempotencyKey("exp")
+              );
+              setDesc("");
+              setAmountRs("");
+              setMsg(`Recorded ${expenseMode} expense.`);
+              void load();
+            } catch (err) {
+              setMsg(err instanceof Error ? err.message : "Failed to record expense");
+            }
           }}
         >
           <input className="kh-input" value={cat} onChange={(e) => setCat(e.target.value)} placeholder="Category" />
           <input className="kh-input" value={desc} onChange={(e) => setDesc(e.target.value)} placeholder="Description" required />
-          <input className="kh-input" value={amountRs} onChange={(e) => setAmountRs(e.target.value)} placeholder="Amount Rs" required />
+          <input className="kh-input" type="number" step="0.01" min="0.01" value={amountRs} onChange={(e) => setAmountRs(e.target.value)} placeholder="Amount Rs" required />
+          <select className="kh-select" value={expenseMode} onChange={(e) => setExpenseMode(e.target.value as "CASH_DRAWER" | "PETTY_CASH" | "BANK_UPI")}>
+            <option value="CASH_DRAWER">Cash Drawer</option>
+            <option value="PETTY_CASH">Petty Cash</option>
+            <option value="BANK_UPI">Bank / UPI</option>
+          </select>
           <button className="kh-btn" type="submit">
             Record Expense
           </button>

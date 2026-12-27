@@ -135,3 +135,31 @@ func TestInventory_IsolatesStockByBranch(t *testing.T) {
 		t.Fatalf("expected POS sale from Branch B counter to reserve Branch A item, got res=%+v err=%v", res, err)
 	}
 }
+
+func TestInventory_SupplierPaymentSettlement(t *testing.T) {
+	ctx := tenant.WithContext(context.Background(), tenant.SecurityContext{
+		TenantID: "ten_1", BranchID: "br_1", ActorID: "usr_1", RoleName: "INVENTORY_MANAGER",
+	})
+	svc := application.NewService(memory.NewRepo(), db.NewMemorySequenceGenerator(), audit.NewMemoryPublisher(), outbox.NewMemoryStore())
+	it, _ := svc.CreateItem(ctx, application.CreateItemInput{
+		SKU: "SUGAR", Name: "Sugar", HSNCode: "1701", GSTRateBps: 500, OpeningStockMilli: 0, SellingPricePaise: 5000,
+	})
+	sup, _ := svc.CreateSupplier(ctx, application.CreateSupplierInput{Name: "Sweet Mills", Phone: "9888888888", StateCode: "27"})
+	bill, err := svc.RecordPurchaseBill(ctx, application.RecordPurchaseInput{
+		SupplierID: sup.SupplierID, SupplierInvoiceNo: "SM-10", BusinessDate: "2026-12-26", BuyerStateCode: "27",
+		PaymentMode: "CREDIT_PAYABLE",
+		Lines:       []application.PurchaseLineInput{{ItemID: it.ItemID, QtyMilli: 1000, UnitCostPaise: 4000}},
+	})
+	if err != nil || bill.GrandTotalPaise != 4200 {
+		t.Fatalf("expected ₹42 payable purchase bill, got %+v err=%v", bill, err)
+	}
+	updatedSup, pay, err := svc.RecordSupplierPayment(ctx, sup.SupplierID, application.SupplierPaymentInput{
+		AmountPaise: 2200, PaymentMode: "BANK_UPI", ReferenceNo: "UTR-991",
+	})
+	if err != nil || updatedSup.PayableBalancePaise != 2000 || pay.AmountPaise != 2200 {
+		t.Fatalf("expected payable reduced to 2000, got sup=%+v pay=%+v err=%v", updatedSup, pay, err)
+	}
+	if _, _, err := svc.RecordSupplierPayment(ctx, sup.SupplierID, application.SupplierPaymentInput{AmountPaise: 5000}); err == nil {
+		t.Fatalf("expected error when supplier payment exceeds payable balance")
+	}
+}

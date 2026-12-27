@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/khata-erp/backend/pkg/audit"
@@ -37,6 +38,10 @@ type Repository interface {
 
 type SalesReadClient interface {
 	ListSalesByDate(ctx context.Context, businessDate string) ([]domain.ProjectedSale, error)
+}
+
+type SalesShiftClient interface {
+	RecordShiftCashAdjustment(ctx context.Context, cashKhataCollectedPaise, cashDrawerExpensesPaise int64) error
 }
 
 type TenantScheduleInfo struct {
@@ -74,6 +79,7 @@ type Service struct {
 	outbox       outbox.Store
 	audit        audit.Publisher
 	salesClient  SalesReadClient
+	shiftClient  SalesShiftClient
 	tenantClient TenantScheduleClient
 	uploader     storage.ObjectUploader
 	exportBucket string
@@ -85,6 +91,14 @@ func NewService(repo Repository, ob outbox.Store, aud audit.Publisher) *Service 
 
 func (s *Service) WithSalesClient(client SalesReadClient) *Service {
 	s.salesClient = client
+	if shc, ok := client.(SalesShiftClient); ok {
+		s.shiftClient = shc
+	}
+	return s
+}
+
+func (s *Service) WithSalesShiftClient(client SalesShiftClient) *Service {
+	s.shiftClient = client
 	return s
 }
 
@@ -211,6 +225,9 @@ func (s *Service) RecordExpense(ctx context.Context, in RecordExpenseInput) (dom
 		if obEvt, err := outbox.NewEvent(ctx, "reporting.eod.closed", "ExpenseRecorded", exp.ExpenseID, exp.TxnID, exp); err == nil {
 			_ = s.outbox.Append(ctx, obEvt)
 		}
+	}
+	if s.shiftClient != nil && strings.EqualFold(strings.TrimSpace(exp.PaymentMode), "CASH_DRAWER") {
+		_ = s.shiftClient.RecordShiftCashAdjustment(ctx, 0, exp.AmountPaise)
 	}
 	return exp, nil
 }
@@ -377,6 +394,82 @@ func (s *Service) GetGSTRSummary(ctx context.Context, businessDate string) (doma
 		return domain.GSTRSummary{}, err
 	}
 	return domain.ComputeGSTRSummary(tid, businessDate, sales), nil
+}
+
+func (s *Service) ExportGSTRCSV(ctx context.Context, businessDate string) (string, error) {
+	summary, err := s.GetGSTRSummary(ctx, businessDate)
+	if err != nil {
+		return "", err
+	}
+	var buf bytes.Buffer
+	w := csv.NewWriter(&buf)
+	_ = w.Write([]string{"Business Date", "B2B Invoices", "B2C Invoices", "GST Rate (%)", "Taxable (INR)", "CGST (INR)", "SGST (INR)", "IGST (INR)", "Cess (INR)"})
+	for _, b := range summary.RateBreakdown {
+		_ = w.Write([]string{
+			summary.BusinessDate,
+			fmt.Sprintf("%d", summary.B2BCount),
+			fmt.Sprintf("%d", summary.B2CCount),
+			fmt.Sprintf("%.2f", float64(b.GSTRateBps)/100.0),
+			fmt.Sprintf("%.2f", float64(b.TaxablePaise)/100.0),
+			fmt.Sprintf("%.2f", float64(b.CGSTPaise)/100.0),
+			fmt.Sprintf("%.2f", float64(b.SGSTPaise)/100.0),
+			fmt.Sprintf("%.2f", float64(b.IGSTPaise)/100.0),
+			fmt.Sprintf("%.2f", float64(b.CessPaise)/100.0),
+		})
+	}
+	_ = w.Write([]string{
+		summary.BusinessDate,
+		fmt.Sprintf("%d", summary.B2BCount),
+		fmt.Sprintf("%d", summary.B2CCount),
+		"TOTAL",
+		fmt.Sprintf("%.2f", float64(summary.TotalTaxable)/100.0),
+		"",
+		"",
+		"",
+		fmt.Sprintf("%.2f", float64(summary.TotalTax)/100.0),
+	})
+	w.Flush()
+	return buf.String(), nil
+}
+
+func (s *Service) ExportProfitCSV(ctx context.Context, businessDate string) (string, error) {
+	rpt, err := s.GetProfitBreakdown(ctx, businessDate)
+	if err != nil {
+		return "", err
+	}
+	var buf bytes.Buffer
+	w := csv.NewWriter(&buf)
+	_ = w.Write([]string{"Dimension", "Key", "Label", "Invoices", "Revenue (INR)", "COGS (INR)", "Gross Profit (INR)", "Margin (%)"})
+	writeDims := func(dimName string, dims []domain.ProfitDimension) {
+		for _, d := range dims {
+			_ = w.Write([]string{
+				dimName,
+				d.Key,
+				d.Label,
+				fmt.Sprintf("%d", d.InvoiceCount),
+				fmt.Sprintf("%.2f", float64(d.RevenuePaise)/100.0),
+				fmt.Sprintf("%.2f", float64(d.COGSPaise)/100.0),
+				fmt.Sprintf("%.2f", float64(d.GrossProfitPaise)/100.0),
+				fmt.Sprintf("%.2f", float64(d.MarginBps)/100.0),
+			})
+		}
+	}
+	writeDims("ITEM", rpt.ByItem)
+	writeDims("CATEGORY", rpt.ByCategory)
+	writeDims("CASHIER", rpt.ByCashier)
+	writeDims("PAYMENT_MODE", rpt.ByPaymentMode)
+	_ = w.Write([]string{
+		"SUMMARY",
+		rpt.BusinessDate,
+		fmt.Sprintf("OpEx=%.2f | NetProfit=%.2f", float64(rpt.Summary.OperatingExpensePaise)/100.0, float64(rpt.Summary.NetProfitPaise)/100.0),
+		"",
+		fmt.Sprintf("%.2f", float64(rpt.Summary.NetTaxableRevenuePaise)/100.0),
+		fmt.Sprintf("%.2f", float64(rpt.Summary.COGS_Paise)/100.0),
+		fmt.Sprintf("%.2f", float64(rpt.Summary.GrossProfitPaise)/100.0),
+		fmt.Sprintf("%.2f", float64(rpt.Summary.GrossMarginBps)/100.0),
+	})
+	w.Flush()
+	return buf.String(), nil
 }
 
 func (s *Service) GetProfitBreakdown(ctx context.Context, businessDate string) (domain.ProfitBreakdownReport, error) {
