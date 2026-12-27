@@ -35,14 +35,32 @@ func NewRepoWithCipher(database *mongo.Database, cipher *auth.DataCipher) *Repo 
 }
 
 func (r *Repo) encryptTenant(t domain.Tenant) (domain.Tenant, error) {
-	if err := r.cipher.EncryptFields(&t.TaxProfile.GSTIN, &t.TaxProfile.LegalName, &t.TaxProfile.PostalCode); err != nil {
+	if err := r.cipher.EncryptFields(
+		&t.TaxProfile.GSTIN,
+		&t.TaxProfile.LegalName,
+		&t.TaxProfile.PostalCode,
+		&t.Branding.LogoLightURL,
+		&t.Branding.LogoDarkURL,
+		&t.Branding.ShopImageURL,
+		&t.Branding.FaviconURL,
+		&t.Branding.StampURL,
+	); err != nil {
 		return domain.Tenant{}, err
 	}
 	return t, nil
 }
 
 func (r *Repo) decryptTenant(t *domain.Tenant) error {
-	return r.cipher.DecryptFields(&t.TaxProfile.GSTIN, &t.TaxProfile.LegalName, &t.TaxProfile.PostalCode)
+	return r.cipher.DecryptFields(
+		&t.TaxProfile.GSTIN,
+		&t.TaxProfile.LegalName,
+		&t.TaxProfile.PostalCode,
+		&t.Branding.LogoLightURL,
+		&t.Branding.LogoDarkURL,
+		&t.Branding.ShopImageURL,
+		&t.Branding.FaviconURL,
+		&t.Branding.StampURL,
+	)
 }
 
 func (r *Repo) encryptBranch(b domain.Branch) (domain.Branch, error) {

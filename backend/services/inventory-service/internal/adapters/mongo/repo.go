@@ -43,7 +43,11 @@ func NewRepoWithCipher(database *mongo.Database, blindKey []byte, cipher *auth.D
 }
 
 func (r *Repo) SaveItem(ctx context.Context, item domain.Item) error {
-	_, err := r.items.ReplaceOne(ctx, bson.M{"_id": item.ItemID, "tenant_id": item.TenantID}, item, options.Replace().SetUpsert(true))
+	enc := item
+	if err := r.cipher.EncryptFields(&enc.ImageURL); err != nil {
+		return err
+	}
+	_, err := r.items.ReplaceOne(ctx, bson.M{"_id": enc.ItemID, "tenant_id": enc.TenantID}, enc, options.Replace().SetUpsert(true))
 	return err
 }
 
@@ -53,7 +57,13 @@ func (r *Repo) GetItem(ctx context.Context, tenantID, itemID string) (domain.Ite
 	if errors.Is(err, mongo.ErrNoDocuments) {
 		return domain.Item{}, application.ErrItemNotFound
 	}
-	return it, err
+	if err != nil {
+		return domain.Item{}, err
+	}
+	if err := r.cipher.DecryptFields(&it.ImageURL); err != nil {
+		return domain.Item{}, err
+	}
+	return it, nil
 }
 
 func (r *Repo) applyBranchFilter(ctx context.Context, q bson.M, tenantID, branchID string) {
@@ -92,7 +102,15 @@ func (r *Repo) ListItems(ctx context.Context, tenantID, branchID string) ([]doma
 	}
 	defer func() { _ = cur.Close(ctx) }()
 	var out []domain.Item
-	return out, cur.All(ctx, &out)
+	if err := cur.All(ctx, &out); err != nil {
+		return nil, err
+	}
+	for i := range out {
+		if err := r.cipher.DecryptFields(&out[i].ImageURL); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }
 
 func (r *Repo) AppendMovement(ctx context.Context, mov domain.StockMovement) error {

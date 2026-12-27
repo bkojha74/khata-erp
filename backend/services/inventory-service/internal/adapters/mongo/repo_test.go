@@ -32,4 +32,15 @@ func TestRepoEncryption_Supplier(t *testing.T) {
 	if sup.Name != "Bharat Distributors" || sup.Phone != "+919112233445" || sup.GSTIN != "27BBBCU9603R1ZP" {
 		t.Fatalf("decrypted supplier mismatch: %+v", sup)
 	}
+
+	item := domain.Item{ItemID: "itm_1", TenantID: "ten_1", ImageURL: "https://cdn.example.com/ten_1/item.png"}
+	if err := c.EncryptFields(&item.ImageURL); err != nil {
+		t.Fatalf("EncryptFields item.ImageURL error: %v", err)
+	}
+	if !auth.IsEncrypted(item.ImageURL) {
+		t.Fatalf("expected item.ImageURL encrypted, got %q", item.ImageURL)
+	}
+	if err := c.DecryptFields(&item.ImageURL); err != nil || item.ImageURL != "https://cdn.example.com/ten_1/item.png" {
+		t.Fatalf("decrypted item.ImageURL mismatch: %q err=%v", item.ImageURL, err)
+	}
 }
