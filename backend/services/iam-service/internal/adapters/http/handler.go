@@ -248,6 +248,40 @@ func RegisterRoutesWithSecret(mux *http.ServeMux, svc *application.Service, tm *
 		_ = json.NewEncoder(w).Encode(res)
 	}))))
 
+	mux.Handle("GET /internal/v1/iam/users/{userID}/phone-status", withCtx(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		phone := r.URL.Query().Get("phone")
+		verified, phones, err := svc.IsUserPhoneVerified(r.Context(), r.PathValue("userID"), phone)
+		if err != nil {
+			http.Error(w, `{"code":"NOT_FOUND","message":"`+err.Error()+`"}`, http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"verified":        verified,
+			"verified_phones": phones,
+		})
+	})))
+
+	mux.Handle("POST /internal/v1/iam/users/{userID}/verify-phone", withCtx(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Phone string `json:"phone"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			http.Error(w, `{"code":"BAD_REQUEST"}`, http.StatusBadRequest)
+			return
+		}
+		u, err := svc.MarkUserPhoneVerified(r.Context(), r.PathValue("userID"), body.Phone)
+		if err != nil {
+			writeIAMActionError(w, err)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"verified":        true,
+			"verified_phones": u.VerifiedPhones,
+		})
+	})))
+
 	mux.Handle("POST /api/v1/iam/support-sessions", withCtx(auth.RequirePlatformRole("SOFTWARE_MANAGER", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			ConsentID string `json:"consent_id"`

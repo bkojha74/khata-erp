@@ -48,6 +48,9 @@ export default function InventoryPage() {
   const [offerFlatRs, setOfferFlatRs] = useState("0");
   const [imageUrl, setImageUrl] = useState("");
 
+  // View item modal (full image + SKU details)
+  const [viewingItem, setViewingItem] = useState<InventoryItem | null>(null);
+
   // Edit item modal
   const [editing, setEditing] = useState<InventoryItem | null>(null);
   const [editName, setEditName] = useState("");
@@ -530,17 +533,31 @@ export default function InventoryPage() {
                 <td>{it.sku}</td>
                 <td>
                   <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
-                    {it.image_url ? (
-                      <img
-                        src={it.image_url}
-                        alt={it.name}
-                        style={{ width: 38, height: 38, borderRadius: 6, objectFit: "cover", border: "1px solid var(--brand-border)", flexShrink: 0 }}
-                      />
-                    ) : (
-                      <div style={{ width: 38, height: 38, borderRadius: 6, background: "#F1F5F9", display: "grid", placeItems: "center", fontSize: 14, color: "var(--brand-muted)", flexShrink: 0 }}>
-                        📦
-                      </div>
-                    )}
+                    <button
+                      type="button"
+                      onClick={() => setViewingItem(it)}
+                      title="View full image & SKU details"
+                      style={{
+                        padding: 0,
+                        border: "none",
+                        background: "transparent",
+                        cursor: "pointer",
+                        flexShrink: 0,
+                        display: "block"
+                      }}
+                    >
+                      {it.image_url ? (
+                        <img
+                          src={it.image_url}
+                          alt={it.name}
+                          style={{ width: 38, height: 38, borderRadius: 6, objectFit: "cover", border: "1px solid var(--brand-border)", display: "block" }}
+                        />
+                      ) : (
+                        <div style={{ width: 38, height: 38, borderRadius: 6, background: "#F1F5F9", display: "grid", placeItems: "center", fontSize: 14, color: "var(--brand-muted)" }}>
+                          📦
+                        </div>
+                      )}
+                    </button>
                     <div>
                       <div style={{ fontWeight: 600, display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap" }}>
                         <span>{it.name}</span>
@@ -570,7 +587,10 @@ export default function InventoryPage() {
                 <td>
                   <span className="kh-badge">{it.active === false ? "INACTIVE" : "ACTIVE"}</span>
                 </td>
-                <td style={{ display: "flex", gap: 6 }}>
+                <td style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                  <button type="button" className="kh-btn kh-btn-secondary" onClick={() => setViewingItem(it)}>
+                    View
+                  </button>
                   <button type="button" className="kh-btn kh-btn-secondary" onClick={() => void openMovements(it)}>
                     History
                   </button>
@@ -1110,6 +1130,138 @@ export default function InventoryPage() {
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {viewingItem && (
+        <div
+          onClick={() => setViewingItem(null)}
+          style={{
+            position: "fixed",
+            inset: 0,
+            background: "rgba(15, 23, 42, 0.58)",
+            display: "grid",
+            placeItems: "center",
+            padding: 16,
+            zIndex: 60
+          }}
+        >
+          <div
+            className="kh-card"
+            onClick={(e) => e.stopPropagation()}
+            style={{ width: "100%", maxWidth: 680, maxHeight: "90vh", overflow: "auto", padding: 20, boxShadow: "0 20px 44px rgba(0,0,0,0.28)" }}
+          >
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 12, marginBottom: 12 }}>
+              <div>
+                <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+                  <h3 style={{ margin: 0 }}>{viewingItem.name}</h3>
+                  <span className="kh-badge">{viewingItem.sku}</span>
+                  <span className="kh-badge">{viewingItem.active === false ? "INACTIVE" : "ACTIVE"}</span>
+                  {formatItemOfferLabel(viewingItem) && (
+                    <span className="kh-badge" style={{ background: "#FEF3C7", color: "#92400E" }}>
+                      {formatItemOfferLabel(viewingItem)}
+                    </span>
+                  )}
+                </div>
+                <div style={{ fontSize: 12, color: "var(--brand-muted)", marginTop: 4 }}>
+                  {viewingItem.category || "General"} • HSN {viewingItem.hsn_code || "-"}
+                  {viewingItem.barcode ? ` • EAN ${viewingItem.barcode}` : ""}
+                </div>
+              </div>
+              <button type="button" className="kh-btn kh-btn-secondary" onClick={() => setViewingItem(null)} aria-label="Close">
+                ×
+              </button>
+            </div>
+
+            <div
+              style={{
+                width: "100%",
+                minHeight: 220,
+                maxHeight: "55vh",
+                borderRadius: 10,
+                border: "1px solid var(--brand-border)",
+                background: "#F8FAFC",
+                display: "grid",
+                placeItems: "center",
+                overflow: "hidden",
+                marginBottom: 14,
+                padding: 8
+              }}
+            >
+              {viewingItem.image_url ? (
+                <img
+                  src={viewingItem.image_url}
+                  alt={viewingItem.name}
+                  style={{ maxWidth: "100%", maxHeight: "52vh", width: "auto", height: "auto", objectFit: "contain", borderRadius: 6 }}
+                />
+              ) : (
+                <div style={{ textAlign: "center", color: "var(--brand-muted)", padding: 24 }}>
+                  <div style={{ fontSize: 38, marginBottom: 6 }}>📦</div>
+                  <div style={{ fontSize: 13 }}>No item image uploaded yet. Use Edit to upload a photo.</div>
+                </div>
+              )}
+            </div>
+
+            <div className="kh-grid" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(140px, 1fr))", gap: 10, marginBottom: 14 }}>
+              <div style={{ padding: 10, borderRadius: 8, background: "#F8FAFC", border: "1px solid var(--brand-border)" }}>
+                <div style={{ fontSize: 11, color: "var(--brand-muted)" }}>Sale Price</div>
+                <div style={{ fontWeight: 700, fontSize: 15 }}>{formatPaiseINR(viewingItem.selling_price_paise)}</div>
+                <div style={{ fontSize: 11, color: "var(--brand-muted)" }}>{viewingItem.tax_inclusive ? "Tax-inclusive" : "Tax-exclusive"}</div>
+              </div>
+              <div style={{ padding: 10, borderRadius: 8, background: "#F8FAFC", border: "1px solid var(--brand-border)" }}>
+                <div style={{ fontSize: 11, color: "var(--brand-muted)" }}>WAC Cost</div>
+                <div style={{ fontWeight: 700, fontSize: 15 }}>{formatPaiseINR(viewingItem.wac_cost_paise)}</div>
+                <div style={{ fontSize: 11, color: "var(--brand-muted)" }}>Unit: {viewingItem.uom || "pcs"}</div>
+              </div>
+              <div style={{ padding: 10, borderRadius: 8, background: "#F8FAFC", border: "1px solid var(--brand-border)" }}>
+                <div style={{ fontSize: 11, color: "var(--brand-muted)" }}>Available Stock</div>
+                <div style={{ fontWeight: 700, fontSize: 15 }}>{formatMilliQty(viewingItem.current_stock_milli, viewingItem.uom)}</div>
+                <div style={{ fontSize: 11, color: "var(--brand-muted)" }}>
+                  Alert at {formatMilliQty(viewingItem.reorder_level_milli, viewingItem.uom)}
+                </div>
+              </div>
+              <div style={{ padding: 10, borderRadius: 8, background: "#F8FAFC", border: "1px solid var(--brand-border)" }}>
+                <div style={{ fontSize: 11, color: "var(--brand-muted)" }}>GST &amp; Tax</div>
+                <div style={{ fontWeight: 700, fontSize: 15 }}>
+                  {(viewingItem.gst_rate_bps / 100).toFixed(0)}% GST
+                  {(viewingItem.cess_bps ?? 0) > 0 ? ` + ${((viewingItem.cess_bps ?? 0) / 100).toFixed(0)}% cess` : ""}
+                </div>
+                <div style={{ fontSize: 11, color: "var(--brand-muted)" }}>{viewingItem.tax_category || "TAXABLE"}</div>
+              </div>
+            </div>
+
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+              <div>
+                {viewingItem.image_url && (
+                  <a
+                    href={viewingItem.image_url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="kh-btn kh-btn-secondary"
+                    style={{ textDecoration: "none" }}
+                  >
+                    Open Original Image ↗
+                  </a>
+                )}
+              </div>
+              <div style={{ display: "flex", gap: 8 }}>
+                <button
+                  type="button"
+                  className="kh-btn kh-btn-secondary"
+                  onClick={() => {
+                    const target = viewingItem;
+                    setViewingItem(null);
+                    openEditModal(target);
+                  }}
+                >
+                  Edit SKU
+                </button>
+                <button type="button" className="kh-btn" onClick={() => setViewingItem(null)}>
+                  Close
+                </button>
+              </div>
+            </div>
+          </div>
         </div>
       )}
 

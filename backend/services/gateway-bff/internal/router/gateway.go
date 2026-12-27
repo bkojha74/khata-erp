@@ -25,6 +25,7 @@ type RevocationMutator interface {
 }
 
 type Config struct {
+	Env            string
 	TenantURL      string
 	IAMURL         string
 	InventoryURL   string
@@ -32,16 +33,21 @@ type Config struct {
 	KhatabookURL   string
 	ReportingURL   string
 	AuditURL       string
+	OTPChannel     string
 	AllowedOrigins string
 	MaxBodyBytes   int64
 	InternalSecret []byte
 	Limiter        *ratelimit.Limiter
+	CacheStore     cache.Store
 	MediaStore     storage.MediaStore
 }
 
 func NewGatewayHandler(cfg Config, tm *auth.TokenManager, rev auth.RevocationChecker, idemStore idempotency.Store) (http.Handler, error) {
+	if cfg.CacheStore == nil {
+		cfg.CacheStore = cache.NewMemoryStore()
+	}
 	if cfg.Limiter == nil {
-		cfg.Limiter = ratelimit.NewLimiter(ratelimit.DefaultConfig(cache.NewMemoryStore()))
+		cfg.Limiter = ratelimit.NewLimiter(ratelimit.DefaultConfig(cfg.CacheStore))
 	}
 	if cfg.MaxBodyBytes <= 0 {
 		cfg.MaxBodyBytes = httpx.DefaultMaxBodyBytes
@@ -215,6 +221,9 @@ func NewGatewayHandler(cfg Config, tm *auth.TokenManager, rev auth.RevocationChe
 	// Public storefront discovery & customer order routes
 	mux.Handle("GET /api/v1/marketplace/shops", authLimit(handleMarketplaceShops(cfg)))
 	mux.Handle("GET /api/v1/marketplace/shops/{tenantCode}/items", authLimit(handleMarketplaceShopItems(cfg)))
+	mux.Handle("GET /api/v1/marketplace/phone-status", authLimit(handleMarketplacePhoneStatus(cfg, tm)))
+	mux.Handle("POST /api/v1/marketplace/phone-otp/send", authLimit(handleMarketplaceSendPhoneOTP(cfg, tm)))
+	mux.Handle("POST /api/v1/marketplace/phone-otp/verify", authLimit(handleMarketplaceVerifyPhoneOTP(cfg, tm)))
 	mux.Handle("POST /api/v1/marketplace/orders", authLimit(handleMarketplacePlaceOrder(cfg, tm)))
 	mux.Handle("GET /api/v1/marketplace/orders", authLimit(handleMarketplaceMyOrders(cfg, tm)))
 

@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -96,18 +98,117 @@ func (m *MemoryNotificationSender) Send(_ context.Context, rec NotificationRecei
 	return nil
 }
 
+// TwilioConfig configures direct Twilio REST API dispatch for SMS and WhatsApp notifications.
+type TwilioConfig struct {
+	AccountSID         string
+	AuthToken          string
+	FromSMS            string
+	FromWhatsApp       string
+	DefaultCountryCode string
+	APIBaseURL         string
+}
+
 // WebhookNotificationSender dispatches notifications to configured HTTP webhook providers
-// and falls back to structured logging for unconfigured channels.
+// or Twilio REST API (SMS/WhatsApp), falling back to structured logging when unconfigured.
 type WebhookNotificationSender struct {
 	ChannelURLs map[NotificationChannel]string
 	BearerToken string
+	Twilio      TwilioConfig
 	Client      *http.Client
 	Logger      *slog.Logger
+}
+
+func formatTwilioE164(raw, defaultCountry string) string {
+	trimmed := strings.TrimSpace(raw)
+	if strings.HasPrefix(strings.ToLower(trimmed), "whatsapp:") {
+		trimmed = strings.TrimSpace(trimmed[len("whatsapp:"):])
+	}
+	hasPlus := strings.HasPrefix(trimmed, "+")
+	var digits strings.Builder
+	for _, r := range trimmed {
+		if r >= '0' && r <= '9' {
+			digits.WriteRune(r)
+		}
+	}
+	d := digits.String()
+	if d == "" {
+		return trimmed
+	}
+	if hasPlus {
+		return "+" + d
+	}
+	if len(d) == 10 {
+		cc := strings.TrimSpace(defaultCountry)
+		if cc == "" {
+			cc = "+91"
+		}
+		if !strings.HasPrefix(cc, "+") {
+			cc = "+" + cc
+		}
+		return cc + d
+	}
+	return "+" + d
+}
+
+func (w *WebhookNotificationSender) sendTwilio(ctx context.Context, rec NotificationReceipt, from string, isWhatsApp bool) error {
+	sid := strings.TrimSpace(w.Twilio.AccountSID)
+	tok := strings.TrimSpace(w.Twilio.AuthToken)
+	base := strings.TrimRight(strings.TrimSpace(w.Twilio.APIBaseURL), "/")
+	if base == "" {
+		base = "https://api.twilio.com"
+	}
+	toE164 := formatTwilioE164(rec.Recipient, w.Twilio.DefaultCountryCode)
+	fromAddr := strings.TrimSpace(from)
+	toAddr := toE164
+	if isWhatsApp {
+		if !strings.HasPrefix(strings.ToLower(fromAddr), "whatsapp:") {
+			fromAddr = "whatsapp:" + formatTwilioE164(fromAddr, w.Twilio.DefaultCountryCode)
+		}
+		toAddr = "whatsapp:" + toE164
+	} else {
+		fromAddr = formatTwilioE164(fromAddr, w.Twilio.DefaultCountryCode)
+	}
+
+	form := url.Values{}
+	form.Set("To", toAddr)
+	form.Set("From", fromAddr)
+	form.Set("Body", rec.Message)
+
+	endpoint := fmt.Sprintf("%s/2010-04-01/Accounts/%s/Messages.json", base, url.PathEscape(sid))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(form.Encode()))
+	if err != nil {
+		return err
+	}
+	req.SetBasicAuth(sid, tok)
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+
+	client := w.Client
+	if client == nil {
+		client = &http.Client{Timeout: 8 * time.Second}
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode >= 300 {
+		rawErr, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return fmt.Errorf("twilio %s returned status %d: %s", rec.Channel, resp.StatusCode, strings.TrimSpace(string(rawErr)))
+	}
+	return nil
 }
 
 func (w *WebhookNotificationSender) Send(ctx context.Context, rec NotificationReceipt) error {
 	endpoint := strings.TrimSpace(w.ChannelURLs[rec.Channel])
 	if endpoint == "" {
+		if strings.TrimSpace(w.Twilio.AccountSID) != "" && strings.TrimSpace(w.Twilio.AuthToken) != "" {
+			if rec.Channel == ChannelSMS && strings.TrimSpace(w.Twilio.FromSMS) != "" {
+				return w.sendTwilio(ctx, rec, w.Twilio.FromSMS, false)
+			}
+			if rec.Channel == ChannelWhatsApp && strings.TrimSpace(w.Twilio.FromWhatsApp) != "" {
+				return w.sendTwilio(ctx, rec, w.Twilio.FromWhatsApp, true)
+			}
+		}
 		if w.Logger != nil {
 			w.Logger.Info("notification dispatched (log fallback)",
 				"channel", rec.Channel,

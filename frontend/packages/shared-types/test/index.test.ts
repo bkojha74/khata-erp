@@ -6,7 +6,8 @@ import {
   formatPaiseINR,
   hasPermission,
   normalizeAuthSession,
-  normalizeTenantBranding
+  normalizeTenantBranding,
+  phonesMatch
 } from "../src/index";
 
 test("shared-types formatters and GST calculator", () => {
@@ -46,4 +47,6 @@ test("shared-types formatters and GST calculator", () => {
   assert.equal(sess.tenant_code, "demo-1");
   assert.equal(sess.user_id, "u1");
   assert.equal(sess.branch_id, "b1");
+  assert.equal(phonesMatch("+91 98765-43210", "9876543210"), true);
+  assert.equal(phonesMatch("9876543210", "9123456789"), false);
 });

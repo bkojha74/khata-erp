@@ -103,6 +103,7 @@ type LoginResult struct {
 	UserName            string                    `json:"user_name,omitempty"`
 	UserEmail           string                    `json:"user_email,omitempty"`
 	UserPhone           string                    `json:"user_phone,omitempty"`
+	UserVerifiedPhones  []string                  `json:"user_verified_phones,omitempty"`
 	UserPostalCode      string                    `json:"user_postal_code,omitempty"`
 	UserCity            string                    `json:"user_city,omitempty"`
 	UserAddress         string                    `json:"user_address,omitempty"`
@@ -543,19 +544,20 @@ func (s *Service) issueCustomerSession(u domain.User) (LoginResult, error) {
 		return LoginResult{}, err
 	}
 	return LoginResult{
-		AccessToken:      tok,
-		ExpiresInSeconds: 86400,
-		UserID:           u.UserID,
-		TenantID:         "marketplace",
-		TenantCode:       "marketplace",
-		RoleName:         "CUSTOMER",
-		Permissions:      []string{"customer:shop"},
-		UserName:         u.Name,
-		UserEmail:        u.Email,
-		UserPhone:        u.Phone,
-		UserPostalCode:   u.PostalCode,
-		UserCity:         u.City,
-		UserAddress:      u.Address,
+		AccessToken:        tok,
+		ExpiresInSeconds:   86400,
+		UserID:             u.UserID,
+		TenantID:           "marketplace",
+		TenantCode:         "marketplace",
+		RoleName:           "CUSTOMER",
+		Permissions:        []string{"customer:shop"},
+		UserName:           u.Name,
+		UserEmail:          u.Email,
+		UserPhone:          u.Phone,
+		UserVerifiedPhones: u.VerifiedPhones,
+		UserPostalCode:     u.PostalCode,
+		UserCity:           u.City,
+		UserAddress:        u.Address,
 	}, nil
 }
 
@@ -892,9 +894,60 @@ func (s *Service) issueSessionWithFamily(ctx context.Context, u domain.User, m d
 	}
 
 	return LoginResult{
-		AccessToken:      accessTok,
-		RefreshToken:     rawRef,
-		ExpiresInSeconds: 900,
-		ActiveWorkspace:  &m,
+		AccessToken:        accessTok,
+		RefreshToken:       rawRef,
+		ExpiresInSeconds:   900,
+		UserVerifiedPhones: u.VerifiedPhones,
+		ActiveWorkspace:    &m,
 	}, nil
+}
+
+// IsUserPhoneVerified reports whether phone is already verified on the user's account.
+func (s *Service) IsUserPhoneVerified(ctx context.Context, userID, phone string) (bool, []string, error) {
+	u, err := s.repo.GetUserByID(ctx, userID)
+	if err != nil {
+		return false, nil, err
+	}
+	for _, vp := range u.VerifiedPhones {
+		if auth.PhonesMatch(vp, phone) {
+			return true, u.VerifiedPhones, nil
+		}
+	}
+	return false, u.VerifiedPhones, nil
+}
+
+// MarkUserPhoneVerified persists phone as OTP-verified on the user account.
+func (s *Service) MarkUserPhoneVerified(ctx context.Context, userID, phone string) (domain.User, error) {
+	normPhone, err := auth.ValidatePhone(phone)
+	if err != nil {
+		return domain.User{}, err
+	}
+	u, err := s.repo.GetUserByID(ctx, userID)
+	if err != nil || !u.Active {
+		return domain.User{}, ErrUserNotFound
+	}
+	already := false
+	for _, vp := range u.VerifiedPhones {
+		if auth.PhonesMatch(vp, normPhone) {
+			already = true
+			break
+		}
+	}
+	if !already {
+		u.VerifiedPhones = append(u.VerifiedPhones, normPhone)
+	}
+	if strings.TrimSpace(u.Phone) == "" {
+		u.Phone = normPhone
+		if len(s.blindKey) > 0 {
+			u.PhoneHash = auth.BlindIndexHMAC(s.blindKey, normPhone)
+			u.PhoneSearchTokens = auth.PhoneSearchTokens(s.blindKey, normPhone)
+		}
+	}
+	if err := s.repo.UpdateUser(ctx, u); err != nil {
+		return domain.User{}, err
+	}
+	s.emitAudit(ctx, "platform", u.UserID, "PHONE_VERIFIED", "user", u.UserID, u.UserID, nil, map[string]any{
+		"user_id": u.UserID, "verified": true,
+	})
+	return u, nil
 }

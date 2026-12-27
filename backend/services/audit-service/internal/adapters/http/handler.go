@@ -48,6 +48,27 @@ func RegisterRoutesWithSecret(mux *http.ServeMux, svc *application.Service, tm *
 		mux.Handle("POST /internal/v1/audit/events", ingestHandler)
 	}
 
+	internalNotifyHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var in application.ReminderInput
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			http.Error(w, `{"code":"BAD_REQUEST"}`, http.StatusBadRequest)
+			return
+		}
+		rec, err := svc.SendReminder(r.Context(), in)
+		if err != nil {
+			http.Error(w, `{"code":"VALIDATION_ERROR","message":"`+err.Error()+`"}`, http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusAccepted)
+		_ = json.NewEncoder(w).Encode(rec)
+	})
+	if len(internalSecret) > 0 {
+		mux.Handle("POST /internal/v1/notifications/send", withCtx(internalNotifyHandler))
+	} else {
+		mux.Handle("POST /internal/v1/notifications/send", internalNotifyHandler)
+	}
+
 	mux.Handle("GET /api/v1/audit/events", withCtx(auth.RequirePermission("audit:log:read", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
 		page := db.ParsePageParams(q.Get("limit"), q.Get("cursor"))

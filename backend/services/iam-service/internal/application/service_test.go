@@ -331,3 +331,31 @@ func TestIAM_SelfRegisteredUserErrorsUntilWorkspaceApproved(t *testing.T) {
 		t.Fatalf("expected same-tenant revoke to succeed, got %v", err)
 	}
 }
+
+func TestIAM_MarkAndCheckVerifiedPhone(t *testing.T) {
+	ctx := context.Background()
+	svc := application.NewService(memory.NewRepo(), auth.NewPBKDF2Hasher(10000), auth.NewTokenManager([]byte("test-secret-key")), auth.NewMemoryRevocationChecker(), audit.NewMemoryPublisher())
+
+	u, err := svc.RegisterUser(ctx, application.RegisterUserInput{
+		Email:       "buyer@example.com",
+		Password:    "StrongPassword#1",
+		AccountType: "CUSTOMER",
+	})
+	if err != nil {
+		t.Fatalf("register failed: %v", err)
+	}
+
+	verified, _, err := svc.IsUserPhoneVerified(ctx, u.UserID, "9876543210")
+	if err != nil || verified {
+		t.Fatalf("expected unverified phone initially, got verified=%v err=%v", verified, err)
+	}
+
+	if _, err := svc.MarkUserPhoneVerified(ctx, u.UserID, "+91 98765-43210"); err != nil {
+		t.Fatalf("MarkUserPhoneVerified failed: %v", err)
+	}
+
+	verified, list, err := svc.IsUserPhoneVerified(ctx, u.UserID, "9876543210")
+	if err != nil || !verified || len(list) != 1 {
+		t.Fatalf("expected matching verified phone, got verified=%v list=%v err=%v", verified, list, err)
+	}
+}

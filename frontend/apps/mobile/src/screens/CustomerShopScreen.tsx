@@ -8,6 +8,7 @@ import {
   formatMilliQty,
   formatPaiseINR,
   generateIdempotencyKey,
+  phonesMatch,
   type AuthSession,
   type CustomerOrder,
   type PublicShopItem,
@@ -54,6 +55,11 @@ export function CustomerShopScreen({
   const [onlineRef, setOnlineRef] = useState("");
   const [customerName, setCustomerName] = useState(session.user_name || session.user_email || "");
   const [customerPhone, setCustomerPhone] = useState(session.user_phone || "");
+  const [verifiedPhones, setVerifiedPhones] = useState<string[]>(session.user_verified_phones || []);
+  const [otpPanelOpen, setOtpPanelOpen] = useState(false);
+  const [otpInput, setOtpInput] = useState("");
+  const [otpHint, setOtpHint] = useState("");
+  const [otpBusy, setOtpBusy] = useState(false);
   const [deliveryAddress, setDeliveryAddress] = useState(
     session.user_address || [session.user_city, session.user_postal_code].filter(Boolean).join(", ")
   );
@@ -150,8 +156,84 @@ export function CustomerShopScreen({
     return shopItems.filter((it) => !q || it.name.toLowerCase().includes(q) || it.sku.toLowerCase().includes(q));
   }, [shopItems, itemFilter]);
 
+  const isCurrentPhoneVerified = useMemo(
+    () => verifiedPhones.some((vp) => phonesMatch(vp, customerPhone)),
+    [verifiedPhones, customerPhone]
+  );
+
+  useEffect(() => {
+    const digits = customerPhone.replace(/\D/g, "");
+    if (digits.length < 8) return;
+    const t = setTimeout(() => {
+      void api
+        .getMarketplacePhoneStatus(customerPhone)
+        .then((res) => {
+          if (res.verified_phones) setVerifiedPhones(res.verified_phones);
+        })
+        .catch(() => {
+          // ignore
+        });
+    }, 350);
+    return () => clearTimeout(t);
+  }, [customerPhone, api]);
+
+  async function requestOtp() {
+    const digits = customerPhone.replace(/\D/g, "");
+    if (digits.length < 8 || digits.length > 15) {
+      setStatusMsg("Enter a valid 8 to 15 digit phone number first.");
+      return;
+    }
+    setOtpBusy(true);
+    setStatusMsg("");
+    try {
+      const res = await api.sendMarketplacePhoneOTP(customerPhone.trim());
+      setOtpPanelOpen(true);
+      setOtpInput("");
+      setOtpHint(
+        res.dev_otp
+          ? `OTP sent to ${res.phone}. (Dev OTP: ${res.dev_otp})`
+          : `OTP sent via SMS to ${res.phone}.`
+      );
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? err.message : "Failed to send OTP");
+    } finally {
+      setOtpBusy(false);
+    }
+  }
+
+  async function verifyOtp() {
+    if (!otpInput.trim()) {
+      setStatusMsg("Enter the 6-digit OTP.");
+      return;
+    }
+    setOtpBusy(true);
+    setStatusMsg("");
+    try {
+      const res = await api.verifyMarketplacePhoneOTP(customerPhone.trim(), otpInput.trim());
+      setVerifiedPhones(res.verified_phones || [res.phone]);
+      setOtpPanelOpen(false);
+      setOtpInput("");
+      setOtpHint("");
+      setStatusMsg(`Phone ${res.phone} verified!`);
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? err.message : "OTP verification failed");
+    } finally {
+      setOtpBusy(false);
+    }
+  }
+
   async function placeOrder() {
     if (!selectedShop || cart.length === 0) return;
+    const digits = customerPhone.replace(/\D/g, "");
+    if (digits.length < 8 || digits.length > 15) {
+      setStatusMsg("Enter a valid 8 to 15 digit phone number.");
+      return;
+    }
+    if (!isCurrentPhoneVerified) {
+      await requestOtp();
+      setStatusMsg("First-time purchase requires phone OTP verification. Enter the OTP below.");
+      return;
+    }
     if (fulfillmentType === "DELIVERY" && !deliveryAddress.trim()) {
       setStatusMsg("Please enter a doorstep delivery address.");
       return;
@@ -164,7 +246,7 @@ export function CustomerShopScreen({
           tenant_code: selectedShop.tenant_code,
           branch_id: cart[0]?.item.branch_id || selectedShop.branches[0]?.branch_id,
           customer_name: customerName.trim() || "Customer",
-          customer_phone: customerPhone.trim() || "0000000000",
+          customer_phone: customerPhone.trim(),
           customer_email: session.user_email,
           postal_code: postalFilter.trim() || undefined,
           delivery_address: fulfillmentType === "DELIVERY" ? deliveryAddress.trim() : "Customer Counter Pickup",
@@ -181,7 +263,12 @@ export function CustomerShopScreen({
       setTab("ORDERS");
       void loadOrders();
     } catch (err) {
-      setStatusMsg(err instanceof Error ? err.message : "Failed to place order");
+      const msg = err instanceof Error ? err.message : "Failed to place order";
+      if (msg.includes("PHONE_VERIFICATION_REQUIRED")) {
+        await requestOtp();
+      } else {
+        setStatusMsg(msg);
+      }
     } finally {
       setBusy(false);
     }
@@ -445,13 +532,59 @@ export function CustomerShopScreen({
                       placeholder="Your Name *"
                       style={{ borderWidth: 1, borderColor: "#CBD5E1", borderRadius: 6, padding: 8 }}
                     />
-                    <TextInput
-                      value={customerPhone}
-                      onChangeText={setCustomerPhone}
-                      keyboardType="phone-pad"
-                      placeholder="Phone *"
-                      style={{ borderWidth: 1, borderColor: "#CBD5E1", borderRadius: 6, padding: 8 }}
-                    />
+                    <View style={{ flexDirection: "row", gap: 8, alignItems: "center" }}>
+                      <TextInput
+                        value={customerPhone}
+                        onChangeText={(v) => {
+                          setCustomerPhone(v);
+                          setOtpPanelOpen(false);
+                          setOtpHint("");
+                        }}
+                        keyboardType="phone-pad"
+                        placeholder="Phone *"
+                        style={{ flex: 1, borderWidth: 1, borderColor: "#CBD5E1", borderRadius: 6, padding: 8 }}
+                      />
+                      {isCurrentPhoneVerified ? (
+                        <Text style={{ backgroundColor: "#DCFCE7", color: "#166534", fontSize: 11, fontWeight: "700", paddingHorizontal: 8, paddingVertical: 6, borderRadius: 6 }}>
+                          ✓ Verified
+                        </Text>
+                      ) : (
+                        <TouchableOpacity
+                          disabled={otpBusy}
+                          onPress={() => void requestOtp()}
+                          style={{ backgroundColor: "#FEF3C7", borderWidth: 1, borderColor: "#F59E0B", paddingHorizontal: 10, paddingVertical: 8, borderRadius: 6 }}
+                        >
+                          <Text style={{ color: "#92400E", fontWeight: "700", fontSize: 11 }}>
+                            {otpBusy ? "Sending..." : otpPanelOpen ? "Resend OTP" : "Verify OTP"}
+                          </Text>
+                        </TouchableOpacity>
+                      )}
+                    </View>
+                    {otpPanelOpen && !isCurrentPhoneVerified && (
+                      <View style={{ backgroundColor: "#FFFBEB", borderWidth: 1, borderColor: "#FDE68A", padding: 10, borderRadius: 8, gap: 6 }}>
+                        <Text style={{ fontSize: 12, fontWeight: "700", color: "#92400E" }}>Enter Phone OTP</Text>
+                        {otpHint ? <Text style={{ fontSize: 11, color: "#78350F" }}>{otpHint}</Text> : null}
+                        <View style={{ flexDirection: "row", gap: 8, alignItems: "center" }}>
+                          <TextInput
+                            value={otpInput}
+                            onChangeText={(v) => setOtpInput(v.replace(/\D/g, ""))}
+                            keyboardType="number-pad"
+                            maxLength={6}
+                            placeholder="6-digit OTP"
+                            style={{ flex: 1, borderWidth: 1, borderColor: "#F59E0B", backgroundColor: "#FFF", borderRadius: 6, padding: 8, fontWeight: "700" }}
+                          />
+                          <TouchableOpacity
+                            disabled={otpBusy || otpInput.length < 4}
+                            onPress={() => void verifyOtp()}
+                            style={{ backgroundColor: "#0F766E", paddingHorizontal: 12, paddingVertical: 9, borderRadius: 6 }}
+                          >
+                            <Text style={{ color: "#FFF", fontWeight: "700", fontSize: 12 }}>
+                              {otpBusy ? "..." : "Confirm OTP"}
+                            </Text>
+                          </TouchableOpacity>
+                        </View>
+                      </View>
+                    )}
                     {fulfillmentType === "DELIVERY" && (
                       <TextInput
                         value={deliveryAddress}

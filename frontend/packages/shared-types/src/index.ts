@@ -154,6 +154,7 @@ export interface LoginResponse {
   user_name?: string;
   user_email?: string;
   user_phone?: string;
+  user_verified_phones?: string[];
   user_postal_code?: string;
   user_city?: string;
   user_address?: string;
@@ -175,6 +176,7 @@ export interface AuthSession {
   user_name?: string;
   user_email?: string;
   user_phone?: string;
+  user_verified_phones?: string[];
   user_postal_code?: string;
   user_city?: string;
   user_address?: string;
@@ -754,6 +756,7 @@ export function normalizeAuthSession(raw: LoginResponse): AuthSession {
     user_name: raw.user_name,
     user_email: raw.user_email,
     user_phone: raw.user_phone,
+    user_verified_phones: raw.user_verified_phones,
     user_postal_code: raw.user_postal_code,
     user_city: raw.user_city,
     user_address: raw.user_address,
@@ -967,4 +970,16 @@ export function generateIdempotencyKey(prefix = "cli"): string {
   const ts = Date.now().toString(36).toUpperCase().padStart(9, "0");
   const rand = Math.random().toString(36).slice(2, 12).toUpperCase().padStart(10, "0");
   return `${prefix}-${ts}-${rand}`;
+}
+
+/** Extracts digits from a phone string and compares exact or trailing 10-digit subscriber numbers. */
+export function phonesMatch(a?: string | null, b?: string | null): boolean {
+  const da = (a || "").replace(/\D/g, "");
+  const db = (b || "").replace(/\D/g, "");
+  if (!da || !db) return false;
+  if (da === db) return true;
+  if (da.length >= 10 && db.length >= 10) {
+    return da.slice(-10) === db.slice(-10);
+  }
+  return false;
 }

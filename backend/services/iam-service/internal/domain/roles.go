@@ -37,6 +37,7 @@ type User struct {
 	EmailHash         string    `json:"-" bson:"email_hash,omitempty"`
 	PhoneHash         string    `json:"-" bson:"phone_hash,omitempty"`
 	PhoneSearchTokens []string  `json:"-" bson:"phone_search_tokens,omitempty"`
+	VerifiedPhones    []string  `json:"verified_phones,omitempty" bson:"verified_phones,omitempty"`
 	PasswordHash      string    `json:"-" bson:"password_hash"`
 	MFAEnabled        bool      `json:"mfa_enabled" bson:"mfa_enabled"`
 	MFASecretEnc      string    `json:"-" bson:"mfa_secret_enc,omitempty"`

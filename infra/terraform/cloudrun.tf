@@ -84,13 +84,17 @@ resource "google_cloud_run_v2_service" "audit_service" {
       }
       dynamic "env" {
         for_each = {
-          ENV                       = "production"
-          GCP_PROJECT_ID            = var.project_id
-          DATA_ENCRYPTION_ALGORITHM = var.data_encryption_algorithm
-          AUDIT_WORM_BUCKET         = google_storage_bucket.worm_audit_archive.name
-          WHATSAPP_WEBHOOK_URL      = var.whatsapp_webhook_url
-          SMS_WEBHOOK_URL           = var.sms_webhook_url
-          EMAIL_WEBHOOK_URL         = var.email_webhook_url
+          ENV                         = "production"
+          GCP_PROJECT_ID              = var.project_id
+          DATA_ENCRYPTION_ALGORITHM   = var.data_encryption_algorithm
+          AUDIT_WORM_BUCKET           = google_storage_bucket.worm_audit_archive.name
+          WHATSAPP_WEBHOOK_URL        = var.whatsapp_webhook_url
+          SMS_WEBHOOK_URL             = var.sms_webhook_url
+          EMAIL_WEBHOOK_URL           = var.email_webhook_url
+          TWILIO_ACCOUNT_SID          = var.twilio_account_sid
+          TWILIO_FROM_NUMBER          = var.twilio_from_number
+          TWILIO_WHATSAPP_FROM        = var.twilio_whatsapp_from
+          TWILIO_DEFAULT_COUNTRY_CODE = "+91"
         }
         content {
           name  = env.key
@@ -98,9 +102,13 @@ resource "google_cloud_run_v2_service" "audit_service" {
         }
       }
       dynamic "env" {
-        for_each = merge(local.base_secrets, {
-          NOTIFICATION_PROVIDER_TOKEN = google_secret_manager_secret.runtime_secrets["khata-notification-provider-token"].secret_id
-        })
+        for_each = merge(
+          local.base_secrets,
+          {
+            NOTIFICATION_PROVIDER_TOKEN = google_secret_manager_secret.runtime_secrets["khata-notification-provider-token"].secret_id
+          },
+          var.twilio_auth_token_secret != "" ? { TWILIO_AUTH_TOKEN = var.twilio_auth_token_secret } : {}
+        )
         content {
           name = env.key
           value_source {
@@ -559,6 +567,7 @@ resource "google_cloud_run_v2_service" "gateway_bff" {
           KHATABOOK_SERVICE_URL = google_cloud_run_v2_service.khatabook_service.uri
           REPORTING_SERVICE_URL = google_cloud_run_v2_service.reporting_service.uri
           AUDIT_SERVICE_URL     = google_cloud_run_v2_service.audit_service.uri
+          OTP_DELIVERY_CHANNEL  = var.otp_delivery_channel
           MEDIA_BUCKET          = google_storage_bucket.media_cdn.name
           MEDIA_CDN_BASE_URL    = var.media_cdn_base_url != "" ? var.media_cdn_base_url : (length(var.domain_names) > 0 ? "https://${var.domain_names[0]}/media" : "https://storage.googleapis.com/${google_storage_bucket.media_cdn.name}/media")
           MEDIA_S3_ENDPOINT     = var.media_s3_endpoint
