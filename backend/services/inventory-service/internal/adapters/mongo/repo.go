@@ -5,6 +5,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/khata-erp/backend/pkg/auth"
 	"github.com/khata-erp/backend/services/inventory-service/internal/application"
 	"github.com/khata-erp/backend/services/inventory-service/internal/domain"
 	"go.mongodb.org/mongo-driver/bson"
@@ -19,6 +20,8 @@ type Repo struct {
 	suppliers    *mongo.Collection
 	bills        *mongo.Collection
 	tenants      *mongo.Collection
+	blindKey     []byte
+	cipher       *auth.DataCipher
 }
 
 func NewRepo(database *mongo.Database) *Repo {
@@ -30,6 +33,13 @@ func NewRepo(database *mongo.Database) *Repo {
 		bills:        database.Collection("purchase_bills"),
 		tenants:      database.Collection("tenants"),
 	}
+}
+
+func NewRepoWithCipher(database *mongo.Database, blindKey []byte, cipher *auth.DataCipher) *Repo {
+	r := NewRepo(database)
+	r.blindKey = blindKey
+	r.cipher = cipher
+	return r
 }
 
 func (r *Repo) SaveItem(ctx context.Context, item domain.Item) error {
@@ -120,7 +130,14 @@ func (r *Repo) GetReservationByTxn(ctx context.Context, tenantID, txnID string) 
 }
 
 func (r *Repo) SaveSupplier(ctx context.Context, s domain.Supplier) error {
-	_, err := r.suppliers.ReplaceOne(ctx, bson.M{"_id": s.SupplierID, "tenant_id": s.TenantID}, s, options.Replace().SetUpsert(true))
+	enc := s
+	if len(r.blindKey) > 0 && enc.Phone != "" && !auth.IsEncrypted(enc.Phone) && enc.PhoneHash == "" {
+		enc.PhoneHash = auth.BlindIndexHMAC(r.blindKey, enc.Phone)
+	}
+	if err := r.cipher.EncryptFields(&enc.Name, &enc.Phone, &enc.GSTIN); err != nil {
+		return err
+	}
+	_, err := r.suppliers.ReplaceOne(ctx, bson.M{"_id": enc.SupplierID, "tenant_id": enc.TenantID}, enc, options.Replace().SetUpsert(true))
 	return err
 }
 
@@ -130,7 +147,13 @@ func (r *Repo) GetSupplier(ctx context.Context, tenantID, supplierID string) (do
 	if errors.Is(err, mongo.ErrNoDocuments) {
 		return domain.Supplier{}, application.ErrSupplierNotFound
 	}
-	return s, err
+	if err != nil {
+		return domain.Supplier{}, err
+	}
+	if err := r.cipher.DecryptFields(&s.Name, &s.Phone, &s.GSTIN); err != nil {
+		return domain.Supplier{}, err
+	}
+	return s, nil
 }
 
 func (r *Repo) ListSuppliers(ctx context.Context, tenantID string) ([]domain.Supplier, error) {
@@ -140,7 +163,15 @@ func (r *Repo) ListSuppliers(ctx context.Context, tenantID string) ([]domain.Sup
 	}
 	defer func() { _ = cur.Close(ctx) }()
 	var out []domain.Supplier
-	return out, cur.All(ctx, &out)
+	if err := cur.All(ctx, &out); err != nil {
+		return nil, err
+	}
+	for i := range out {
+		if err := r.cipher.DecryptFields(&out[i].Name, &out[i].Phone, &out[i].GSTIN); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }
 
 func (r *Repo) SavePurchaseBill(ctx context.Context, bill domain.PurchaseBill) error {

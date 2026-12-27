@@ -105,3 +105,9 @@ variable "enable_deletion_protection" {
   type        = bool
   default     = false
 }
+
+variable "data_encryption_algorithm" {
+  description = "Configurable application-layer field encryption cipher algorithm (AES-256-GCM | CHACHA20-POLY1305 | XCHACHA20-POLY1305)"
+  type        = string
+  default     = "AES-256-GCM"
+}

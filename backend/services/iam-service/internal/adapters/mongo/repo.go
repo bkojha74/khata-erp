@@ -3,6 +3,7 @@ package mongoadapter
 import (
 	"context"
 	"errors"
+	"os"
 	"strings"
 	"time"
 
@@ -21,6 +22,7 @@ type Repo struct {
 	refresh     *mongo.Collection
 	consents    *mongo.Collection
 	blindKey    []byte
+	cipher      *auth.DataCipher
 }
 
 func NewRepo(database *mongo.Database) *Repo {
@@ -34,13 +36,58 @@ func NewRepo(database *mongo.Database) *Repo {
 }
 
 func NewRepoWithKey(database *mongo.Database, blindKey []byte) *Repo {
+	c, _ := auth.NewDataCipher(blindKey, os.Getenv("DATA_ENCRYPTION_ALGORITHM"))
+	return NewRepoWithCipher(database, blindKey, c)
+}
+
+func NewRepoWithCipher(database *mongo.Database, blindKey []byte, cipher *auth.DataCipher) *Repo {
 	r := NewRepo(database)
 	r.blindKey = blindKey
+	r.cipher = cipher
 	return r
 }
 
+func (r *Repo) encryptUser(u domain.User) (domain.User, error) {
+	if len(r.blindKey) > 0 {
+		if u.Email != "" && !auth.IsEncrypted(u.Email) && u.EmailHash == "" {
+			u.EmailHash = auth.BlindIndexHMAC(r.blindKey, u.Email)
+		}
+		if u.Phone != "" && !auth.IsEncrypted(u.Phone) {
+			if u.PhoneHash == "" {
+				u.PhoneHash = auth.BlindIndexHMAC(r.blindKey, u.Phone)
+			}
+			if len(u.PhoneSearchTokens) == 0 {
+				u.PhoneSearchTokens = auth.PhoneSearchTokens(r.blindKey, u.Phone)
+			}
+		}
+	}
+	if err := r.cipher.EncryptFields(&u.Name, &u.Email, &u.Phone, &u.PostalCode, &u.City, &u.Address, &u.MFASecretEnc); err != nil {
+		return domain.User{}, err
+	}
+	return u, nil
+}
+
+func (r *Repo) decryptUser(u *domain.User) error {
+	return r.cipher.DecryptFields(&u.Name, &u.Email, &u.Phone, &u.PostalCode, &u.City, &u.Address, &u.MFASecretEnc)
+}
+
+func (r *Repo) encryptMembership(m domain.TenantMembership) (domain.TenantMembership, error) {
+	if err := r.cipher.EncryptFields(&m.Email, &m.Phone); err != nil {
+		return domain.TenantMembership{}, err
+	}
+	return m, nil
+}
+
+func (r *Repo) decryptMembership(m *domain.TenantMembership) error {
+	return r.cipher.DecryptFields(&m.Email, &m.Phone)
+}
+
 func (r *Repo) CreateUser(ctx context.Context, u domain.User) error {
-	_, err := r.users.InsertOne(ctx, u)
+	enc, err := r.encryptUser(u)
+	if err != nil {
+		return err
+	}
+	_, err = r.users.InsertOne(ctx, enc)
 	return err
 }
 
@@ -59,7 +106,13 @@ func (r *Repo) GetUserByIdentifier(ctx context.Context, emailOrPhone string) (do
 	if errors.Is(err, mongo.ErrNoDocuments) {
 		return domain.User{}, application.ErrUserNotFound
 	}
-	return u, err
+	if err != nil {
+		return domain.User{}, err
+	}
+	if err := r.decryptUser(&u); err != nil {
+		return domain.User{}, err
+	}
+	return u, nil
 }
 
 func (r *Repo) GetUserByID(ctx context.Context, userID string) (domain.User, error) {
@@ -68,19 +121,33 @@ func (r *Repo) GetUserByID(ctx context.Context, userID string) (domain.User, err
 	if errors.Is(err, mongo.ErrNoDocuments) {
 		return domain.User{}, application.ErrUserNotFound
 	}
-	return u, err
+	if err != nil {
+		return domain.User{}, err
+	}
+	if err := r.decryptUser(&u); err != nil {
+		return domain.User{}, err
+	}
+	return u, nil
 }
 
 func (r *Repo) UpdateUser(ctx context.Context, u domain.User) error {
-	_, err := r.users.ReplaceOne(ctx, bson.M{"_id": u.UserID}, u)
+	enc, err := r.encryptUser(u)
+	if err != nil {
+		return err
+	}
+	_, err = r.users.ReplaceOne(ctx, bson.M{"_id": enc.UserID}, enc)
 	return err
 }
 
 func (r *Repo) UpsertMembership(ctx context.Context, m domain.TenantMembership) error {
-	_, err := r.memberships.ReplaceOne(
+	enc, err := r.encryptMembership(m)
+	if err != nil {
+		return err
+	}
+	_, err = r.memberships.ReplaceOne(
 		ctx,
-		bson.M{"user_id": m.UserID, "tenant_id": m.TenantID},
-		m,
+		bson.M{"user_id": enc.UserID, "tenant_id": enc.TenantID},
+		enc,
 		options.Replace().SetUpsert(true),
 	)
 	return err
@@ -93,7 +160,15 @@ func (r *Repo) ListMembershipsByUser(ctx context.Context, userID string) ([]doma
 	}
 	defer func() { _ = cur.Close(ctx) }()
 	var out []domain.TenantMembership
-	return out, cur.All(ctx, &out)
+	if err := cur.All(ctx, &out); err != nil {
+		return nil, err
+	}
+	for i := range out {
+		if err := r.decryptMembership(&out[i]); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }
 
 func (r *Repo) ListMembershipsByTenant(ctx context.Context, tenantID string) ([]domain.TenantMembership, error) {
@@ -103,7 +178,15 @@ func (r *Repo) ListMembershipsByTenant(ctx context.Context, tenantID string) ([]
 	}
 	defer func() { _ = cur.Close(ctx) }()
 	var out []domain.TenantMembership
-	return out, cur.All(ctx, &out)
+	if err := cur.All(ctx, &out); err != nil {
+		return nil, err
+	}
+	for i := range out {
+		if err := r.decryptMembership(&out[i]); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }
 
 func (r *Repo) SaveRole(ctx context.Context, role domain.Role) error {
@@ -157,7 +240,11 @@ func (r *Repo) RevokeRefreshFamily(ctx context.Context, familyID string) error {
 }
 
 func (r *Repo) SaveSupportConsent(ctx context.Context, c domain.SupportConsent) error {
-	_, err := r.consents.ReplaceOne(ctx, bson.M{"_id": c.ConsentID, "tenant_id": c.TenantID}, c, options.Replace().SetUpsert(true))
+	enc := c
+	if err := r.cipher.EncryptFields(&enc.Reason); err != nil {
+		return err
+	}
+	_, err := r.consents.ReplaceOne(ctx, bson.M{"_id": enc.ConsentID, "tenant_id": enc.TenantID}, enc, options.Replace().SetUpsert(true))
 	return err
 }
 
@@ -167,5 +254,11 @@ func (r *Repo) GetSupportConsent(ctx context.Context, consentID string) (domain.
 	if errors.Is(err, mongo.ErrNoDocuments) {
 		return domain.SupportConsent{}, application.ErrSupportConsentInvalid
 	}
-	return c, err
+	if err != nil {
+		return domain.SupportConsent{}, err
+	}
+	if err := r.cipher.DecryptFields(&c.Reason); err != nil {
+		return domain.SupportConsent{}, err
+	}
+	return c, nil
 }
