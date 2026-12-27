@@ -65,6 +65,11 @@ func main() {
 		logger.Error("security configuration error", "error", err)
 		os.Exit(1)
 	}
+	dataCipher, err := auth.NewDataCipherFromSecrets(secrets)
+	if err != nil {
+		logger.Error("data encryption configuration error", "error", err)
+		os.Exit(1)
+	}
 	tm := auth.NewTokenManager(secrets.JWTSecret)
 
 	var repo application.Repository = memory.NewRepo()
@@ -80,8 +85,8 @@ func main() {
 		}
 		defer func() { _ = client.Disconnect(context.Background()) }()
 		_ = db.EnsureCoreIndexes(context.Background(), database)
-		repo = mongoadapter.NewRepoWithKey(database, secrets.BlindIndexKey)
-		obStore = db.NewMongoOutboxStore(database)
+		repo = mongoadapter.NewRepoWithCipher(database, secrets.BlindIndexKey, dataCipher)
+		obStore = db.NewMongoOutboxStoreWithCipher(database, dataCipher)
 		logger.Info("using mongodb repository")
 	}
 
@@ -112,7 +117,7 @@ func main() {
 		tm,
 		rev,
 		audPub,
-	).WithBlindIndexKey(secrets.BlindIndexKey).WithOutbox(obStore).WithRequireAdminMFA(os.Getenv("REQUIRE_ADMIN_MFA") == "true")
+	).WithBlindIndexKey(secrets.BlindIndexKey).WithDataCipher(dataCipher).WithOutbox(obStore).WithRequireAdminMFA(os.Getenv("REQUIRE_ADMIN_MFA") == "true")
 	if tenURL := os.Getenv("TENANT_SERVICE_URL"); tenURL != "" {
 		svc.WithQuotaChecker(&httpQuotaChecker{
 			baseURL:        tenURL,

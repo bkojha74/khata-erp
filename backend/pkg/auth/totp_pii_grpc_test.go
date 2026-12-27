@@ -3,6 +3,7 @@ package auth_test
 import (
 	"context"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -53,6 +54,124 @@ func TestTOTP_AndBlindIndexPII(t *testing.T) {
 	legacy, err := auth.DecryptSecret(key, sec)
 	if err != nil || legacy != sec {
 		t.Fatalf("expected legacy secret passthrough %q, got %q err=%v", sec, legacy, err)
+	}
+}
+
+func TestDataCipher_ConfigurableAlgorithmsAndKeyRotation(t *testing.T) {
+	primaryKey := []byte("primary-data-encryption-key-32b!!")
+	oldKey := []byte("legacy-blind-index-key-32bytes!!")
+
+	algs := []struct {
+		input  string
+		canon  string
+		prefix string
+	}{
+		{"", auth.AlgAES256GCM, "enc:aes-256-gcm:v1:"},
+		{"aes_256_gcm", auth.AlgAES256GCM, "enc:aes-256-gcm:v1:"},
+		{"CHACHA20-POLY1305", auth.AlgChaCha20Poly1305, "enc:chacha20-poly1305:v1:"},
+		{"xchacha20", auth.AlgXChaCha20Poly1305, "enc:xchacha20-poly1305:v1:"},
+	}
+
+	ciphertexts := make([]string, 0, len(algs))
+	secretVal := "+91-9876543210|27AABCU9603R1ZM"
+	for _, tc := range algs {
+		c, err := auth.NewDataCipher(oldKey, tc.input)
+		if err != nil {
+			t.Fatalf("NewDataCipher(%q) error = %v", tc.input, err)
+		}
+		if c.Algorithm() != tc.canon {
+			t.Fatalf("Algorithm() = %q, want %q", c.Algorithm(), tc.canon)
+		}
+		enc, err := c.EncryptString(secretVal)
+		if err != nil {
+			t.Fatalf("EncryptString(%s) error = %v", tc.canon, err)
+		}
+		if !strings.HasPrefix(enc, tc.prefix) {
+			t.Fatalf("expected prefix %q for %s, got %q", tc.prefix, tc.canon, enc)
+		}
+		if strings.Contains(enc, "9876543210") {
+			t.Fatalf("ciphertext leaked plaintext digits: %q", enc)
+		}
+		// Idempotent: encrypting already-encrypted value must not double-encrypt.
+		encAgain, err := c.EncryptString(enc)
+		if err != nil || encAgain != enc {
+			t.Fatalf("expected idempotent EncryptString, got %q err=%v", encAgain, err)
+		}
+		ciphertexts = append(ciphertexts, enc)
+	}
+
+	// Switch active algorithm to XChaCha20-Poly1305 and primaryKey with oldKey as fallback:
+	// all prior ciphertexts (encrypted across AES-GCM, ChaCha20, XChaCha20 under oldKey) must decrypt.
+	rotated, err := auth.NewDataCipher(primaryKey, auth.AlgXChaCha20Poly1305, oldKey)
+	if err != nil {
+		t.Fatalf("rotated NewDataCipher error = %v", err)
+	}
+	for i, ct := range ciphertexts {
+		plain, err := rotated.DecryptString(ct)
+		if err != nil || plain != secretVal {
+			t.Fatalf("rotated.DecryptString(ct[%d]) = %q, err=%v", i, plain, err)
+		}
+	}
+
+	// Unsupported algorithm must fail validation.
+	if _, err := auth.NewDataCipher(primaryKey, "ROT13"); err == nil {
+		t.Fatalf("expected error for unsupported algorithm ROT13")
+	}
+
+	// Wrong key must reject ciphertext cleanly.
+	wrongKeyCipher, _ := auth.NewDataCipher([]byte("completely-different-wrong-key-32b"), auth.AlgAES256GCM)
+	if _, err := wrongKeyCipher.DecryptString(ciphertexts[0]); err == nil {
+		t.Fatalf("expected decryption error with wrong key")
+	}
+
+	// Struct fields and arbitrary JSON payloads round-trip cleanly.
+	a, b := "Alice Sharma", "alice@sharma.in"
+	if err := rotated.EncryptFields(&a, &b); err != nil {
+		t.Fatalf("EncryptFields error = %v", err)
+	}
+	if a == "Alice Sharma" || b == "alice@sharma.in" {
+		t.Fatalf("expected encrypted fields")
+	}
+	if err := rotated.DecryptFields(&a, &b); err != nil || a != "Alice Sharma" || b != "alice@sharma.in" {
+		t.Fatalf("DecryptFields mismatch: a=%q b=%q err=%v", a, b, err)
+	}
+
+	payload := map[string]any{"email": "alice@sharma.in", "amount": float64(500)}
+	encPayload, err := rotated.EncryptAny(payload)
+	if err != nil {
+		t.Fatalf("EncryptAny error = %v", err)
+	}
+	if s, ok := encPayload.(string); !ok || !auth.IsEncrypted(s) {
+		t.Fatalf("expected encrypted payload string, got %#v", encPayload)
+	}
+	decPayload, err := rotated.DecryptAny(encPayload)
+	if err != nil {
+		t.Fatalf("DecryptAny error = %v", err)
+	}
+	m, ok := decPayload.(map[string]any)
+	if !ok || m["email"] != "alice@sharma.in" || m["amount"] != float64(500) {
+		t.Fatalf("unexpected decrypted payload: %#v", decPayload)
+	}
+
+	// Env-configurable EncryptSecret & LoadRuntimeSecrets check.
+	t.Setenv("ENV", "development")
+	t.Setenv("DATA_ENCRYPTION_ALGORITHM", "CHACHA20-POLY1305")
+	t.Setenv("DATA_ENCRYPTION_KEY", "env-configured-32-byte-secret-ok!")
+	sec, err := auth.LoadRuntimeSecrets()
+	if err != nil || sec.DataEncryptionAlgorithm != auth.AlgChaCha20Poly1305 {
+		t.Fatalf("LoadRuntimeSecrets failed: sec=%+v err=%v", sec, err)
+	}
+	envCipher, err := auth.NewDataCipherFromSecrets(sec)
+	if err != nil || envCipher.Algorithm() != auth.AlgChaCha20Poly1305 {
+		t.Fatalf("NewDataCipherFromSecrets mismatch: %v", err)
+	}
+	es, err := auth.EncryptSecret(primaryKey, "TOTPMFASECRET123")
+	if err != nil || !strings.HasPrefix(es, "enc:chacha20-poly1305:v1:") {
+		t.Fatalf("expected chacha20 prefix from EncryptSecret env config, got %q err=%v", es, err)
+	}
+	ds, err := auth.DecryptSecret(primaryKey, es)
+	if err != nil || ds != "TOTPMFASECRET123" {
+		t.Fatalf("DecryptSecret failed: ds=%q err=%v", ds, err)
 	}
 }
 

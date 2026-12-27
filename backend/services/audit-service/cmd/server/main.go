@@ -26,6 +26,11 @@ func main() {
 		logger.Error("security configuration error", "error", err)
 		os.Exit(1)
 	}
+	dataCipher, err := auth.NewDataCipherFromSecrets(secrets)
+	if err != nil {
+		logger.Error("data encryption configuration error", "error", err)
+		os.Exit(1)
+	}
 	tm := auth.NewTokenManager(secrets.JWTSecret)
 
 	var repo application.Repository = memory.NewRepo()
@@ -41,7 +46,7 @@ func main() {
 		}
 		defer func() { _ = client.Disconnect(context.Background()) }()
 		_ = db.EnsureCoreIndexes(context.Background(), database)
-		repo = mongoadapter.NewRepo(database)
+		repo = mongoadapter.NewRepoWithCipher(database, dataCipher)
 		txRunner = db.NewMongoTxRunner(client)
 		logger.Info("using mongodb repository")
 	}

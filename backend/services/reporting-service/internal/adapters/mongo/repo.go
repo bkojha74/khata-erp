@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 
+	"github.com/khata-erp/backend/pkg/auth"
 	"github.com/khata-erp/backend/services/reporting-service/internal/application"
 	"github.com/khata-erp/backend/services/reporting-service/internal/domain"
 	"go.mongodb.org/mongo-driver/bson"
@@ -15,6 +16,7 @@ type Repo struct {
 	expenses  *mongo.Collection
 	snapshots *mongo.Collection
 	sales     *mongo.Collection
+	cipher    *auth.DataCipher
 }
 
 func NewRepo(database *mongo.Database) *Repo {
@@ -25,8 +27,18 @@ func NewRepo(database *mongo.Database) *Repo {
 	}
 }
 
+func NewRepoWithCipher(database *mongo.Database, cipher *auth.DataCipher) *Repo {
+	r := NewRepo(database)
+	r.cipher = cipher
+	return r
+}
+
 func (r *Repo) SaveExpense(ctx context.Context, exp domain.Expense) error {
-	_, err := r.expenses.InsertOne(ctx, exp)
+	enc := exp
+	if err := r.cipher.EncryptFields(&enc.Description); err != nil {
+		return err
+	}
+	_, err := r.expenses.InsertOne(ctx, enc)
 	return err
 }
 
@@ -41,7 +53,15 @@ func (r *Repo) ListExpenses(ctx context.Context, tenantID, businessDate string) 
 	}
 	defer func() { _ = cur.Close(ctx) }()
 	var out []domain.Expense
-	return out, cur.All(ctx, &out)
+	if err := cur.All(ctx, &out); err != nil {
+		return nil, err
+	}
+	for i := range out {
+		if err := r.cipher.DecryptFields(&out[i].Description); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }
 
 func (r *Repo) SaveEODSnapshot(ctx context.Context, snap domain.DailyEODSnapshot) error {
@@ -66,9 +86,13 @@ func (r *Repo) GetEODSnapshot(ctx context.Context, tenantID, branchID, businessD
 }
 
 func (r *Repo) SaveProjectedSale(ctx context.Context, sale domain.ProjectedSale) error {
+	enc := sale
+	if err := r.cipher.EncryptFields(&enc.CustomerGSTIN); err != nil {
+		return err
+	}
 	_, err := r.sales.ReplaceOne(ctx,
-		bson.M{"_id": sale.InvoiceID, "tenant_id": sale.TenantID},
-		sale,
+		bson.M{"_id": enc.InvoiceID, "tenant_id": enc.TenantID},
+		enc,
 		options.Replace().SetUpsert(true),
 	)
 	return err
@@ -85,5 +109,13 @@ func (r *Repo) ListProjectedSales(ctx context.Context, tenantID, businessDate st
 	}
 	defer func() { _ = cur.Close(ctx) }()
 	var out []domain.ProjectedSale
-	return out, cur.All(ctx, &out)
+	if err := cur.All(ctx, &out); err != nil {
+		return nil, err
+	}
+	for i := range out {
+		if err := r.cipher.DecryptFields(&out[i].CustomerGSTIN); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }

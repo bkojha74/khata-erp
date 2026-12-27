@@ -127,6 +127,7 @@ type Service struct {
 	outbox          outbox.Store
 	quota           QuotaChecker
 	blindKey        []byte
+	dataCipher      *auth.DataCipher
 	requireAdminMFA bool
 }
 
@@ -136,6 +137,11 @@ func NewService(repo Repository, hasher auth.PasswordHasher, tokens *auth.TokenM
 
 func (s *Service) WithBlindIndexKey(key []byte) *Service {
 	s.blindKey = key
+	return s
+}
+
+func (s *Service) WithDataCipher(c *auth.DataCipher) *Service {
+	s.dataCipher = c
 	return s
 }
 
@@ -411,7 +417,13 @@ func (s *Service) Login(ctx context.Context, in LoginInput) (LoginResult, error)
 		return LoginResult{}, ErrInvalidCredentials
 	}
 	if u.MFAEnabled {
-		rawSecret, decErr := auth.DecryptSecret(s.blindKey, u.MFASecretEnc)
+		var rawSecret string
+		var decErr error
+		if s.dataCipher != nil && s.dataCipher.Enabled() {
+			rawSecret, decErr = s.dataCipher.DecryptString(u.MFASecretEnc)
+		} else {
+			rawSecret, decErr = auth.DecryptSecret(s.blindKey, u.MFASecretEnc)
+		}
 		if decErr != nil || !auth.VerifyTOTP(rawSecret, in.MFACode, time.Now().UTC()) {
 			return LoginResult{}, ErrMFARequired
 		}
@@ -623,7 +635,12 @@ func (s *Service) EnrollMFA(ctx context.Context, userID string) (secret string, 
 	if err != nil {
 		return "", "", err
 	}
-	encSec, err := auth.EncryptSecret(s.blindKey, sec)
+	var encSec string
+	if s.dataCipher != nil && s.dataCipher.Enabled() {
+		encSec, err = s.dataCipher.EncryptString(sec)
+	} else {
+		encSec, err = auth.EncryptSecret(s.blindKey, sec)
+	}
 	if err != nil {
 		return "", "", err
 	}
@@ -643,7 +660,12 @@ func (s *Service) VerifyAndEnableMFA(ctx context.Context, userID, code string) e
 	if err != nil {
 		return err
 	}
-	rawSecret, err := auth.DecryptSecret(s.blindKey, u.MFASecretEnc)
+	var rawSecret string
+	if s.dataCipher != nil && s.dataCipher.Enabled() {
+		rawSecret, err = s.dataCipher.DecryptString(u.MFASecretEnc)
+	} else {
+		rawSecret, err = auth.DecryptSecret(s.blindKey, u.MFASecretEnc)
+	}
 	if err != nil {
 		return ErrMFARequired
 	}

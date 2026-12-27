@@ -22,6 +22,7 @@ const (
 	devFallbackJWT      = "dev-only-replace-with-gcp-secret-manager"
 	devFallbackInternal = "dev-only-internal-hmac-secret-replace-in-prod"
 	devFallbackBlind    = "dev-only-blind-index-key-replace-in-prod"
+	devFallbackDataKey  = "dev-only-data-encryption-key-replace-in-prod"
 	minProdSecretLen    = 32
 	internalSigMaxSkew  = 5 * time.Minute
 )
@@ -32,14 +33,17 @@ var (
 )
 
 type RuntimeSecrets struct {
-	Env                string
-	JWTSecret          []byte
-	InternalAuthSecret []byte
-	BlindIndexKey      []byte
+	Env                     string
+	JWTSecret               []byte
+	InternalAuthSecret      []byte
+	BlindIndexKey           []byte
+	DataEncryptionKey       []byte
+	DataEncryptionAlgorithm string
 }
 
 // LoadRuntimeSecrets loads cryptographic keys from environment variables and fails fast
-// when ENV=production if any key is missing, weak (<32 bytes), or still set to a dev default.
+// when ENV=production if any key is missing, weak (<32 bytes), or still set to a dev default,
+// or if DATA_ENCRYPTION_ALGORITHM specifies an unsupported cipher.
 func LoadRuntimeSecrets() (RuntimeSecrets, error) {
 	env := strings.ToLower(strings.TrimSpace(os.Getenv("ENV")))
 	if env == "" {
@@ -49,6 +53,11 @@ func LoadRuntimeSecrets() (RuntimeSecrets, error) {
 	jwtSecret := os.Getenv("JWT_SECRET")
 	internalSecret := os.Getenv("INTERNAL_AUTH_SECRET")
 	blindKey := os.Getenv("HMAC_BLIND_INDEX_KEY")
+	dataKey := os.Getenv("DATA_ENCRYPTION_KEY")
+	alg, err := NormalizeEncryptionAlgorithm(os.Getenv("DATA_ENCRYPTION_ALGORITHM"))
+	if err != nil {
+		return RuntimeSecrets{}, err
+	}
 
 	if env == "production" {
 		if err := validateProdSecret("JWT_SECRET", jwtSecret, devFallbackJWT); err != nil {
@@ -62,6 +71,13 @@ func LoadRuntimeSecrets() (RuntimeSecrets, error) {
 				return RuntimeSecrets{}, err
 			}
 		}
+		if dataKey != "" {
+			if err := validateProdSecret("DATA_ENCRYPTION_KEY", dataKey, devFallbackDataKey); err != nil {
+				return RuntimeSecrets{}, err
+			}
+		} else {
+			dataKey = blindKey
+		}
 	} else {
 		if jwtSecret == "" {
 			jwtSecret = devFallbackJWT
@@ -72,13 +88,22 @@ func LoadRuntimeSecrets() (RuntimeSecrets, error) {
 		if blindKey == "" {
 			blindKey = devFallbackBlind
 		}
+		if dataKey == "" {
+			if blindKey != "" {
+				dataKey = blindKey
+			} else {
+				dataKey = devFallbackDataKey
+			}
+		}
 	}
 
 	return RuntimeSecrets{
-		Env:                env,
-		JWTSecret:          []byte(jwtSecret),
-		InternalAuthSecret: []byte(internalSecret),
-		BlindIndexKey:      []byte(blindKey),
+		Env:                     env,
+		JWTSecret:               []byte(jwtSecret),
+		InternalAuthSecret:      []byte(internalSecret),
+		BlindIndexKey:           []byte(blindKey),
+		DataEncryptionKey:       []byte(dataKey),
+		DataEncryptionAlgorithm: alg,
 	}, nil
 }
 
