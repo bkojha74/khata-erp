@@ -62,7 +62,7 @@ export default function DashboardPage() {
         api.getProfitBreakdown(today),
         api.listSales(),
         api.listCustomers(),
-        api.listItems({ limit: 200 }),
+        api.listAllItems(),
         api.listPurchases(),
         api.listOfflineConflicts()
       ]);

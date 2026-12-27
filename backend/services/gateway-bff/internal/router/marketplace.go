@@ -85,15 +85,30 @@ func fetchShopInventory(r *http.Request, cfg Config, tenantID, tenantCode string
 		BranchIDs:   []string{"*"},
 		Permissions: map[string]struct{}{"inventory:item:read": {}},
 	}
-	code, body, err := callServiceJSON(r.Context(), client, http.MethodGet, invBase+"/api/v1/inventory/items?limit=200&all_branches=true", nil, &readCtx, cfg.InternalSecret)
-	if err != nil || code >= 300 {
-		return nil, code, body, err
+	var all []inventoryItemRaw
+	cursor := ""
+	for page := 0; page < 50; page++ {
+		target := invBase + "/api/v1/inventory/items?limit=200&all_branches=true"
+		if cursor != "" {
+			target += "&cursor=" + url.QueryEscape(cursor)
+		}
+		code, body, err := callServiceJSON(r.Context(), client, http.MethodGet, target, nil, &readCtx, cfg.InternalSecret)
+		if err != nil || code >= 300 {
+			return nil, code, body, err
+		}
+		var res struct {
+			Items      []inventoryItemRaw `json:"items"`
+			NextCursor string             `json:"next_cursor"`
+			HasMore    bool               `json:"has_more"`
+		}
+		_ = json.Unmarshal(body, &res)
+		all = append(all, res.Items...)
+		if res.NextCursor == "" || res.NextCursor == cursor {
+			break
+		}
+		cursor = res.NextCursor
 	}
-	var res struct {
-		Items []inventoryItemRaw `json:"items"`
-	}
-	_ = json.Unmarshal(body, &res)
-	return res.Items, http.StatusOK, nil, nil
+	return all, http.StatusOK, nil, nil
 }
 
 func handleMarketplaceShopItems(cfg Config) http.HandlerFunc {

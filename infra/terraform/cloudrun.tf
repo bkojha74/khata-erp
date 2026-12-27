@@ -84,9 +84,12 @@ resource "google_cloud_run_v2_service" "audit_service" {
       }
       dynamic "env" {
         for_each = {
-          ENV               = "production"
-          GCP_PROJECT_ID    = var.project_id
-          AUDIT_WORM_BUCKET = google_storage_bucket.worm_audit_archive.name
+          ENV                  = "production"
+          GCP_PROJECT_ID       = var.project_id
+          AUDIT_WORM_BUCKET    = google_storage_bucket.worm_audit_archive.name
+          WHATSAPP_WEBHOOK_URL = var.whatsapp_webhook_url
+          SMS_WEBHOOK_URL      = var.sms_webhook_url
+          EMAIL_WEBHOOK_URL    = var.email_webhook_url
         }
         content {
           name  = env.key
@@ -551,6 +554,9 @@ resource "google_cloud_run_v2_service" "gateway_bff" {
           AUDIT_SERVICE_URL     = google_cloud_run_v2_service.audit_service.uri
           MEDIA_BUCKET          = google_storage_bucket.media_cdn.name
           MEDIA_CDN_BASE_URL    = var.media_cdn_base_url != "" ? var.media_cdn_base_url : (length(var.domain_names) > 0 ? "https://${var.domain_names[0]}/media" : "https://storage.googleapis.com/${google_storage_bucket.media_cdn.name}/media")
+          MEDIA_S3_ENDPOINT     = var.media_s3_endpoint
+          MEDIA_S3_BUCKET       = var.media_s3_bucket
+          MEDIA_S3_REGION       = var.media_s3_region
         }
         content {
           name  = env.key
@@ -558,11 +564,15 @@ resource "google_cloud_run_v2_service" "gateway_bff" {
         }
       }
       dynamic "env" {
-        for_each = {
-          JWT_SECRET           = google_secret_manager_secret.runtime_secrets["khata-jwt-signing-key"].secret_id
-          INTERNAL_AUTH_SECRET = google_secret_manager_secret.runtime_secrets["khata-internal-auth-secret"].secret_id
-          REDIS_PASSWORD       = google_secret_manager_secret.redis_auth_string[var.region].secret_id
-        }
+        for_each = merge(
+          {
+            JWT_SECRET           = google_secret_manager_secret.runtime_secrets["khata-jwt-signing-key"].secret_id
+            INTERNAL_AUTH_SECRET = google_secret_manager_secret.runtime_secrets["khata-internal-auth-secret"].secret_id
+            REDIS_PASSWORD       = google_secret_manager_secret.redis_auth_string[var.region].secret_id
+          },
+          var.media_s3_access_key_secret != "" ? { MEDIA_S3_ACCESS_KEY = var.media_s3_access_key_secret } : {},
+          var.media_s3_secret_key_secret != "" ? { MEDIA_S3_SECRET_KEY = var.media_s3_secret_key_secret } : {}
+        )
         content {
           name = env.key
           value_source {

@@ -8,7 +8,9 @@ import { useAuth } from "../../context/AuthContext";
 export default function AuditPage() {
   const { api, session } = useAuth();
   const [events, setEvents] = useState<AuditEvent[]>([]);
+  const [eventsNextCursor, setEventsNextCursor] = useState<string | undefined>(undefined);
   const [notifications, setNotifications] = useState<NotificationReceipt[]>([]);
+  const [notifNextCursor, setNotifNextCursor] = useState<string | undefined>(undefined);
   const [entityTypeFilter, setEntityTypeFilter] = useState("");
   const [txnFilter, setTxnFilter] = useState("");
   const [verifyMsg, setVerifyMsg] = useState("");
@@ -17,11 +19,17 @@ export default function AuditPage() {
   const load = useCallback(async () => {
     if (!session?.access_token) return;
     const [eRes, nRes] = await Promise.allSettled([
-      api.listAuditEvents({ entity_type: entityTypeFilter || undefined, txn_id: txnFilter || undefined }),
-      api.listNotifications()
+      api.listAuditEvents({ entity_type: entityTypeFilter || undefined, txn_id: txnFilter || undefined, limit: 100 }),
+      api.listNotifications({ limit: 100 })
     ]);
-    if (eRes.status === "fulfilled") setEvents(eRes.value.events || []);
-    if (nRes.status === "fulfilled") setNotifications(nRes.value.notifications || []);
+    if (eRes.status === "fulfilled") {
+      setEvents(eRes.value.events || []);
+      setEventsNextCursor(eRes.value.next_cursor);
+    }
+    if (nRes.status === "fulfilled") {
+      setNotifications(nRes.value.notifications || []);
+      setNotifNextCursor(nRes.value.next_cursor);
+    }
   }, [api, session, entityTypeFilter, txnFilter]);
 
   useEffect(() => {
@@ -124,6 +132,26 @@ export default function AuditPage() {
             ))}
           </tbody>
         </table>
+        {eventsNextCursor && (
+          <div style={{ marginTop: 10 }}>
+            <button
+              type="button"
+              className="kh-btn kh-btn-secondary"
+              onClick={async () => {
+                const more = await api.listAuditEvents({
+                  entity_type: entityTypeFilter || undefined,
+                  txn_id: txnFilter || undefined,
+                  limit: 100,
+                  cursor: eventsNextCursor
+                });
+                setEvents((prev) => [...prev, ...(more.events || [])]);
+                setEventsNextCursor(more.next_cursor);
+              }}
+            >
+              Load More Audit Events
+            </button>
+          </div>
+        )}
       </div>
 
       <div className="kh-card">
@@ -152,6 +180,21 @@ export default function AuditPage() {
             ))}
           </tbody>
         </table>
+        {notifNextCursor && (
+          <div style={{ marginTop: 10 }}>
+            <button
+              type="button"
+              className="kh-btn kh-btn-secondary"
+              onClick={async () => {
+                const more = await api.listNotifications({ limit: 100, cursor: notifNextCursor });
+                setNotifications((prev) => [...prev, ...(more.notifications || [])]);
+                setNotifNextCursor(more.next_cursor);
+              }}
+            >
+              Load More Notifications
+            </button>
+          </div>
+        )}
       </div>
     </ErpAppShell>
   );

@@ -66,14 +66,14 @@ The navigation adapts dynamically to the user's granted permissions so users onl
 
 | Menu Group | Sub-Menus / Views | Primary Purpose |
 | :--- | :--- | :--- |
-| **1. Home / Dashboard** | Today's Pulse, Quick Actions | Live sales total, cash vs. credit split, today's profit, low-stock alerts, receivables summary, 1-click "New Sale" & "Add Khata Entry". |
-| **2. Point of Sale & Sales** | Quick Sale (POS), Cash Shifts, Sales History, Returns & Credit Notes | Fast barcode/search checkout, cash/UPI/card/credit-to-khata billing, shift float & drawer close, invoice reprint, formal return/void workflow. |
-| **3. Khatabook (Ledgers)** | Customer Directory, Customer Ledger, Due Reminders, Settlements | Running credit/debit balances ("You Gave" / "You Got"), payment receipts, PDF/WhatsApp statements, FIFO aging & credit limits. |
-| **4. Inventory & Purchases** | Item Catalog, Purchase Bills (Stock-In), Suppliers, Stock Adjustments, Low Stock | SKU master, cost/selling prices, purchase bill restocking (WAC update), supplier payables, damaged/shrinkage adjustments with reason codes. |
-| **5. Daily Close & Reports** | EOD Closing Wizard, Daily Sales Report, EOD Inventory Report, Daily Profit & Expenses, Ledger Aging, GST Summary | Reconcile physical cash & closing stock, record daily opex, generate immutable EOD snapshots, inspect margins & GSTR summaries, export PDF/CSV/Excel. |
-| **6. Audit & Traceability** | Transaction Explorer, Offline Conflict Queue, Activity Audit Log | Search any Transaction ID, Invoice #, or Stock Movement; resolve flagged offline sync conflicts; view immutable who/what/when/where history. |
-| **7. Administration** | Users & Roles, Company Branding, Tax & Invoice Settings, Branches/Devices | Tenant Admin controls for team onboarding, granular RBAC, white-labeling, and billing preferences. |
-| **8. Platform Console** *(SaaS Only)* | Client Directory, Onboarding Wizard, Subscriptions & Quotas, Platform Telemetry | Visible **only** to Software Managers; isolated from tenant operational menus. |
+| **1. Home / Dashboard** | Today's Pulse, Quick Actions | Live sales total, cash vs. credit split, today's profit, low-stock alerts, receivables summary, 1-click "New Sale" & "Add Khata Entry"; Cashier-scoped Dashboard (`CashierWorkspace`). |
+| **2. Point of Sale & Sales** | Quick Sale (POS), Online Orders (`/orders`), Cash Shifts, Sales History, Returns & Credit Notes | Cross-branch barcode/search checkout, Invoice/Slip lookup for pickup orders, storefront order gathering/discounting/invoicing, cash/UPI/credit split, shift float & drawer close, partial/full return/void workflow. |
+| **3. Khatabook (Ledgers)** | Customer Directory, Customer Ledger, Due Reminders, Settlements | Running credit/debit balances ("You Gave" / "You Got"), customer profile edits, `CASH`/`UPI`/`BANK_TRANSFER` payment receipts, PDF/WhatsApp statements, FIFO aging & credit limits. |
+| **4. Inventory & Purchases** | Item Catalog, Stock Movements, Purchase Bills (Stock-In), Suppliers & Settlements | Branch-isolated SKU master (barcode, cess, item image CDN), immutable movement history, multi-line purchase bills (WAC), supplier payable balances & settlements. |
+| **5. Daily Close & Reports** | Sealed EOD Viewer, EOD Closing Wizard, Daily Sales/Profit/Expenses, GST Summary | Reconcile physical cash & closing stock, record `CASH_DRAWER`/`PETTY_CASH`/`BANK_UPI` expenses, inspect sealed EOD snapshots, export EOD PDF/CSV/XLSX + GSTR/Profit CSVs. |
+| **6. Audit & Traceability** | Transaction Explorer, Offline Conflict Queue, Activity Audit Log, WORM Archive | Filter by `entity_type` / `Txn ID`, trigger GCS WORM archival, resolve quarantined offline conflicts, inspect notification receipts & messages. |
+| **7. Administration & Settings** | Users & Roles, Company Branding, Tax & Invoice Settings, Branches, Counter Settings (`/settings`) | Multi-branch creation & branch managers (enforcing platform limits), `TENANT_ADMIN` owner-only creation guard, immediate session revocation, white-labeling + revert snapshot, per-device counter preferences & Cashier 1-day branch lock. |
+| **8. Platform Console & Storefront** | Client Directory (`/platform`) & Nearby Shops (`/shop`) | SaaS Platform Console (`SOFTWARE_MANAGER` tier/slab quotas & consent impersonation) and Customer Hyperlocal Storefront (`/shop` PIN discovery & order tracking). |
 
 ### 3.2 Granular RBAC & Permission Matrix
 Permissions follow the format `<module>:<resource>:<action>` (e.g., `inventory:item:adjust`, `sales:invoice:void`, `expenses:entry:create`, `reports:profit:read`).
@@ -160,7 +160,7 @@ Permissions follow the format `<module>:<resource>:<action>` (e.g., `inventory:i
   * Stored in an **append-only collection** with no update/delete permissions for application service accounts, hash-chained per tenant (`prev_audit_hash`) to detect record deletion as well as tampering, and archived periodically to **GCP Cloud Storage with Object Lock (WORM)**.
 
 ### 5.2 Security & Data Protection
-* **Authentication:** OAuth2 / OIDC compliant JWT access tokens (15-min TTL) + opaque rotating refresh tokens (bound to device fingerprint); Argon2id password hashing; mandatory MFA for Software Managers and Tenant Admins.
+* **Authentication:** OAuth2 / OIDC compliant JWT access tokens (15-min TTL) + opaque rotating refresh tokens (bound to device fingerprint); Argon2id password hashing; explicit workspace setup states (`NO_WORKSPACE`, `PENDING_APPROVAL`, `SUSPENDED`); mandatory TOTP MFA enforcement support for Software Managers and Tenant Admins.
 * **Immediate Revocation & Zero-Trust Authorization:** API Gateway validates token signature *and* checks a low-latency **Revocation & Tenant Status Cache** (invalidated via Pub/Sub on logout, role change, user deactivation, or tenant suspension); every microservice independently enforces RBAC + `tenant_id` (and authorized `branch_ids`) from verified `SecurityContext`—never trusting client-supplied role/tenant fields.
 * **Encryption & Searchable PII:**
   * **In Transit:** TLS 1.3 externally; authenticated service-to-service TLS / IAM OIDC (Cloud Run) or mTLS (Service Mesh).
@@ -220,7 +220,7 @@ flowchart TB
         CACHE["Memorystore Redis (Session Revocation & Tenant Status Cache)"]
         BUS["GCP Pub/Sub (Domain Events)"]
         MDB["MongoDB Atlas via Private Service Connect (Multi-Region Replica Set)"]
-        GCS["Cloud Storage (Logos, PDFs, WORM Audit Archives)"]
+        GCS["Cloud Storage + Cloudflare R2 / Cloud CDN (Media, PDFs, WORM Archives)"]
         KMS["GCP KMS & Secret Manager"]
     end
 
@@ -301,7 +301,7 @@ Before any release goes to production, the following non-negotiable invariants m
 ## 8. Confirmed V1 Scope Baseline (Frozen)
 
 1. **Mobile Framework:** **React Native (Expo / TypeScript)** sharing `@khata/shared-types`, `@khata/theme-tokens`, and `@khata/api-client` with the Next.js Web app.
-2. **Multi-Branch Scope in V1:** **1 default branch per tenant** at onboarding (`branch_id` mandatory on all operational schemas and `SecurityContext` for seamless V2 multi-branch expansion).
-3. **Inventory Costing Default:** **Weighted Average Cost (WAC)** in V1 (FIFO reserved in schema for V2).
+2. **Multi-Branch & Hyperlocal Storefront Scope:** **Multi-branch architecture active** (`branch_id` isolated inventory, branch managers, platform-configurable branch quotas/tier slabs, Cashier 1-day counter branch selection, cross-branch POS/slip lookup) paired with **Hyperlocal Customer Storefront (`/shop` & `/orders`)** for PIN-matched nearby shop ordering (`PAY_ONLINE` / `PAY_ON_DELIVERY`, `DELIVERY` / `PICKUP`).
+3. **Inventory Costing & Media CDN:** **Weighted Average Cost (WAC)** in V1 (FIFO reserved in schema for V2), plus CDN-backed shop/item image uploads (Cloudflare R2 / S3 / GCS Cloud CDN).
 4. **Tax & Localization Scope:** **India GST** (`REGULAR`, `COMPOSITION`, `UNREGISTERED`; HSN, CGST/SGST/IGST/Cess, `int64` paise) with multi-currency-ready schema.
-5. **Offline Mode Depth in V1:** **Full offline POS + Khatabook entry creation** backed by `expo-sqlite`, deterministic background replay, and non-blocking server conflict reconciliation.
+5. **Offline Mode Depth in V1:** **Full offline POS + Khatabook entry creation** backed by `expo-sqlite`, deterministic background replay, and non-blocking local + server conflict reconciliation.

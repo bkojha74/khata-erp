@@ -15,6 +15,7 @@ import { useAuth } from "../../context/AuthContext";
 export default function SalesPage() {
   const { api, session, branding, taxProfile } = useAuth();
   const [sales, setSales] = useState<SaleInvoice[]>([]);
+  const [salesNextCursor, setSalesNextCursor] = useState<string | undefined>(undefined);
   const [conflicts, setConflicts] = useState<OfflineConflict[]>([]);
   const [selectedInvoice, setSelectedInvoice] = useState<SaleInvoice | null>(null);
   const [receiptInvoice, setReceiptInvoice] = useState<SaleInvoice | null>(null);
@@ -36,9 +37,13 @@ export default function SalesPage() {
       return;
     }
     try {
-      const [sRes, cRes] = await Promise.allSettled([api.listSales(dateFilter || undefined), api.listOfflineConflicts()]);
+      const [sRes, cRes] = await Promise.allSettled([
+        api.listSales({ business_date: dateFilter || undefined, limit: 100 }),
+        api.listOfflineConflicts()
+      ]);
       if (sRes.status === "fulfilled") {
         setSales(sRes.value.sales || []);
+        setSalesNextCursor(sRes.value.next_cursor);
       } else {
         setStatusMsg(sRes.reason instanceof Error ? sRes.reason.message : "Failed to load invoices");
       }
@@ -199,6 +204,21 @@ export default function SalesPage() {
             )}
           </tbody>
         </table>
+        {salesNextCursor && (
+          <div style={{ marginTop: 10 }}>
+            <button
+              type="button"
+              className="kh-btn kh-btn-secondary"
+              onClick={async () => {
+                const more = await api.listSales({ business_date: dateFilter || undefined, limit: 100, cursor: salesNextCursor });
+                setSales((prev) => [...prev, ...(more.sales || [])]);
+                setSalesNextCursor(more.next_cursor);
+              }}
+            >
+              Load More Invoices
+            </button>
+          </div>
+        )}
       </div>
 
       {selectedInvoice && (
