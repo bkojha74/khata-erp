@@ -58,7 +58,15 @@ func main() {
 			application.ChannelEmail:    os.Getenv("EMAIL_WEBHOOK_URL"),
 		},
 		BearerToken: os.Getenv("NOTIFICATION_PROVIDER_TOKEN"),
-		Logger:      logger,
+		Twilio: application.TwilioConfig{
+			AccountSID:         os.Getenv("TWILIO_ACCOUNT_SID"),
+			AuthToken:          os.Getenv("TWILIO_AUTH_TOKEN"),
+			FromSMS:            os.Getenv("TWILIO_FROM_NUMBER"),
+			FromWhatsApp:       os.Getenv("TWILIO_WHATSAPP_FROM"),
+			DefaultCountryCode: os.Getenv("TWILIO_DEFAULT_COUNTRY_CODE"),
+			APIBaseURL:         os.Getenv("TWILIO_API_BASE_URL"),
+		},
+		Logger: logger,
 	}
 	svc := application.NewService(repo, sender)
 	if txRunner != nil {

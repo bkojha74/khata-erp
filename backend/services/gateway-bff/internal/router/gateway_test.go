@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -408,5 +409,205 @@ func TestGateway_MarketplaceShopItemsStripsWACCost(t *testing.T) {
 	}
 	if bytes.Contains(rec.Body.Bytes(), []byte("wac_cost_paise")) || !bytes.Contains(rec.Body.Bytes(), []byte("Basmati Rice")) {
 		t.Fatalf("expected wholesale wac_cost_paise stripped from public catalog, got %s", rec.Body.String())
+	}
+}
+
+func TestMarketplace_PhoneOTPVerificationRequiredOnFirstPurchase(t *testing.T) {
+	tm := auth.NewTokenManager([]byte("test-signing-key-32bytes-minimum"))
+	secret := []byte("internal-hmac-secret-32chars-ok!")
+	rev := auth.NewMemoryRevocationChecker()
+	idem := idempotency.NewMemoryStore()
+
+	verifiedPhones := make(map[string]bool)
+	smsSentCount := 0
+
+	iamMock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if strings.HasSuffix(r.URL.Path, "/phone-status") {
+			p := r.URL.Query().Get("phone")
+			list := make([]string, 0, len(verifiedPhones))
+			for vp := range verifiedPhones {
+				list = append(list, vp)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"verified":        verifiedPhones[p],
+				"verified_phones": list,
+			})
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, "/verify-phone") {
+			var body struct {
+				Phone string `json:"phone"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			verifiedPhones[body.Phone] = true
+			list := make([]string, 0, len(verifiedPhones))
+			for vp := range verifiedPhones {
+				list = append(list, vp)
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"verified":        true,
+				"verified_phones": list,
+			})
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer iamMock.Close()
+
+	tenMock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"tenant_id": "ten_01", "tenant_code": "kirana-01", "company_name": "Kirana 01", "status": "ACTIVE",
+		})
+	}))
+	defer tenMock.Close()
+
+	invMock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"items": []map[string]any{{
+				"item_id": "itm_1", "sku": "RICE", "name": "Basmati Rice", "uom": "kg",
+				"selling_price_paise": 10000, "wac_cost_paise": 6500, "current_stock_milli": 50000,
+			}},
+		})
+	}))
+	defer invMock.Close()
+
+	salMock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(map[string]any{"order_id": "ord_1", "order_number": "ORD-001"})
+	}))
+	defer salMock.Close()
+
+	audMock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/internal/v1/notifications/send" {
+			smsSentCount++
+			w.WriteHeader(http.StatusAccepted)
+			_ = json.NewEncoder(w).Encode(map[string]any{"status": "DISPATCHED"})
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer audMock.Close()
+
+	gw, err := router.NewGatewayHandler(router.Config{
+		Env:            "development",
+		TenantURL:      tenMock.URL,
+		IAMURL:         iamMock.URL,
+		InventoryURL:   invMock.URL,
+		SalesURL:       salMock.URL,
+		KhatabookURL:   tenMock.URL,
+		ReportingURL:   tenMock.URL,
+		AuditURL:       audMock.URL,
+		InternalSecret: secret,
+	}, tm, rev, idem)
+	if err != nil {
+		t.Fatalf("gateway init: %v", err)
+	}
+
+	custTok, err := tm.Sign(auth.Claims{
+		Subject:     "usr_cust1",
+		TenantID:    "marketplace",
+		TenantCode:  "marketplace",
+		RoleName:    "CUSTOMER",
+		Permissions: []string{"customer:shop"},
+		IssuedAt:    time.Now().Unix(),
+		ExpiresAt:   time.Now().Add(time.Hour).Unix(),
+	})
+	if err != nil {
+		t.Fatalf("sign token: %v", err)
+	}
+
+	orderPayload := map[string]any{
+		"tenant_code":      "kirana-01",
+		"customer_name":    "Raj",
+		"customer_phone":   "9876543210",
+		"delivery_address": "12 MG Road",
+		"fulfillment_type": "DELIVERY",
+		"payment_method":   "PAY_ON_DELIVERY",
+		"items":            []map[string]any{{"item_id": "itm_1", "qty_milli": 1000}},
+	}
+	doOrder := func(payload map[string]any) *httptest.ResponseRecorder {
+		raw, _ := json.Marshal(payload)
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/marketplace/orders", bytes.NewReader(raw))
+		req.Header.Set("Authorization", "Bearer "+custTok)
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		gw.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 1. First purchase with unverified phone must be blocked with 403 PHONE_VERIFICATION_REQUIRED.
+	rec1 := doOrder(orderPayload)
+	if rec1.Code != http.StatusForbidden || !strings.Contains(rec1.Body.String(), "PHONE_VERIFICATION_REQUIRED") {
+		t.Fatalf("expected 403 PHONE_VERIFICATION_REQUIRED, got %d body=%s", rec1.Code, rec1.Body.String())
+	}
+
+	// 2. Request OTP (receives dev_otp in non-production & dispatches SMS via audit-service).
+	sendBody, _ := json.Marshal(map[string]string{"phone": "9876543210"})
+	sendReq := httptest.NewRequest(http.MethodPost, "/api/v1/marketplace/phone-otp/send", bytes.NewReader(sendBody))
+	sendReq.Header.Set("Authorization", "Bearer "+custTok)
+	sendRec := httptest.NewRecorder()
+	gw.ServeHTTP(sendRec, sendReq)
+	if sendRec.Code != http.StatusOK || smsSentCount != 1 {
+		t.Fatalf("expected OTP send 200 & smsSentCount=1, got code=%d sms=%d body=%s", sendRec.Code, smsSentCount, sendRec.Body.String())
+	}
+	var sentResp struct {
+		Sent   bool   `json:"sent"`
+		DevOTP string `json:"dev_otp"`
+	}
+	_ = json.Unmarshal(sendRec.Body.Bytes(), &sentResp)
+	if !sentResp.Sent || len(sentResp.DevOTP) != 6 {
+		t.Fatalf("expected 6-digit dev_otp in development, got %+v", sentResp)
+	}
+
+	// 3. Wrong OTP fails with 401.
+	badBody, _ := json.Marshal(map[string]string{"phone": "9876543210", "otp": "000000"})
+	badReq := httptest.NewRequest(http.MethodPost, "/api/v1/marketplace/phone-otp/verify", bytes.NewReader(badBody))
+	badReq.Header.Set("Authorization", "Bearer "+custTok)
+	badRec := httptest.NewRecorder()
+	gw.ServeHTTP(badRec, badReq)
+	if badRec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for wrong OTP, got %d body=%s", badRec.Code, badRec.Body.String())
+	}
+
+	// 4. Correct OTP marks phone verified via IAM.
+	verBody, _ := json.Marshal(map[string]string{"phone": "9876543210", "otp": sentResp.DevOTP})
+	verReq := httptest.NewRequest(http.MethodPost, "/api/v1/marketplace/phone-otp/verify", bytes.NewReader(verBody))
+	verReq.Header.Set("Authorization", "Bearer "+custTok)
+	verRec := httptest.NewRecorder()
+	gw.ServeHTTP(verRec, verReq)
+	if verRec.Code != http.StatusOK || !verifiedPhones["9876543210"] {
+		t.Fatalf("expected OTP verify 200, got %d body=%s", verRec.Code, verRec.Body.String())
+	}
+
+	// 5. Repeat order with verified phone succeeds (201 Created) without OTP again.
+	rec2 := doOrder(orderPayload)
+	if rec2.Code != http.StatusCreated {
+		t.Fatalf("expected verified phone order to succeed (201), got %d body=%s", rec2.Code, rec2.Body.String())
+	}
+
+	// 6. Changing to a brand-new unverified phone requires OTP verification again.
+	orderPayload["customer_phone"] = "9123456789"
+	rec3 := doOrder(orderPayload)
+	if rec3.Code != http.StatusForbidden || !strings.Contains(rec3.Body.String(), "PHONE_VERIFICATION_REQUIRED") {
+		t.Fatalf("expected new unverified phone to require OTP (403), got %d body=%s", rec3.Code, rec3.Body.String())
+	}
+
+	// 7. Production mode must never expose dev_otp in JSON response.
+	prodGw, _ := router.NewGatewayHandler(router.Config{
+		Env: "production", TenantURL: tenMock.URL, IAMURL: iamMock.URL, InventoryURL: invMock.URL,
+		SalesURL: salMock.URL, KhatabookURL: tenMock.URL, ReportingURL: tenMock.URL, AuditURL: audMock.URL,
+		InternalSecret: secret,
+	}, tm, rev, idem)
+	prodSendBody, _ := json.Marshal(map[string]string{"phone": "9123456789"})
+	prodReq := httptest.NewRequest(http.MethodPost, "/api/v1/marketplace/phone-otp/send", bytes.NewReader(prodSendBody))
+	prodReq.Header.Set("Authorization", "Bearer "+custTok)
+	prodRec := httptest.NewRecorder()
+	prodGw.ServeHTTP(prodRec, prodReq)
+	if prodRec.Code != http.StatusOK || strings.Contains(prodRec.Body.String(), "dev_otp") {
+		t.Fatalf("production mode must not expose dev_otp, got %d body=%s", prodRec.Code, prodRec.Body.String())
 	}
 }

@@ -60,6 +60,52 @@ func PhoneSearchTokens(key []byte, phone string) []string {
 	return out
 }
 
+// NormalizePhone extracts phone digits while preserving a leading '+' country prefix.
+func NormalizePhone(raw string) (string, string) {
+	trimmed := strings.TrimSpace(raw)
+	hasPlus := strings.HasPrefix(trimmed, "+")
+	var b strings.Builder
+	for _, r := range trimmed {
+		if r >= '0' && r <= '9' {
+			b.WriteRune(r)
+		}
+	}
+	digits := b.String()
+	if digits == "" {
+		return "", ""
+	}
+	if hasPlus {
+		return "+" + digits, digits
+	}
+	return digits, digits
+}
+
+// ValidatePhone validates and normalizes a phone number (8 to 15 digits).
+func ValidatePhone(raw string) (string, error) {
+	norm, digits := NormalizePhone(raw)
+	if len(digits) < 8 || len(digits) > 15 {
+		return "", errors.New("valid 8 to 15 digit phone number is required")
+	}
+	return norm, nil
+}
+
+// PhonesMatch reports whether two phone numbers refer to the same number
+// (comparing full digits or trailing 10-digit subscriber number when both are >= 10 digits).
+func PhonesMatch(a, b string) bool {
+	_, da := NormalizePhone(a)
+	_, db := NormalizePhone(b)
+	if da == "" || db == "" {
+		return false
+	}
+	if da == db {
+		return true
+	}
+	if len(da) >= 10 && len(db) >= 10 && da[len(da)-10:] == db[len(db)-10:] {
+		return true
+	}
+	return false
+}
+
 const (
 	AlgAES256GCM         = "AES-256-GCM"
 	AlgChaCha20Poly1305  = "CHACHA20-POLY1305"

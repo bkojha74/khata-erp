@@ -62,6 +62,7 @@ func main() {
 	}
 
 	handler, err := router.NewGatewayHandler(router.Config{
+		Env:            secrets.Env,
 		TenantURL:      envOr("TENANT_SERVICE_URL", "http://localhost:8081"),
 		IAMURL:         envOr("IAM_SERVICE_URL", "http://localhost:8082"),
 		InventoryURL:   envOr("INVENTORY_SERVICE_URL", "http://localhost:8083"),
@@ -69,9 +70,11 @@ func main() {
 		KhatabookURL:   envOr("KHATABOOK_SERVICE_URL", "http://localhost:8085"),
 		ReportingURL:   envOr("REPORTING_SERVICE_URL", "http://localhost:8086"),
 		AuditURL:       envOr("AUDIT_SERVICE_URL", "http://localhost:8087"),
+		OTPChannel:     envOr("OTP_DELIVERY_CHANNEL", "SMS"),
 		AllowedOrigins: os.Getenv("ALLOWED_ORIGINS"),
 		InternalSecret: secrets.InternalAuthSecret,
 		Limiter:        ratelimit.NewLimiter(rlCfg),
+		CacheStore:     cacheStore,
 	}, tm, rev, idemStore)
 	if err != nil {
 		logger.Error("failed to initialize gateway router", "error", err)

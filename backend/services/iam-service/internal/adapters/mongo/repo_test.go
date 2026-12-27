@@ -17,19 +17,20 @@ func TestRepoEncryption_UserAndMembership(t *testing.T) {
 	r := &Repo{blindKey: key, cipher: c}
 
 	orig := domain.User{
-		UserID:     "usr_1",
-		Name:       "Ravi Verma",
-		Email:      "ravi@sharma.in",
-		Phone:      "+919876543210",
-		PostalCode: "400001",
-		City:       "Mumbai",
-		Address:    "12 MG Road, Fort",
+		UserID:         "usr_1",
+		Name:           "Ravi Verma",
+		Email:          "ravi@sharma.in",
+		Phone:          "+919876543210",
+		VerifiedPhones: []string{"+919876543210"},
+		PostalCode:     "400001",
+		City:           "Mumbai",
+		Address:        "12 MG Road, Fort",
 	}
 	enc, err := r.encryptUser(orig)
 	if err != nil {
 		t.Fatalf("encryptUser error: %v", err)
 	}
-	for _, val := range []string{enc.Name, enc.Email, enc.Phone, enc.PostalCode, enc.City, enc.Address} {
+	for _, val := range []string{enc.Name, enc.Email, enc.Phone, enc.VerifiedPhones[0], enc.PostalCode, enc.City, enc.Address} {
 		if !strings.HasPrefix(val, "enc:chacha20-poly1305:v1:") {
 			t.Fatalf("expected encrypted field prefix, got %q", val)
 		}
@@ -42,6 +43,7 @@ func TestRepoEncryption_UserAndMembership(t *testing.T) {
 		t.Fatalf("decryptUser error: %v", err)
 	}
 	if enc.Name != orig.Name || enc.Email != orig.Email || enc.Phone != orig.Phone ||
+		len(enc.VerifiedPhones) != 1 || enc.VerifiedPhones[0] != orig.VerifiedPhones[0] ||
 		enc.PostalCode != orig.PostalCode || enc.City != orig.City || enc.Address != orig.Address {
 		t.Fatalf("decrypted user mismatch: got %+v want %+v", enc, orig)
 	}

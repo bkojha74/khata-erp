@@ -111,3 +111,33 @@ variable "data_encryption_algorithm" {
   type        = string
   default     = "AES-256-GCM"
 }
+
+variable "otp_delivery_channel" {
+  description = "Marketplace phone OTP delivery channel (SMS or WHATSAPP)"
+  type        = string
+  default     = "SMS"
+}
+
+variable "twilio_account_sid" {
+  description = "Optional Twilio Account SID for direct SMS/WhatsApp dispatch"
+  type        = string
+  default     = ""
+}
+
+variable "twilio_from_number" {
+  description = "Optional Twilio E.164 SMS sender number (e.g. +14155551234)"
+  type        = string
+  default     = ""
+}
+
+variable "twilio_whatsapp_from" {
+  description = "Optional Twilio WhatsApp sender (e.g. whatsapp:+14155238886)"
+  type        = string
+  default     = ""
+}
+
+variable "twilio_auth_token_secret" {
+  description = "Optional Secret Manager secret ID holding TWILIO_AUTH_TOKEN"
+  type        = string
+  default     = ""
+}

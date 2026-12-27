@@ -64,11 +64,34 @@ func (r *Repo) encryptUser(u domain.User) (domain.User, error) {
 	if err := r.cipher.EncryptFields(&u.Name, &u.Email, &u.Phone, &u.PostalCode, &u.City, &u.Address, &u.MFASecretEnc); err != nil {
 		return domain.User{}, err
 	}
+	if len(u.VerifiedPhones) > 0 && r.cipher != nil && r.cipher.Enabled() {
+		vp := make([]string, len(u.VerifiedPhones))
+		for i, p := range u.VerifiedPhones {
+			encP, err := r.cipher.EncryptString(p)
+			if err != nil {
+				return domain.User{}, err
+			}
+			vp[i] = encP
+		}
+		u.VerifiedPhones = vp
+	}
 	return u, nil
 }
 
 func (r *Repo) decryptUser(u *domain.User) error {
-	return r.cipher.DecryptFields(&u.Name, &u.Email, &u.Phone, &u.PostalCode, &u.City, &u.Address, &u.MFASecretEnc)
+	if err := r.cipher.DecryptFields(&u.Name, &u.Email, &u.Phone, &u.PostalCode, &u.City, &u.Address, &u.MFASecretEnc); err != nil {
+		return err
+	}
+	if len(u.VerifiedPhones) > 0 && r.cipher != nil && r.cipher.Enabled() {
+		for i := range u.VerifiedPhones {
+			decP, err := r.cipher.DecryptString(u.VerifiedPhones[i])
+			if err != nil {
+				return err
+			}
+			u.VerifiedPhones[i] = decP
+		}
+	}
+	return nil
 }
 
 func (r *Repo) encryptMembership(m domain.TenantMembership) (domain.TenantMembership, error) {

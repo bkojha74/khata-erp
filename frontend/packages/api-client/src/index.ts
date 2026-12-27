@@ -325,6 +325,31 @@ export class ErpApiClient {
     );
   }
 
+  getMarketplacePhoneStatus(phone: string) {
+    const qs = new URLSearchParams({ phone });
+    return this.get<{ verified: boolean; verified_phones?: string[] }>(
+      `/api/v1/marketplace/phone-status?${qs.toString()}`,
+      { skipAuthRefresh: true }
+    );
+  }
+
+  sendMarketplacePhoneOTP(phone: string) {
+    return this.mutate<
+      { phone: string },
+      { sent: boolean; phone: string; expires_in_seconds: number; dev_otp?: string }
+    >("/api/v1/marketplace/phone-otp/send", { phone }, "", "POST", { skipAuthRefresh: true });
+  }
+
+  verifyMarketplacePhoneOTP(phone: string, otp: string) {
+    return this.mutate<{ phone: string; otp: string }, { verified: boolean; phone: string; verified_phones?: string[] }>(
+      "/api/v1/marketplace/phone-otp/verify",
+      { phone, otp },
+      "",
+      "POST",
+      { skipAuthRefresh: true }
+    );
+  }
+
   placeMarketplaceOrder(
     body: {
       tenant_code: string;
@@ -337,6 +362,7 @@ export class ErpApiClient {
       fulfillment_type: "DELIVERY" | "PICKUP";
       payment_method: "PAY_ONLINE" | "PAY_ON_DELIVERY";
       online_payment_ref?: string;
+      otp?: string;
       items: { item_id: string; qty_milli: number }[];
     },
     idempotencyKey: string

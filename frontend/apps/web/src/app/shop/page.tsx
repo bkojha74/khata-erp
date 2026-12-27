@@ -9,6 +9,7 @@ import {
   formatMilliQty,
   formatPaiseINR,
   generateIdempotencyKey,
+  phonesMatch,
   type CustomerOrder,
   type PublicShopItem,
   type PublicShopSummary
@@ -35,7 +36,7 @@ const STATUS_BADGES: Record<string, { label: string; bg: string; fg: string }> =
 
 export default function CustomerShopPage() {
   const router = useRouter();
-  const { api, session, authReady, logout } = useAuth();
+  const { api, session, setSession, authReady, logout } = useAuth();
   const [tab, setTab] = useState<"browse" | "orders">("browse");
   const [postalFilter, setPostalFilter] = useState("");
   const [shopSearch, setShopSearch] = useState("");
@@ -56,6 +57,11 @@ export default function CustomerShopPage() {
   const [customerName, setCustomerName] = useState("");
   const [customerPhone, setCustomerPhone] = useState("");
   const [deliveryAddress, setDeliveryAddress] = useState("");
+  const [verifiedPhones, setVerifiedPhones] = useState<string[]>([]);
+  const [otpPanelOpen, setOtpPanelOpen] = useState(false);
+  const [otpInput, setOtpInput] = useState("");
+  const [otpBusy, setOtpBusy] = useState(false);
+  const [otpHint, setOtpHint] = useState("");
   const [placing, setPlacing] = useState(false);
   const [msg, setMsg] = useState("");
 
@@ -70,6 +76,9 @@ export default function CustomerShopPage() {
     if (session.user_postal_code && !postalFilter) setPostalFilter(session.user_postal_code);
     if (session.user_name && !customerName) setCustomerName(session.user_name);
     if (session.user_phone && !customerPhone) setCustomerPhone(session.user_phone);
+    if (session.user_verified_phones?.length) {
+      setVerifiedPhones((prev) => (prev.length > 0 ? prev : session.user_verified_phones || []));
+    }
     if ((session.user_address || session.user_city) && !deliveryAddress) {
       setDeliveryAddress(session.user_address || [session.user_city, session.user_postal_code].filter(Boolean).join(", "));
     }
@@ -160,9 +169,92 @@ export default function CustomerShopPage() {
     );
   }, [shopItems, itemQuery]);
 
+  const isCurrentPhoneVerified = useMemo(
+    () => verifiedPhones.some((vp) => phonesMatch(vp, customerPhone)),
+    [verifiedPhones, customerPhone]
+  );
+
+  useEffect(() => {
+    if (!authReady || !session?.access_token) return;
+    const digits = customerPhone.replace(/\D/g, "");
+    if (digits.length < 8) return;
+    const timer = window.setTimeout(() => {
+      void api
+        .getMarketplacePhoneStatus(customerPhone)
+        .then((res) => {
+          if (res.verified_phones) {
+            setVerifiedPhones(res.verified_phones);
+          }
+        })
+        .catch(() => {
+          // ignore offline/transient check error
+        });
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [authReady, session, customerPhone, api]);
+
+  async function requestPhoneOtp() {
+    const digits = customerPhone.replace(/\D/g, "");
+    if (digits.length < 8 || digits.length > 15) {
+      setMsg("Please enter a valid 8 to 15 digit phone number first.");
+      return;
+    }
+    setOtpBusy(true);
+    setMsg("");
+    try {
+      const res = await api.sendMarketplacePhoneOTP(customerPhone.trim());
+      setOtpPanelOpen(true);
+      setOtpInput("");
+      setOtpHint(
+        res.dev_otp
+          ? `OTP sent via SMS to ${res.phone}. (Dev OTP: ${res.dev_otp})`
+          : `OTP sent via SMS to ${res.phone}. Enter the 6-digit code below.`
+      );
+    } catch (err) {
+      setMsg(err instanceof Error ? err.message : "Failed to send OTP");
+    } finally {
+      setOtpBusy(false);
+    }
+  }
+
+  async function confirmPhoneOtp() {
+    if (!otpInput.trim()) {
+      setMsg("Please enter the 6-digit OTP.");
+      return;
+    }
+    setOtpBusy(true);
+    setMsg("");
+    try {
+      const res = await api.verifyMarketplacePhoneOTP(customerPhone.trim(), otpInput.trim());
+      const nextVerified = res.verified_phones || [res.phone];
+      setVerifiedPhones(nextVerified);
+      if (session) {
+        setSession({ ...session, user_verified_phones: nextVerified });
+      }
+      setOtpPanelOpen(false);
+      setOtpInput("");
+      setOtpHint("");
+      setMsg(`Phone ${res.phone} verified! You can now place your order.`);
+    } catch (err) {
+      setMsg(err instanceof Error ? err.message : "OTP verification failed");
+    } finally {
+      setOtpBusy(false);
+    }
+  }
+
   async function handlePlaceOrder(e: React.FormEvent) {
     e.preventDefault();
     if (!selectedShop || cart.length === 0) return;
+    const phoneDigits = customerPhone.replace(/\D/g, "");
+    if (phoneDigits.length < 8 || phoneDigits.length > 15) {
+      setMsg("Please enter a valid 8 to 15 digit phone number.");
+      return;
+    }
+    if (!isCurrentPhoneVerified) {
+      await requestPhoneOtp();
+      setMsg("First-time order with this phone requires OTP verification. Enter the OTP below to verify your number.");
+      return;
+    }
     if (fulfillmentType === "DELIVERY" && !deliveryAddress.trim()) {
       setMsg("Please enter a doorstep delivery address.");
       return;
@@ -175,7 +267,7 @@ export default function CustomerShopPage() {
           tenant_code: selectedShop.tenant_code,
           branch_id: cart[0]?.item.branch_id || selectedShop.branches[0]?.branch_id,
           customer_name: customerName.trim() || session?.user_email || "Customer",
-          customer_phone: customerPhone.trim() || "0000000000",
+          customer_phone: customerPhone.trim(),
           customer_email: session?.user_email,
           postal_code: postalFilter.trim() || undefined,
           delivery_address: fulfillmentType === "DELIVERY" ? deliveryAddress.trim() : "Customer Counter Pickup",
@@ -192,7 +284,12 @@ export default function CustomerShopPage() {
       setTab("orders");
       void loadOrders();
     } catch (err) {
-      setMsg(err instanceof Error ? err.message : "Failed to place order");
+      const errText = err instanceof Error ? err.message : "Failed to place order";
+      if (errText.includes("PHONE_VERIFICATION_REQUIRED")) {
+        await requestPhoneOtp();
+      } else {
+        setMsg(errText);
+      }
     } finally {
       setPlacing(false);
     }
@@ -562,10 +659,92 @@ export default function CustomerShopPage() {
                       <input className="kh-input" value={customerName} onChange={(e) => setCustomerName(e.target.value)} required />
                     </div>
                     <div>
-                      <label style={{ fontSize: 11, fontWeight: 600 }}>Phone *</label>
-                      <input className="kh-input" value={customerPhone} onChange={(e) => setCustomerPhone(e.target.value)} required />
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 2 }}>
+                        <label style={{ fontSize: 11, fontWeight: 600 }}>Phone *</label>
+                        {customerPhone.replace(/\D/g, "").length >= 8 && (
+                          <span
+                            className="kh-badge"
+                            style={{
+                              fontSize: 10,
+                              background: isCurrentPhoneVerified ? "#DCFCE7" : "#FEF3C7",
+                              color: isCurrentPhoneVerified ? "#166534" : "#92400E"
+                            }}
+                          >
+                            {isCurrentPhoneVerified ? "✓ Verified" : "OTP Required"}
+                          </span>
+                        )}
+                      </div>
+                      <div style={{ display: "flex", gap: 6 }}>
+                        <input
+                          className="kh-input"
+                          placeholder="e.g. 9876543210"
+                          value={customerPhone}
+                          onChange={(e) => {
+                            setCustomerPhone(e.target.value);
+                            setOtpPanelOpen(false);
+                            setOtpHint("");
+                          }}
+                          required
+                        />
+                        {!isCurrentPhoneVerified && (
+                          <button
+                            type="button"
+                            className="kh-btn kh-btn-secondary"
+                            style={{ whiteSpace: "nowrap" }}
+                            disabled={otpBusy}
+                            onClick={() => void requestPhoneOtp()}
+                          >
+                            {otpBusy ? "Sending..." : otpPanelOpen ? "Resend OTP" : "Verify OTP"}
+                          </button>
+                        )}
+                      </div>
                     </div>
                   </div>
+
+                  {otpPanelOpen && !isCurrentPhoneVerified && (
+                    <div
+                      style={{
+                        padding: 12,
+                        borderRadius: 8,
+                        background: "#FFFBEB",
+                        border: "1px solid #FDE68A",
+                        display: "grid",
+                        gap: 8
+                      }}
+                    >
+                      <div style={{ fontSize: 12, fontWeight: 700, color: "#92400E" }}>
+                        Verify Phone Number (First-Time Order Security)
+                      </div>
+                      {otpHint && <div style={{ fontSize: 12, color: "#78350F" }}>{otpHint}</div>}
+                      <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+                        <input
+                          className="kh-input"
+                          style={{ maxWidth: 180, letterSpacing: 3, fontWeight: 700 }}
+                          inputMode="numeric"
+                          maxLength={6}
+                          placeholder="6-digit OTP"
+                          value={otpInput}
+                          onChange={(e) => setOtpInput(e.target.value.replace(/\D/g, ""))}
+                        />
+                        <button
+                          type="button"
+                          className="kh-btn"
+                          disabled={otpBusy || otpInput.length < 4}
+                          onClick={() => void confirmPhoneOtp()}
+                        >
+                          {otpBusy ? "Verifying..." : "Confirm OTP"}
+                        </button>
+                        <button
+                          type="button"
+                          className="kh-btn kh-btn-secondary"
+                          disabled={otpBusy}
+                          onClick={() => void requestPhoneOtp()}
+                        >
+                          Resend
+                        </button>
+                      </div>
+                    </div>
+                  )}
 
                   {fulfillmentType === "DELIVERY" && (
                     <div>

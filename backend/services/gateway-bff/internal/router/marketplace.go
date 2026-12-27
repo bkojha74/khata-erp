@@ -1,8 +1,15 @@
 package router
 
 import (
+	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"math"
+	"math/big"
 	"net/http"
 	"net/url"
 	"strings"
@@ -184,17 +191,303 @@ func estimateLineTotalPaise(it inventoryItemRaw, qtyMilli, offerDisc int64) int6
 	return net + tax
 }
 
+const (
+	phoneOTPTtl          = 5 * time.Minute
+	phoneOTPRetrySeconds = 15
+	phoneOTPMaxAttempts  = 5
+)
+
+type storedPhoneOTP struct {
+	Hash         []byte `json:"hash"`
+	AttemptsLeft int    `json:"attempts_left"`
+	SentAtUnix   int64  `json:"sent_at_unix"`
+}
+
+func verifyCustomerBearer(r *http.Request, tm *auth.TokenManager) (auth.Claims, error) {
+	rawAuth := strings.TrimSpace(r.Header.Get("Authorization"))
+	if !strings.HasPrefix(strings.ToLower(rawAuth), "bearer ") {
+		return auth.Claims{}, errors.New("sign in required")
+	}
+	claims, err := tm.Verify(strings.TrimSpace(rawAuth[7:]))
+	if err != nil || claims.Subject == "" {
+		return auth.Claims{}, errors.New("invalid or expired token")
+	}
+	return claims, nil
+}
+
+func phoneOTPKey(userID, normPhone string) string {
+	_, digits := auth.NormalizePhone(normPhone)
+	return "mp:phone_otp:" + userID + ":" + digits
+}
+
+func hashOTP(userID, normPhone, otp string) []byte {
+	_, digits := auth.NormalizePhone(normPhone)
+	sum := sha256.Sum256([]byte(userID + ":" + digits + ":" + strings.TrimSpace(otp)))
+	return sum[:]
+}
+
+func generateNumericOTP() (string, error) {
+	n, err := rand.Int(rand.Reader, big.NewInt(900000))
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%06d", 100000+n.Int64()), nil
+}
+
+func checkIAMPhoneVerified(ctx context.Context, client *http.Client, cfg Config, userID, phone string) (bool, []string, int, []byte, error) {
+	iamBase := strings.TrimRight(cfg.IAMURL, "/")
+	sc := tenant.SecurityContext{
+		TenantID:     "marketplace",
+		TenantCode:   "marketplace",
+		ActorID:      userID,
+		PlatformRole: "SOFTWARE_MANAGER",
+		RoleName:     "CUSTOMER",
+		Permissions:  map[string]struct{}{"customer:shop": {}},
+	}
+	target := iamBase + "/internal/v1/iam/users/" + url.PathEscape(userID) + "/phone-status?phone=" + url.QueryEscape(phone)
+	code, body, err := callServiceJSON(ctx, client, http.MethodGet, target, nil, &sc, cfg.InternalSecret)
+	if err != nil || code >= 300 {
+		return false, nil, code, body, err
+	}
+	var res struct {
+		Verified       bool     `json:"verified"`
+		VerifiedPhones []string `json:"verified_phones"`
+	}
+	_ = json.Unmarshal(body, &res)
+	return res.Verified, res.VerifiedPhones, code, body, nil
+}
+
+func markIAMPhoneVerified(ctx context.Context, client *http.Client, cfg Config, userID, phone string) ([]string, int, []byte, error) {
+	iamBase := strings.TrimRight(cfg.IAMURL, "/")
+	sc := tenant.SecurityContext{
+		TenantID:     "marketplace",
+		TenantCode:   "marketplace",
+		ActorID:      userID,
+		PlatformRole: "SOFTWARE_MANAGER",
+		RoleName:     "CUSTOMER",
+		Permissions:  map[string]struct{}{"customer:shop": {}},
+	}
+	target := iamBase + "/internal/v1/iam/users/" + url.PathEscape(userID) + "/verify-phone"
+	code, body, err := callServiceJSON(ctx, client, http.MethodPost, target, map[string]string{"phone": phone}, &sc, cfg.InternalSecret)
+	if err != nil || code >= 300 {
+		return nil, code, body, err
+	}
+	var res struct {
+		Verified       bool     `json:"verified"`
+		VerifiedPhones []string `json:"verified_phones"`
+	}
+	_ = json.Unmarshal(body, &res)
+	return res.VerifiedPhones, code, body, nil
+}
+
+func verifyPhoneOTPChallenge(ctx context.Context, client *http.Client, cfg Config, userID, normPhone, otp string) ([]string, int, string) {
+	otp = strings.TrimSpace(otp)
+	if len(otp) < 4 {
+		return nil, http.StatusBadRequest, "valid 6-digit OTP is required"
+	}
+	key := phoneOTPKey(userID, normPhone)
+	raw, err := cfg.CacheStore.Get(ctx, key)
+	if err != nil || len(raw) == 0 {
+		return nil, http.StatusBadRequest, "OTP expired or not requested; please request a new OTP"
+	}
+	var challenge storedPhoneOTP
+	if err := json.Unmarshal(raw, &challenge); err != nil {
+		return nil, http.StatusBadRequest, "invalid OTP session; please request a new OTP"
+	}
+	if challenge.AttemptsLeft <= 0 {
+		_ = cfg.CacheStore.Delete(ctx, key)
+		return nil, http.StatusTooManyRequests, "too many incorrect OTP attempts; please request a new OTP"
+	}
+	expected := hashOTP(userID, normPhone, otp)
+	if !hmac.Equal(challenge.Hash, expected) {
+		challenge.AttemptsLeft--
+		if challenge.AttemptsLeft <= 0 {
+			_ = cfg.CacheStore.Delete(ctx, key)
+			return nil, http.StatusTooManyRequests, "incorrect OTP; max attempts exceeded, please request a new OTP"
+		}
+		if updated, mErr := json.Marshal(challenge); mErr == nil {
+			_ = cfg.CacheStore.Set(ctx, key, updated, phoneOTPTtl)
+		}
+		return nil, http.StatusUnauthorized, fmt.Sprintf("incorrect OTP (%d attempts remaining)", challenge.AttemptsLeft)
+	}
+	_ = cfg.CacheStore.Delete(ctx, key)
+	phones, code, body, mErr := markIAMPhoneVerified(ctx, client, cfg, userID, normPhone)
+	if mErr != nil || code >= 300 {
+		msg := "failed to verify phone"
+		if len(body) > 0 {
+			msg = string(body)
+		}
+		if code == 0 {
+			code = http.StatusBadGateway
+		}
+		return nil, code, msg
+	}
+	return phones, http.StatusOK, ""
+}
+
+func handleMarketplacePhoneStatus(cfg Config, tm *auth.TokenManager) http.HandlerFunc {
+	client := httpx.NewCloudRunClient(8 * time.Second)
+	return func(w http.ResponseWriter, r *http.Request) {
+		claims, err := verifyCustomerBearer(r, tm)
+		if err != nil {
+			http.Error(w, `{"code":"UNAUTHORIZED","message":"`+err.Error()+`"}`, http.StatusUnauthorized)
+			return
+		}
+		phone := strings.TrimSpace(r.URL.Query().Get("phone"))
+		verified, phones, code, body, err := checkIAMPhoneVerified(r.Context(), client, cfg, claims.Subject, phone)
+		if err != nil || code >= 300 {
+			forwardError(w, code, body, err)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"verified":        verified,
+			"verified_phones": phones,
+		})
+	}
+}
+
+func handleMarketplaceSendPhoneOTP(cfg Config, tm *auth.TokenManager) http.HandlerFunc {
+	client := httpx.NewCloudRunClient(8 * time.Second)
+	return func(w http.ResponseWriter, r *http.Request) {
+		claims, err := verifyCustomerBearer(r, tm)
+		if err != nil {
+			http.Error(w, `{"code":"UNAUTHORIZED","message":"`+err.Error()+`"}`, http.StatusUnauthorized)
+			return
+		}
+		var body struct {
+			Phone string `json:"phone"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			http.Error(w, `{"code":"BAD_REQUEST","message":"invalid json"}`, http.StatusBadRequest)
+			return
+		}
+		normPhone, vErr := auth.ValidatePhone(body.Phone)
+		if vErr != nil {
+			http.Error(w, `{"code":"VALIDATION_ERROR","message":"`+vErr.Error()+`"}`, http.StatusBadRequest)
+			return
+		}
+
+		// Check cooldown to avoid SMS flooding.
+		key := phoneOTPKey(claims.Subject, normPhone)
+		if existingRaw, gErr := cfg.CacheStore.Get(r.Context(), key); gErr == nil && len(existingRaw) > 0 {
+			var existing storedPhoneOTP
+			if json.Unmarshal(existingRaw, &existing) == nil && time.Now().Unix()-existing.SentAtUnix < phoneOTPRetrySeconds {
+				waitSec := phoneOTPRetrySeconds - (time.Now().Unix() - existing.SentAtUnix)
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusTooManyRequests)
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"code":    "RATE_LIMITED",
+					"message": fmt.Sprintf("Please wait %d seconds before requesting another OTP.", waitSec),
+				})
+				return
+			}
+		}
+
+		otp, err := generateNumericOTP()
+		if err != nil {
+			http.Error(w, `{"code":"INTERNAL_ERROR","message":"failed to generate OTP"}`, http.StatusInternalServerError)
+			return
+		}
+		payload, err := json.Marshal(storedPhoneOTP{
+			Hash:         hashOTP(claims.Subject, normPhone, otp),
+			AttemptsLeft: phoneOTPMaxAttempts,
+			SentAtUnix:   time.Now().Unix(),
+		})
+		if err != nil {
+			http.Error(w, `{"code":"INTERNAL_ERROR"}`, http.StatusInternalServerError)
+			return
+		}
+		if err := cfg.CacheStore.Set(r.Context(), key, payload, phoneOTPTtl); err != nil {
+			http.Error(w, `{"code":"INTERNAL_ERROR","message":"failed to persist OTP challenge"}`, http.StatusInternalServerError)
+			return
+		}
+
+		otpChannel := strings.ToUpper(strings.TrimSpace(cfg.OTPChannel))
+		if otpChannel != "WHATSAPP" {
+			otpChannel = "SMS"
+		}
+
+		if audBase := strings.TrimRight(cfg.AuditURL, "/"); audBase != "" {
+			audCtx := tenant.SecurityContext{
+				TenantID:    "marketplace",
+				TenantCode:  "marketplace",
+				ActorID:     claims.Subject,
+				RoleName:    "CUSTOMER",
+				Permissions: map[string]struct{}{"customer:shop": {}},
+			}
+			nCode, nBody, nErr := callServiceJSON(r.Context(), client, http.MethodPost, audBase+"/internal/v1/notifications/send", map[string]any{
+				"channel":     otpChannel,
+				"recipient":   normPhone,
+				"customer_id": claims.Subject,
+				"message":     fmt.Sprintf("Your Khata-ERP verification OTP is %s. Valid for 5 minutes.", otp),
+			}, &audCtx, cfg.InternalSecret)
+			if strings.EqualFold(strings.TrimSpace(cfg.Env), "production") && (nErr != nil || nCode >= 300) {
+				forwardError(w, nCode, nBody, nErr)
+				return
+			}
+		}
+
+		resp := map[string]any{
+			"sent":               true,
+			"phone":              normPhone,
+			"channel":            otpChannel,
+			"expires_in_seconds": int(phoneOTPTtl.Seconds()),
+		}
+		if !strings.EqualFold(strings.TrimSpace(cfg.Env), "production") {
+			resp["dev_otp"] = otp
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(resp)
+	}
+}
+
+func handleMarketplaceVerifyPhoneOTP(cfg Config, tm *auth.TokenManager) http.HandlerFunc {
+	client := httpx.NewCloudRunClient(8 * time.Second)
+	return func(w http.ResponseWriter, r *http.Request) {
+		claims, err := verifyCustomerBearer(r, tm)
+		if err != nil {
+			http.Error(w, `{"code":"UNAUTHORIZED","message":"`+err.Error()+`"}`, http.StatusUnauthorized)
+			return
+		}
+		var body struct {
+			Phone string `json:"phone"`
+			OTP   string `json:"otp"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			http.Error(w, `{"code":"BAD_REQUEST","message":"invalid json"}`, http.StatusBadRequest)
+			return
+		}
+		normPhone, vErr := auth.ValidatePhone(body.Phone)
+		if vErr != nil {
+			http.Error(w, `{"code":"VALIDATION_ERROR","message":"`+vErr.Error()+`"}`, http.StatusBadRequest)
+			return
+		}
+		phones, status, msg := verifyPhoneOTPChallenge(r.Context(), client, cfg, claims.Subject, normPhone, body.OTP)
+		if status >= 300 {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(status)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code":    "OTP_VERIFICATION_FAILED",
+				"message": msg,
+			})
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"verified":        true,
+			"phone":           normPhone,
+			"verified_phones": phones,
+		})
+	}
+}
+
 func handleMarketplacePlaceOrder(cfg Config, tm *auth.TokenManager) http.HandlerFunc {
 	client := httpx.NewCloudRunClient(8 * time.Second)
 	return func(w http.ResponseWriter, r *http.Request) {
-		rawAuth := strings.TrimSpace(r.Header.Get("Authorization"))
-		if !strings.HasPrefix(strings.ToLower(rawAuth), "bearer ") {
-			http.Error(w, `{"code":"UNAUTHORIZED","message":"sign in to place orders"}`, http.StatusUnauthorized)
-			return
-		}
-		claims, err := tm.Verify(strings.TrimSpace(rawAuth[7:]))
-		if err != nil || claims.Subject == "" {
-			http.Error(w, `{"code":"UNAUTHORIZED","message":"invalid or expired token"}`, http.StatusUnauthorized)
+		claims, err := verifyCustomerBearer(r, tm)
+		if err != nil {
+			http.Error(w, `{"code":"UNAUTHORIZED","message":"`+err.Error()+`"}`, http.StatusUnauthorized)
 			return
 		}
 
@@ -209,6 +502,7 @@ func handleMarketplacePlaceOrder(cfg Config, tm *auth.TokenManager) http.Handler
 			FulfillmentType  string `json:"fulfillment_type"` // DELIVERY | PICKUP
 			PaymentMethod    string `json:"payment_method"`   // PAY_ONLINE | PAY_ON_DELIVERY
 			OnlinePaymentRef string `json:"online_payment_ref,omitempty"`
+			OTP              string `json:"otp,omitempty"`
 			Items            []struct {
 				ItemID   string `json:"item_id"`
 				QtyMilli int64  `json:"qty_milli"`
@@ -222,6 +516,46 @@ func handleMarketplacePlaceOrder(cfg Config, tm *auth.TokenManager) http.Handler
 		if tCode == "" || len(body.Items) == 0 {
 			http.Error(w, `{"code":"VALIDATION_ERROR","message":"tenant_code and at least one item are required"}`, http.StatusBadRequest)
 			return
+		}
+		normPhone, vErr := auth.ValidatePhone(body.CustomerPhone)
+		if vErr != nil {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code":    "VALIDATION_ERROR",
+				"message": vErr.Error(),
+			})
+			return
+		}
+		body.CustomerPhone = normPhone
+
+		verified, _, pCode, pBody, pErr := checkIAMPhoneVerified(r.Context(), client, cfg, claims.Subject, normPhone)
+		if pErr != nil || pCode >= 300 {
+			forwardError(w, pCode, pBody, pErr)
+			return
+		}
+		if !verified {
+			if strings.TrimSpace(body.OTP) != "" {
+				_, otpStatus, otpMsg := verifyPhoneOTPChallenge(r.Context(), client, cfg, claims.Subject, normPhone, body.OTP)
+				if otpStatus >= 300 {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(otpStatus)
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"code":    "OTP_VERIFICATION_FAILED",
+						"message": otpMsg,
+					})
+					return
+				}
+			} else {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusForbidden)
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"code":    "PHONE_VERIFICATION_REQUIRED",
+					"message": "First-time purchase with this phone number requires OTP verification.",
+					"phone":   normPhone,
+				})
+				return
+			}
 		}
 
 		tenBase := strings.TrimRight(cfg.TenantURL, "/")
