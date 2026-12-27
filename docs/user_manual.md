@@ -102,32 +102,37 @@ npm --workspace=@khata/web run start
 ```
 
 ### Web Workspace Modules (`/login` through `/platform`)
-1. **Sign In & Registration (`/login`)**
-   - **Register User:** Create a user account (`email`, `phone`, `password`).
-   - **Login:** Enter your workspace `tenant_code`, email/phone identifier, password, and optional 6-digit TOTP MFA code.
-   - Successful login dynamically loads workspace branding (colors, logo, company name) and available branches.
+1. **Sign In, Onboarding & Registration (`/login`)**
+   - **Sign In:** Enter email/phone identifier and password (TOTP MFA or workspace picker only appear when required). Suspended or pending memberships surface explicit `SUSPENDED` / `PENDING_APPROVAL` feedback.
+   - **Onboard Business:** Provision a new tenant workspace with company name, GST state code, local **ZIP / PIN Code** (auto-detected or manual), GSTIN/regime, and optional **Shop/Office Photo** uploaded to CDN (`/api/v1/auth/onboard-media`).
+   - **Register User:** Create a standalone user account (`email`, `phone`, `password`, optional `postal_code` / `city` / `address`). Unattached users can activate **Nearby Shops (`/shop`)** directly on first login.
+   - Dynamically loads white-label branding colors, logos, shop photo, and authorized store branches (`CASHIER` users lock their active counter branch for max 1 day / until midnight).
 2. **Daily Pulse Dashboard (`/`)**
-   - Displays Daily Net Taxable Sales, Daily Net Profit, Total Khatabook Receivables, Low-Stock SKU count, Offline Sync Alerts, and Accrual Margin vs. Cash Collected split.
+   - Displays Daily Net Taxable Sales, Daily Net Profit, Total Khatabook Receivables, Low-Stock SKU count, Offline Sync Alerts, and Accrual Margin vs. Cash Collected split with interactive detail popups. *(Cashiers see their scoped Cashier Dashboard.)*
 3. **POS Counter Terminal (`/sales/pos`)**
-   - **Keyboard Shortcuts:** Press **`F2`** to focus SKU/barcode search; press **`F9`** to submit checkout.
-   - **Catalog Refresh:** Use **Refresh Stock** in Catalog Search to pull latest quantities after mobile/branch sales without reloading the page.
-   - **Cart & GST:** Add SKUs, adjust quantities, hold/park a cart and resume it later, select walk-in or registered Khata customer (or click **`+ New`** inline), and optionally attach Customer GSTIN for B2B invoices.
-   - **Split Payment:** Split total across **Cash**, **Digital / UPI**, and **Credit to Khata**, with optional credit-limit enforcement toggle.
-   - **Cash Shift Drawer:** Open a shift with opening float before billing, then enter counted cash to close and reconcile shift variance.
-4. **Sales Invoices, Returns & Offline Quarantine (`/sales`)**
-   - View finalized invoices (including **`Mobile Ref: OFFREC-...`** on bills synced from mobile), click **Refresh**, print GST receipts, process **Partial Return** or supervisor-approved **VOID** (`approved_by` required for voiding), and inspect the **Offline Sync Quarantine Queue**.
-5. **Khatabook Ledgers (`/khatabook`)**
-   - Add customers with credit limits, inspect customer ledger entries (`CREDIT_SALE`, `PAYMENT_IN`, `DISCOUNT_ADJ`), filter by date range, download branded **Statement PDF**, and send **WhatsApp / SMS / Email** payment reminders.
-6. **Inventory, Adjustments & Purchases (`/inventory`)**
-   - Search SKUs by name/SKU/barcode, create new SKUs with GST rates (`0%`–`28%`), apply decimal stock adjustments or damage write-offs (`ADJUSTMENT_POS`, `ADJUSTMENT_NEG`, `DAMAGE`), manage suppliers, and record supplier purchase bills (auto-generating internal `PUR/...` bill numbers, recalculating WAC, and listing rows in **Recent Purchase Bills**).
-7. **Reports, Daily Close (EOD) & GSTR (`/reports`)**
-   - Record operating expenses, seal the Daily EOD Snapshot (`Seal Daily EOD`), review **Profit & Cash Basis Breakdown**, view **GSTR-1 / 3B Rate Summary** (B2B/B2C counts & CGST/SGST/IGST buckets), and export **CSV**, **PDF**, or **XLSX**.
-8. **Audit & Traceability (`/audit`)**
-   - Browse the immutable audit event log filtered by `Txn ID`, trigger **Verify Hash Chain** (`/api/v1/audit/verify`), and check notification delivery receipts.
-9. **Company, Branding & Users (`/admin`)**
-   - Customize white-label theme hex colors (`primary`, `secondary`, `accent`) and company name, add store branches with GST state codes, create new staff accounts (`Email`, optional `Phone`, `8+` char `Password`, `Role`), assign or update team member roles inline (`TENANT_ADMIN`, `INVENTORY_MANAGER`, `CASHIER`, `ACCOUNTANT`, or custom roles), suspend/activate members, and issue 60-minute **Support Consent** tokens.
-10. **Platform Console (`/platform`)** *(Platform Managers only)*
-    - View all tenant workspaces, activate or suspend tenants, and enter consent-gated read-only support impersonation sessions.
+   - **Keyboard Shortcuts:** Press **`F2`** to focus SKU/barcode search; press **`Enter`** on barcode/SKU to scan-add; press **`F9`** to submit checkout.
+   - **Cross-Branch Search & Invoice Slip Pickup:** Searches inventory **across all store branches** (`all_branches=true`) with full cursor pagination (`>200` SKUs supported), plus **Invoice / Slip Lookup** to collect payment for online pickup orders. Use **Refresh Stock** to pull latest quantities.
+   - **Cart & GST:** Add SKUs, apply offers, hold/park a cart, select or quick-create a customer (`QuickCustomerModal`), and optionally attach Customer GSTIN for B2B invoices.
+   - **Split Payment:** Split total (INR) across **Cash**, **Digital / UPI**, and **Credit to Khata**, respecting `/settings` defaults (`khata_counter_prefs_v1`).
+   - **Cash Shift Drawer (`CashShiftBar`):** Open/close cash shifts and track variance (auto-updated by cash sales, cash Khata collections, cash refunds, and `CASH_DRAWER` expenses).
+4. **Online Customer Orders (`/orders`) & Hyperlocal Storefront (`/shop`)**
+   - **Customers (`/shop`):** Discover nearby shops matched by local PIN code, browse full paginated catalogs (`fetchShopInventory` iterates all cursor pages), choose **Doorstep Delivery** or **Shop Pickup** (`PAY_ONLINE` / `PAY_ON_DELIVERY`), and track status in **My Orders**.
+   - **Store Staff (`/orders`):** Filter by status (`PLACED`, `PACKING`, `INVOICED`, `OUT_FOR_DELIVERY`, `READY_FOR_PICKUP`, `DELIVERED`, `PICKED_UP`), search/date/fulfillment type, apply item/bill offers, generate the GST invoice, and mark delivery or counter pickup complete.
+5. **Sales Invoices, Returns & Offline Quarantine (`/sales`)**
+   - Search and filter by business date and status (`FINALIZED`, `PARTIAL_RETURN`, `FULL_RETURN`, `VOIDED`, `NEEDS_RECONCILIATION`) with **Load More** cursor pagination, print GST receipts, process **Partial Return**, **Full Return**, or supervisor-approved **VOID** with explicit `refund_mode` (`CASH`, `DIGITAL`, `STORE_CREDIT`), and resolve items in the **Offline Sync Quarantine Queue**.
+6. **Khatabook Ledgers (`/khatabook`)**
+   - Add or **Edit Customer** profiles (`PATCH`), filter paginated customer and ledger lists (**Load More**), post entries with `CASH` / `UPI` / `BANK_TRANSFER` modes (auto-updating open cash drawer on `CASH` receipts), filter by date range, download **Statement PDF**, reverse erroneous entries, and send **WhatsApp / SMS / Email** reminders.
+7. **Inventory, Adjustments, Movements & Purchases (`/inventory`)**
+   - Search branch-isolated SKUs (`barcode`, `hsn_code`, `cess_bps`, image upload to CDN), view **Stock Movement History** per item or branch (`GET /api/v1/inventory/movements`), apply decimal adjustments/damage write-offs, view the **Suppliers** payable table and settle balances (**Settle Payable** -> `POST /api/v1/suppliers/{id}/payments`), and record **Multi-Line Purchase Bills** (`PUR/...`, WAC recalculation) with **Load More** pagination.
+8. **Reports, Daily Close (EOD) & GSTR (`/reports`)**
+   - Record operating expenses with explicit payment modes (`CASH_DRAWER`, `PETTY_CASH`, `BANK_UPI`), inspect **Sealed Daily EOD Snapshots** (`GET /api/v1/reports/eod`), review **Profit & Cash Basis Breakdown** and **GSTR-1 / 3B Rate Summary**, seal EOD (`Seal Daily EOD`), and export **EOD CSV / PDF / XLSX**, **GSTR CSV**, and **Profit CSV**.
+9. **Audit & Traceability (`/audit`)**
+   - Filter immutable audit logs by `entity_type` and `Txn ID` with **Load More** pagination, run **Verify Hash Chain**, trigger **Archive to WORM** (`/api/v1/audit/archive`), and review notification receipts including dispatched **Message** bodies.
+10. **Company, Branding & Users (`/admin`) & Counter Settings (`/settings`)**
+    - **Admin (`/admin`):** Manage white-label theme colors/logos/headers/footers/shop photo (with one-click revert-back snapshot), multi-branch creation & branch managers (enforcing platform branch quotas), staff creation/role assignment with **Branch Scope**, **Revoke Sessions**, custom roles, support consent tokens, and `MfaEnrollmentCard` TOTP 2FA. *(Only the Application Owner / `SOFTWARE_MANAGER` can create or manage `TENANT_ADMIN` accounts.)*
+    - **Settings (`/settings`):** Configure per-device counter defaults (`khata_counter_prefs_v1`), Cashier 1-day branch selection, and personal TOTP 2FA (`MfaEnrollmentCard`).
+11. **Platform Console (`/platform`)** *(Platform Managers only)*
+    - Configure global branch limits and pricing slabs, view/create/activate/suspend tenant workspaces, enter consent-gated impersonation sessions, and return cleanly via **Exit Support View**.
 
 ---
 
@@ -180,16 +185,17 @@ Get-NetTCPConnection -LocalPort 8090 -ErrorAction SilentlyContinue | ForEach-Obj
 
 ### Mobile Tabs & Offline-First Behavior
 - **Merchant / Staff Bottom Tabs (role-gated):**
-  - **Home:** Shows tenant branding header, Today's Net Profit / Sales summary, live catalog & customer counts, and **Refresh Catalog & Sync**.
+  - **Home:** Shows tenant branding header with active branch, **1-day Cashier counter branch picker** (or **Manager branch switcher**), Today's Net Profit / Sales summary, live catalog & customer counts, and **Refresh Catalog & Sync**.
   - **POS:** Search cached catalog (`local_items`), tap **Refresh Stock** for live quantities, tap **`+ Add / Search Customer`** (under Customer Account) to search or onboard customers in-flow, select **Full Cash**, **Full UPI**, or **Full Khata Credit**, and tap **Finalize Bill (Works Offline)** (`expo-sqlite` queue + `OFFREC-...` receipt preview & WhatsApp/text share).
-  - **Orders:** View incoming storefront orders and update order status / fulfillment.
+  - **Orders:** View incoming storefront orders and update order status / fulfillment / extra discounts.
+  - **Bills (`SALES`):** Open/Close Cash Shifts, search finalized sales history, and process **Partial Return**, **Full Return**, or supervisor-approved **Void** with `refund_mode`.
   - **Khata:** Shows **Total Khata Credit Receivable** across all customers (initialized automatically with any customer selected/created on **POS**), records **You Got (-Due)** / **You Gave (+Udhaar)** entries, and launches WhatsApp reminders (`wa.me`).
-  - **Stock:** Browse and add/update inventory items and opening stock.
-  - **Admin:** Manage tenant company profile, branches, and staff users/roles.
-  - **Sync (`CONFLICTS`):** Non-blocking conflict quarantine (`sync_conflicts`). When syncing with `X-Offline-Origin: true`, any `4xx` server rejection (such as stock shortage or credit-limit conflict) moves only that entry into `sync_conflicts` so subsequent offline sales/payments continue syncing without stalling.
-  - **Sign Out:** Signs out cleanly from the bottom tab bar back to the mobile login screen.
+  - **Stock:** Browse, add, or **Edit** inventory items (including `barcode` and Gallery/Camera CDN image upload) and adjust stock.
+  - **Admin:** Manage staff users/roles/branch scope & **Revoke** sessions, add branches, upload Shop/Logo photos in **Branding**, and seal Daily EOD.
+  - **Sync (`CONFLICTS`):** Non-blocking local queue quarantine (`sync_conflicts`) plus **Server Reconciliation Queue** resolution (`/api/v1/sales/offline-conflicts`).
+  - **Sign Out:** Checks unsynced offline bills first and signs out cleanly from the bottom tab bar.
 - **Customer Storefront Bottom Tabs (`CUSTOMER` role):**
-  - **NEARBY SHOPS:** Filter shops by Postal/PIN code, browse store catalogs, and place cash-on-delivery or online orders.
+  - **NEARBY SHOPS:** Capture locality PIN code during setup, browse debounced PIN/name shop search results, add items to cart, and place doorstep delivery or pickup orders.
   - **MY ORDERS:** Track submitted order status and pickup/delivery details.
   - **Sign Out:** Signs out from the bottom tab bar.
 

@@ -20,8 +20,10 @@ const UOM_OPTIONS = ["pcs", "bag", "kg", "gm", "ltr", "ml", "box", "pack", "doze
 export default function InventoryPage() {
   const { api, session, activeBranchId, branches } = useAuth();
   const [items, setItems] = useState<InventoryItem[]>([]);
+  const [itemsNextCursor, setItemsNextCursor] = useState<string | undefined>(undefined);
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
   const [purchases, setPurchases] = useState<PurchaseBill[]>([]);
+  const [purchasesNextCursor, setPurchasesNextCursor] = useState<string | undefined>(undefined);
   const [q, setQ] = useState("");
   const [msg, setMsg] = useState("");
 
@@ -105,17 +107,21 @@ export default function InventoryPage() {
     }
     try {
       const [iRes, sRes, pRes] = await Promise.allSettled([
-        api.listItems({ q }),
+        api.listItems({ q, limit: 100 }),
         api.listSuppliers(),
-        api.listPurchases()
+        api.listPurchases({ limit: 100 })
       ]);
       if (iRes.status === "fulfilled") {
         setItems(iRes.value.items || []);
+        setItemsNextCursor(iRes.value.next_cursor);
       } else {
         setMsg(iRes.reason instanceof Error ? iRes.reason.message : "Failed to load inventory items");
       }
       if (sRes.status === "fulfilled") setSuppliers(sRes.value.suppliers || []);
-      if (pRes.status === "fulfilled") setPurchases(pRes.value.purchases || []);
+      if (pRes.status === "fulfilled") {
+        setPurchases(pRes.value.purchases || []);
+        setPurchasesNextCursor(pRes.value.next_cursor);
+      }
     } catch (err) {
       setMsg(err instanceof Error ? err.message : "Inventory fetch failed");
     }
@@ -576,6 +582,21 @@ export default function InventoryPage() {
             ))}
           </tbody>
         </table>
+        {itemsNextCursor && (
+          <div style={{ marginTop: 10 }}>
+            <button
+              type="button"
+              className="kh-btn kh-btn-secondary"
+              onClick={async () => {
+                const more = await api.listItems({ q, limit: 100, cursor: itemsNextCursor });
+                setItems((prev) => [...prev, ...(more.items || [])]);
+                setItemsNextCursor(more.next_cursor);
+              }}
+            >
+              Load More SKUs
+            </button>
+          </div>
+        )}
       </div>
 
       <div className="kh-card" style={{ marginBottom: 16 }}>
@@ -932,6 +953,21 @@ export default function InventoryPage() {
                     })}
                   </tbody>
                 </table>
+              )}
+              {purchasesNextCursor && (
+                <div style={{ marginTop: 10 }}>
+                  <button
+                    type="button"
+                    className="kh-btn kh-btn-secondary"
+                    onClick={async () => {
+                      const more = await api.listPurchases({ limit: 100, cursor: purchasesNextCursor });
+                      setPurchases((prev) => [...prev, ...(more.purchases || [])]);
+                      setPurchasesNextCursor(more.next_cursor);
+                    }}
+                  >
+                    Load More Purchase Bills
+                  </button>
+                </div>
               )}
       </div>
 

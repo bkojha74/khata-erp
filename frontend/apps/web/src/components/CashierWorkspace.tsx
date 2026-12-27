@@ -150,7 +150,7 @@ export function CashierWorkspace() {
     setLoading(true);
     try {
       const [itRes, saRes, cuRes, shRes] = await Promise.allSettled([
-        api.listItems({ limit: 200, all_branches: true }),
+        api.listAllItems({ all_branches: true }),
         api.listSales(),
         api.listCustomers(),
         api.listShifts()

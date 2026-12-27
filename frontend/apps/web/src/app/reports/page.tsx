@@ -20,6 +20,7 @@ export default function ReportsPage() {
   const { api, session } = useAuth();
   const [date, setDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [expenses, setExpenses] = useState<Expense[]>([]);
+  const [expensesNextCursor, setExpensesNextCursor] = useState<string | undefined>(undefined);
   const [gstr, setGstr] = useState<GSTRSummary | null>(null);
   const [profit, setProfit] = useState<ProfitBreakdownReport | null>(null);
   const [eodSnapshot, setEodSnapshot] = useState<DailyEODSnapshot | null>(null);
@@ -37,13 +38,16 @@ export default function ReportsPage() {
   const load = useCallback(async () => {
     if (!session?.access_token) return;
     const [eRes, gRes, pRes, iRes, eodRes] = await Promise.allSettled([
-      api.listExpenses(date),
+      api.listExpenses({ business_date: date, limit: 100 }),
       api.getGstrSummary(date),
       api.getProfitBreakdown(date),
-      api.listItems({ limit: 200 }),
+      api.listAllItems(),
       api.getEodSnapshot(date)
     ]);
-    if (eRes.status === "fulfilled") setExpenses(eRes.value.expenses || []);
+    if (eRes.status === "fulfilled") {
+      setExpenses(eRes.value.expenses || []);
+      setExpensesNextCursor(eRes.value.next_cursor);
+    }
     if (gRes.status === "fulfilled") setGstr(gRes.value);
     if (pRes.status === "fulfilled") setProfit(pRes.value);
     if (eodRes.status === "fulfilled") setEodSnapshot(eodRes.value);
@@ -433,6 +437,21 @@ export default function ReportsPage() {
             ))}
           </tbody>
         </table>
+        {expensesNextCursor && (
+          <div style={{ marginTop: 10 }}>
+            <button
+              type="button"
+              className="kh-btn kh-btn-secondary"
+              onClick={async () => {
+                const more = await api.listExpenses({ business_date: date, limit: 100, cursor: expensesNextCursor });
+                setExpenses((prev) => [...prev, ...(more.expenses || [])]);
+                setExpensesNextCursor(more.next_cursor);
+              }}
+            >
+              Load More Expenses
+            </button>
+          </div>
+        )}
       </div>
     </ErpAppShell>
   );
