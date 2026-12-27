@@ -5,6 +5,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/khata-erp/backend/pkg/auth"
 	"github.com/khata-erp/backend/services/sales-service/internal/application"
 	"github.com/khata-erp/backend/services/sales-service/internal/domain"
 	"go.mongodb.org/mongo-driver/bson"
@@ -19,6 +20,7 @@ type Repo struct {
 	shifts    *mongo.Collection
 	conflicts *mongo.Collection
 	orders    *mongo.Collection
+	cipher    *auth.DataCipher
 }
 
 func NewRepo(database *mongo.Database) *Repo {
@@ -32,8 +34,31 @@ func NewRepo(database *mongo.Database) *Repo {
 	}
 }
 
+func NewRepoWithCipher(database *mongo.Database, cipher *auth.DataCipher) *Repo {
+	r := NewRepo(database)
+	r.cipher = cipher
+	return r
+}
+
+func (r *Repo) decryptOrder(o *domain.CustomerOrder) error {
+	return r.cipher.DecryptFields(
+		&o.CustomerName,
+		&o.CustomerPhone,
+		&o.CustomerEmail,
+		&o.CustomerPostalCode,
+		&o.DeliveryAddress,
+		&o.OnlinePaymentRef,
+		&o.DiscountNotes,
+		&o.DeliveryNotes,
+	)
+}
+
 func (r *Repo) SaveInvoice(ctx context.Context, inv domain.Invoice) error {
-	_, err := r.invoices.ReplaceOne(ctx, bson.M{"_id": inv.InvoiceID, "tenant_id": inv.TenantID}, inv, options.Replace().SetUpsert(true))
+	enc := inv
+	if err := r.cipher.EncryptFields(&enc.CustomerGSTIN); err != nil {
+		return err
+	}
+	_, err := r.invoices.ReplaceOne(ctx, bson.M{"_id": enc.InvoiceID, "tenant_id": enc.TenantID}, enc, options.Replace().SetUpsert(true))
 	return err
 }
 
@@ -43,7 +68,13 @@ func (r *Repo) GetInvoice(ctx context.Context, tenantID, invoiceID string) (doma
 	if errors.Is(err, mongo.ErrNoDocuments) {
 		return domain.Invoice{}, application.ErrInvoiceNotFound
 	}
-	return inv, err
+	if err != nil {
+		return domain.Invoice{}, err
+	}
+	if err := r.cipher.DecryptFields(&inv.CustomerGSTIN); err != nil {
+		return domain.Invoice{}, err
+	}
+	return inv, nil
 }
 
 func (r *Repo) GetInvoiceByTxn(ctx context.Context, tenantID, txnID string) (domain.Invoice, error) {
@@ -52,7 +83,13 @@ func (r *Repo) GetInvoiceByTxn(ctx context.Context, tenantID, txnID string) (dom
 	if errors.Is(err, mongo.ErrNoDocuments) {
 		return domain.Invoice{}, application.ErrInvoiceNotFound
 	}
-	return inv, err
+	if err != nil {
+		return domain.Invoice{}, err
+	}
+	if err := r.cipher.DecryptFields(&inv.CustomerGSTIN); err != nil {
+		return domain.Invoice{}, err
+	}
+	return inv, nil
 }
 
 func (r *Repo) ListInvoices(ctx context.Context, tenantID, businessDate string) ([]domain.Invoice, error) {
@@ -66,7 +103,15 @@ func (r *Repo) ListInvoices(ctx context.Context, tenantID, businessDate string) 
 	}
 	defer func() { _ = cur.Close(ctx) }()
 	var out []domain.Invoice
-	return out, cur.All(ctx, &out)
+	if err := cur.All(ctx, &out); err != nil {
+		return nil, err
+	}
+	for i := range out {
+		if err := r.cipher.DecryptFields(&out[i].CustomerGSTIN); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }
 
 func (r *Repo) SaveSaga(ctx context.Context, saga domain.SaleSaga) error {
@@ -144,7 +189,11 @@ func (r *Repo) ListShifts(ctx context.Context, tenantID, branchID, cashierID, st
 }
 
 func (r *Repo) SaveConflict(ctx context.Context, c domain.OfflineConflict) error {
-	_, err := r.conflicts.ReplaceOne(ctx, bson.M{"_id": c.ConflictID, "tenant_id": c.TenantID}, c, options.Replace().SetUpsert(true))
+	enc := c
+	if err := r.cipher.EncryptFields(&enc.ResolutionNote); err != nil {
+		return err
+	}
+	_, err := r.conflicts.ReplaceOne(ctx, bson.M{"_id": enc.ConflictID, "tenant_id": enc.TenantID}, enc, options.Replace().SetUpsert(true))
 	return err
 }
 
@@ -154,7 +203,13 @@ func (r *Repo) GetConflict(ctx context.Context, tenantID, conflictID string) (do
 	if errors.Is(err, mongo.ErrNoDocuments) {
 		return domain.OfflineConflict{}, application.ErrConflictNotFound
 	}
-	return c, err
+	if err != nil {
+		return domain.OfflineConflict{}, err
+	}
+	if err := r.cipher.DecryptFields(&c.ResolutionNote); err != nil {
+		return domain.OfflineConflict{}, err
+	}
+	return c, nil
 }
 
 func (r *Repo) ListConflicts(ctx context.Context, tenantID string) ([]domain.OfflineConflict, error) {
@@ -164,11 +219,32 @@ func (r *Repo) ListConflicts(ctx context.Context, tenantID string) ([]domain.Off
 	}
 	defer func() { _ = cur.Close(ctx) }()
 	var out []domain.OfflineConflict
-	return out, cur.All(ctx, &out)
+	if err := cur.All(ctx, &out); err != nil {
+		return nil, err
+	}
+	for i := range out {
+		if err := r.cipher.DecryptFields(&out[i].ResolutionNote); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }
 
 func (r *Repo) SaveOrder(ctx context.Context, order domain.CustomerOrder) error {
-	_, err := r.orders.ReplaceOne(ctx, bson.M{"_id": order.OrderID, "tenant_id": order.TenantID}, order, options.Replace().SetUpsert(true))
+	enc := order
+	if err := r.cipher.EncryptFields(
+		&enc.CustomerName,
+		&enc.CustomerPhone,
+		&enc.CustomerEmail,
+		&enc.CustomerPostalCode,
+		&enc.DeliveryAddress,
+		&enc.OnlinePaymentRef,
+		&enc.DiscountNotes,
+		&enc.DeliveryNotes,
+	); err != nil {
+		return err
+	}
+	_, err := r.orders.ReplaceOne(ctx, bson.M{"_id": enc.OrderID, "tenant_id": enc.TenantID}, enc, options.Replace().SetUpsert(true))
 	return err
 }
 
@@ -178,7 +254,13 @@ func (r *Repo) GetOrder(ctx context.Context, tenantID, orderID string) (domain.C
 	if errors.Is(err, mongo.ErrNoDocuments) {
 		return domain.CustomerOrder{}, application.ErrOrderNotFound
 	}
-	return ord, err
+	if err != nil {
+		return domain.CustomerOrder{}, err
+	}
+	if err := r.decryptOrder(&ord); err != nil {
+		return domain.CustomerOrder{}, err
+	}
+	return ord, nil
 }
 
 func (r *Repo) ListOrdersByTenant(ctx context.Context, tenantID string) ([]domain.CustomerOrder, error) {
@@ -188,7 +270,15 @@ func (r *Repo) ListOrdersByTenant(ctx context.Context, tenantID string) ([]domai
 	}
 	defer func() { _ = cur.Close(ctx) }()
 	var out []domain.CustomerOrder
-	return out, cur.All(ctx, &out)
+	if err := cur.All(ctx, &out); err != nil {
+		return nil, err
+	}
+	for i := range out {
+		if err := r.decryptOrder(&out[i]); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }
 
 func (r *Repo) ListOrdersByCustomer(ctx context.Context, customerUserID string) ([]domain.CustomerOrder, error) {
@@ -198,5 +288,13 @@ func (r *Repo) ListOrdersByCustomer(ctx context.Context, customerUserID string) 
 	}
 	defer func() { _ = cur.Close(ctx) }()
 	var out []domain.CustomerOrder
-	return out, cur.All(ctx, &out)
+	if err := cur.All(ctx, &out); err != nil {
+		return nil, err
+	}
+	for i := range out {
+		if err := r.decryptOrder(&out[i]); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }

@@ -84,12 +84,13 @@ resource "google_cloud_run_v2_service" "audit_service" {
       }
       dynamic "env" {
         for_each = {
-          ENV                  = "production"
-          GCP_PROJECT_ID       = var.project_id
-          AUDIT_WORM_BUCKET    = google_storage_bucket.worm_audit_archive.name
-          WHATSAPP_WEBHOOK_URL = var.whatsapp_webhook_url
-          SMS_WEBHOOK_URL      = var.sms_webhook_url
-          EMAIL_WEBHOOK_URL    = var.email_webhook_url
+          ENV                       = "production"
+          GCP_PROJECT_ID            = var.project_id
+          DATA_ENCRYPTION_ALGORITHM = var.data_encryption_algorithm
+          AUDIT_WORM_BUCKET         = google_storage_bucket.worm_audit_archive.name
+          WHATSAPP_WEBHOOK_URL      = var.whatsapp_webhook_url
+          SMS_WEBHOOK_URL           = var.sms_webhook_url
+          EMAIL_WEBHOOK_URL         = var.email_webhook_url
         }
         content {
           name  = env.key
@@ -145,9 +146,10 @@ resource "google_cloud_run_v2_service" "tenant_service" {
       }
       dynamic "env" {
         for_each = {
-          ENV               = "production"
-          GCP_PROJECT_ID    = var.project_id
-          AUDIT_SERVICE_URL = google_cloud_run_v2_service.audit_service.uri
+          ENV                       = "production"
+          GCP_PROJECT_ID            = var.project_id
+          DATA_ENCRYPTION_ALGORITHM = var.data_encryption_algorithm
+          AUDIT_SERVICE_URL         = google_cloud_run_v2_service.audit_service.uri
         }
         content {
           name  = env.key
@@ -201,14 +203,15 @@ resource "google_cloud_run_v2_service" "iam_service" {
       }
       dynamic "env" {
         for_each = {
-          ENV                = "production"
-          GCP_PROJECT_ID     = var.project_id
-          REQUIRE_ADMIN_MFA  = "false"
-          TENANT_SERVICE_URL = google_cloud_run_v2_service.tenant_service.uri
-          AUDIT_SERVICE_URL  = google_cloud_run_v2_service.audit_service.uri
-          REDIS_ADDR         = local.redis_addr
-          REDIS_TLS          = "true"
-          REDIS_CA_CERT      = local.redis_ca_cert
+          ENV                       = "production"
+          GCP_PROJECT_ID            = var.project_id
+          DATA_ENCRYPTION_ALGORITHM = var.data_encryption_algorithm
+          REQUIRE_ADMIN_MFA         = "false"
+          TENANT_SERVICE_URL        = google_cloud_run_v2_service.tenant_service.uri
+          AUDIT_SERVICE_URL         = google_cloud_run_v2_service.audit_service.uri
+          REDIS_ADDR                = local.redis_addr
+          REDIS_TLS                 = "true"
+          REDIS_CA_CERT             = local.redis_ca_cert
         }
         content {
           name  = env.key
@@ -266,14 +269,15 @@ resource "google_cloud_run_v2_service" "inventory_service" {
       }
       dynamic "env" {
         for_each = {
-          ENV                = "production"
-          GCP_PROJECT_ID     = var.project_id
-          GRPC_PORT          = "off"
-          TENANT_SERVICE_URL = google_cloud_run_v2_service.tenant_service.uri
-          AUDIT_SERVICE_URL  = google_cloud_run_v2_service.audit_service.uri
-          REDIS_ADDR         = local.redis_addr
-          REDIS_TLS          = "true"
-          REDIS_CA_CERT      = local.redis_ca_cert
+          ENV                       = "production"
+          GCP_PROJECT_ID            = var.project_id
+          DATA_ENCRYPTION_ALGORITHM = var.data_encryption_algorithm
+          GRPC_PORT                 = "off"
+          TENANT_SERVICE_URL        = google_cloud_run_v2_service.tenant_service.uri
+          AUDIT_SERVICE_URL         = google_cloud_run_v2_service.audit_service.uri
+          REDIS_ADDR                = local.redis_addr
+          REDIS_TLS                 = "true"
+          REDIS_CA_CERT             = local.redis_ca_cert
         }
         content {
           name  = env.key
@@ -331,13 +335,14 @@ resource "google_cloud_run_v2_service" "khatabook_service" {
       }
       dynamic "env" {
         for_each = {
-          ENV               = "production"
-          GCP_PROJECT_ID    = var.project_id
-          GRPC_PORT         = "off"
-          AUDIT_SERVICE_URL = google_cloud_run_v2_service.audit_service.uri
-          REDIS_ADDR        = local.redis_addr
-          REDIS_TLS         = "true"
-          REDIS_CA_CERT     = local.redis_ca_cert
+          ENV                       = "production"
+          GCP_PROJECT_ID            = var.project_id
+          DATA_ENCRYPTION_ALGORITHM = var.data_encryption_algorithm
+          GRPC_PORT                 = "off"
+          AUDIT_SERVICE_URL         = google_cloud_run_v2_service.audit_service.uri
+          REDIS_ADDR                = local.redis_addr
+          REDIS_TLS                 = "true"
+          REDIS_CA_CERT             = local.redis_ca_cert
         }
         content {
           name  = env.key
@@ -396,15 +401,16 @@ resource "google_cloud_run_v2_service" "sales_service" {
       }
       dynamic "env" {
         for_each = {
-          ENV                   = "production"
-          GCP_PROJECT_ID        = var.project_id
-          TENANT_SERVICE_URL    = google_cloud_run_v2_service.tenant_service.uri
-          INVENTORY_SERVICE_URL = google_cloud_run_v2_service.inventory_service.uri
-          KHATABOOK_SERVICE_URL = google_cloud_run_v2_service.khatabook_service.uri
-          AUDIT_SERVICE_URL     = google_cloud_run_v2_service.audit_service.uri
-          REDIS_ADDR            = local.redis_addr
-          REDIS_TLS             = "true"
-          REDIS_CA_CERT         = local.redis_ca_cert
+          ENV                       = "production"
+          GCP_PROJECT_ID            = var.project_id
+          DATA_ENCRYPTION_ALGORITHM = var.data_encryption_algorithm
+          TENANT_SERVICE_URL        = google_cloud_run_v2_service.tenant_service.uri
+          INVENTORY_SERVICE_URL     = google_cloud_run_v2_service.inventory_service.uri
+          KHATABOOK_SERVICE_URL     = google_cloud_run_v2_service.khatabook_service.uri
+          AUDIT_SERVICE_URL         = google_cloud_run_v2_service.audit_service.uri
+          REDIS_ADDR                = local.redis_addr
+          REDIS_TLS                 = "true"
+          REDIS_CA_CERT             = local.redis_ca_cert
         }
         content {
           name  = env.key
@@ -462,13 +468,14 @@ resource "google_cloud_run_v2_service" "reporting_service" {
       }
       dynamic "env" {
         for_each = {
-          ENV                  = "production"
-          GCP_PROJECT_ID       = var.project_id
-          EOD_CRON_ENABLED     = "true"
-          REPORT_EXPORT_BUCKET = google_storage_bucket.report_exports.name
-          TENANT_SERVICE_URL   = google_cloud_run_v2_service.tenant_service.uri
-          SALES_SERVICE_URL    = google_cloud_run_v2_service.sales_service.uri
-          AUDIT_SERVICE_URL    = google_cloud_run_v2_service.audit_service.uri
+          ENV                       = "production"
+          GCP_PROJECT_ID            = var.project_id
+          DATA_ENCRYPTION_ALGORITHM = var.data_encryption_algorithm
+          EOD_CRON_ENABLED          = "true"
+          REPORT_EXPORT_BUCKET      = google_storage_bucket.report_exports.name
+          TENANT_SERVICE_URL        = google_cloud_run_v2_service.tenant_service.uri
+          SALES_SERVICE_URL         = google_cloud_run_v2_service.sales_service.uri
+          AUDIT_SERVICE_URL         = google_cloud_run_v2_service.audit_service.uri
         }
         content {
           name  = env.key

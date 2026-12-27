@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 
+	"github.com/khata-erp/backend/pkg/auth"
 	"github.com/khata-erp/backend/services/tenant-service/internal/application"
 	"github.com/khata-erp/backend/services/tenant-service/internal/domain"
 	"go.mongodb.org/mongo-driver/bson"
@@ -16,6 +17,7 @@ type Repo struct {
 	col            *mongo.Collection
 	branches       *mongo.Collection
 	platformConfig *mongo.Collection
+	cipher         *auth.DataCipher
 }
 
 func NewRepo(database *mongo.Database) *Repo {
@@ -26,8 +28,58 @@ func NewRepo(database *mongo.Database) *Repo {
 	}
 }
 
+func NewRepoWithCipher(database *mongo.Database, cipher *auth.DataCipher) *Repo {
+	r := NewRepo(database)
+	r.cipher = cipher
+	return r
+}
+
+func (r *Repo) encryptTenant(t domain.Tenant) (domain.Tenant, error) {
+	if err := r.cipher.EncryptFields(
+		&t.TaxProfile.GSTIN,
+		&t.TaxProfile.LegalName,
+		&t.TaxProfile.PostalCode,
+		&t.Branding.LogoLightURL,
+		&t.Branding.LogoDarkURL,
+		&t.Branding.ShopImageURL,
+		&t.Branding.FaviconURL,
+		&t.Branding.StampURL,
+	); err != nil {
+		return domain.Tenant{}, err
+	}
+	return t, nil
+}
+
+func (r *Repo) decryptTenant(t *domain.Tenant) error {
+	return r.cipher.DecryptFields(
+		&t.TaxProfile.GSTIN,
+		&t.TaxProfile.LegalName,
+		&t.TaxProfile.PostalCode,
+		&t.Branding.LogoLightURL,
+		&t.Branding.LogoDarkURL,
+		&t.Branding.ShopImageURL,
+		&t.Branding.FaviconURL,
+		&t.Branding.StampURL,
+	)
+}
+
+func (r *Repo) encryptBranch(b domain.Branch) (domain.Branch, error) {
+	if err := r.cipher.EncryptFields(&b.Address, &b.ManagerName, &b.ManagerEmail); err != nil {
+		return domain.Branch{}, err
+	}
+	return b, nil
+}
+
+func (r *Repo) decryptBranch(b *domain.Branch) error {
+	return r.cipher.DecryptFields(&b.Address, &b.ManagerName, &b.ManagerEmail)
+}
+
 func (r *Repo) Create(ctx context.Context, t domain.Tenant) error {
-	_, err := r.col.InsertOne(ctx, t)
+	enc, err := r.encryptTenant(t)
+	if err != nil {
+		return err
+	}
+	_, err = r.col.InsertOne(ctx, enc)
 	return err
 }
 
@@ -37,7 +89,13 @@ func (r *Repo) GetByID(ctx context.Context, tenantID string) (domain.Tenant, err
 	if errors.Is(err, mongo.ErrNoDocuments) {
 		return domain.Tenant{}, application.ErrTenantNotFound
 	}
-	return t, err
+	if err != nil {
+		return domain.Tenant{}, err
+	}
+	if err := r.decryptTenant(&t); err != nil {
+		return domain.Tenant{}, err
+	}
+	return t, nil
 }
 
 func (r *Repo) GetByCodeOrDomain(ctx context.Context, code, domainHost string) (domain.Tenant, error) {
@@ -56,7 +114,13 @@ func (r *Repo) GetByCodeOrDomain(ctx context.Context, code, domainHost string) (
 	if errors.Is(err, mongo.ErrNoDocuments) {
 		return domain.Tenant{}, application.ErrTenantNotFound
 	}
-	return t, err
+	if err != nil {
+		return domain.Tenant{}, err
+	}
+	if err := r.decryptTenant(&t); err != nil {
+		return domain.Tenant{}, err
+	}
+	return t, nil
 }
 
 func (r *Repo) ListAll(ctx context.Context) ([]domain.Tenant, error) {
@@ -69,11 +133,20 @@ func (r *Repo) ListAll(ctx context.Context) ([]domain.Tenant, error) {
 	if err := cur.All(ctx, &out); err != nil {
 		return nil, err
 	}
+	for i := range out {
+		if err := r.decryptTenant(&out[i]); err != nil {
+			return nil, err
+		}
+	}
 	return out, nil
 }
 
 func (r *Repo) Update(ctx context.Context, t domain.Tenant) error {
-	res, err := r.col.ReplaceOne(ctx, bson.M{"_id": t.TenantID}, t)
+	enc, err := r.encryptTenant(t)
+	if err != nil {
+		return err
+	}
+	res, err := r.col.ReplaceOne(ctx, bson.M{"_id": enc.TenantID}, enc)
 	if err != nil {
 		return err
 	}
@@ -84,7 +157,11 @@ func (r *Repo) Update(ctx context.Context, t domain.Tenant) error {
 }
 
 func (r *Repo) CreateBranch(ctx context.Context, b domain.Branch) error {
-	_, err := r.branches.InsertOne(ctx, b)
+	enc, err := r.encryptBranch(b)
+	if err != nil {
+		return err
+	}
+	_, err = r.branches.InsertOne(ctx, enc)
 	return err
 }
 
@@ -95,7 +172,15 @@ func (r *Repo) ListBranches(ctx context.Context, tenantID string) ([]domain.Bran
 	}
 	defer func() { _ = cur.Close(ctx) }()
 	var out []domain.Branch
-	return out, cur.All(ctx, &out)
+	if err := cur.All(ctx, &out); err != nil {
+		return nil, err
+	}
+	for i := range out {
+		if err := r.decryptBranch(&out[i]); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }
 
 func (r *Repo) GetBranch(ctx context.Context, tenantID, branchID string) (domain.Branch, error) {
@@ -104,11 +189,21 @@ func (r *Repo) GetBranch(ctx context.Context, tenantID, branchID string) (domain
 	if errors.Is(err, mongo.ErrNoDocuments) {
 		return domain.Branch{}, application.ErrBranchNotFound
 	}
-	return b, err
+	if err != nil {
+		return domain.Branch{}, err
+	}
+	if err := r.decryptBranch(&b); err != nil {
+		return domain.Branch{}, err
+	}
+	return b, nil
 }
 
 func (r *Repo) UpdateBranch(ctx context.Context, b domain.Branch) error {
-	res, err := r.branches.ReplaceOne(ctx, bson.M{"_id": b.BranchID, "tenant_id": b.TenantID}, b)
+	enc, err := r.encryptBranch(b)
+	if err != nil {
+		return err
+	}
+	res, err := r.branches.ReplaceOne(ctx, bson.M{"_id": enc.BranchID, "tenant_id": enc.TenantID}, enc)
 	if err != nil {
 		return err
 	}

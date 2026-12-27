@@ -8,6 +8,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/khata-erp/backend/pkg/auth"
 	"github.com/khata-erp/backend/pkg/idempotency"
 	"github.com/khata-erp/backend/pkg/outbox"
 	"go.mongodb.org/mongo-driver/bson"
@@ -200,18 +201,32 @@ func (s *MongoIdempotencyStore) Save(ctx context.Context, rec idempotency.Record
 
 // MongoOutboxStore persists transactional outbox events in MongoDB (`outbox_events`).
 type MongoOutboxStore struct {
-	col *mongo.Collection
+	col    *mongo.Collection
+	cipher *auth.DataCipher
 }
 
 func NewMongoOutboxStore(database *mongo.Database) *MongoOutboxStore {
 	return &MongoOutboxStore{col: database.Collection("outbox_events")}
 }
 
+// NewMongoOutboxStoreWithCipher persists outbox events with encrypted Payload blobs at rest.
+func NewMongoOutboxStoreWithCipher(database *mongo.Database, cipher *auth.DataCipher) *MongoOutboxStore {
+	return &MongoOutboxStore{col: database.Collection("outbox_events"), cipher: cipher}
+}
+
 func (s *MongoOutboxStore) Append(ctx context.Context, evt outbox.Event) error {
 	if evt.Status == "" {
 		evt.Status = outbox.StatusPending
 	}
-	_, err := s.col.InsertOne(ctx, evt)
+	enc := evt
+	if s.cipher != nil && s.cipher.Enabled() && len(evt.Payload) > 0 && !auth.IsEncrypted(string(evt.Payload)) {
+		cipherText, err := s.cipher.EncryptString(string(evt.Payload))
+		if err != nil {
+			return err
+		}
+		enc.Payload = []byte(cipherText)
+	}
+	_, err := s.col.InsertOne(ctx, enc)
 	return err
 }
 
@@ -237,6 +252,17 @@ func (s *MongoOutboxStore) ListPending(ctx context.Context, limit int) ([]outbox
 	var out []outbox.Event
 	if err := cur.All(ctx, &out); err != nil {
 		return nil, err
+	}
+	if s.cipher != nil && s.cipher.Enabled() {
+		for i := range out {
+			if len(out[i].Payload) > 0 && auth.IsEncrypted(string(out[i].Payload)) {
+				plain, err := s.cipher.DecryptString(string(out[i].Payload))
+				if err != nil {
+					return nil, err
+				}
+				out[i].Payload = []byte(plain)
+			}
+		}
 	}
 	return out, nil
 }
