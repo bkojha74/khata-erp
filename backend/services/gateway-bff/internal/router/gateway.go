@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"os"
 
 	"github.com/khata-erp/backend/pkg/auth"
 	"github.com/khata-erp/backend/pkg/cache"
@@ -26,22 +27,23 @@ type RevocationMutator interface {
 }
 
 type Config struct {
-	Env            string
-	TenantURL      string
-	IAMURL         string
-	InventoryURL   string
-	SalesURL       string
-	KhatabookURL   string
-	ReportingURL   string
-	AuditURL       string
-	OTPChannel     string
-	AllowedOrigins string
-	MaxBodyBytes   int64
-	InternalSecret []byte
-	Limiter        *ratelimit.Limiter
-	CacheStore     cache.Store
-	MediaStore     storage.MediaStore
-	Payment        payment.Provider
+	Env               string
+	TenantURL         string
+	IAMURL            string
+	InventoryURL      string
+	SalesURL          string
+	KhatabookURL      string
+	ReportingURL      string
+	AuditURL          string
+	OTPChannel        string
+	AllowedOrigins    string
+	MaxBodyBytes      int64
+	InternalSecret    []byte
+	PubSubVerifyToken string
+	Limiter           *ratelimit.Limiter
+	CacheStore        cache.Store
+	MediaStore        storage.MediaStore
+	Payment           payment.Provider
 }
 
 func NewGatewayHandler(cfg Config, tm *auth.TokenManager, rev auth.RevocationChecker, idemStore idempotency.Store) (http.Handler, error) {
@@ -68,6 +70,14 @@ func NewGatewayHandler(cfg Config, tm *auth.TokenManager, rev auth.RevocationChe
 	})
 
 	mux.HandleFunc("POST /internal/v1/events/pubsub", func(w http.ResponseWriter, r *http.Request) {
+		verifyTok := cfg.PubSubVerifyToken
+		if verifyTok == "" {
+			verifyTok = os.Getenv("PUBSUB_VERIFICATION_TOKEN")
+		}
+		if !auth.AuthorizePubSubPush(r, cfg.InternalSecret, verifyTok) {
+			http.Error(w, `{"code":"UNAUTHORIZED","message":"invalid or missing pubsub push credentials"}`, http.StatusUnauthorized)
+			return
+		}
 		evt, err := outbox.DecodePubSubPush(r.Body)
 		if err != nil {
 			http.Error(w, `{"code":"BAD_REQUEST"}`, http.StatusBadRequest)
@@ -264,7 +274,7 @@ func NewGatewayHandler(cfg Config, tm *auth.TokenManager, rev auth.RevocationChe
 		"/api/v1/media/upload":       mediaLimit,
 		"/api/v1/auth/onboard-media": mediaLimit,
 	}, handler)
-	handler = httpx.TrustedCORSMiddleware(cfg.AllowedOrigins, handler)
+	handler = httpx.TrustedCORSMiddlewareWithEnv(cfg.Env, cfg.AllowedOrigins, handler)
 	handler = httpx.SecurityHeadersMiddleware(handler)
 	return handler, nil
 }

@@ -70,14 +70,15 @@ type Role struct {
 }
 
 type RefreshTokenRecord struct {
-	TokenID   string     `json:"token_id" bson:"_id"`
-	UserID    string     `json:"user_id" bson:"user_id"`
-	TenantID  string     `json:"tenant_id" bson:"tenant_id"`
-	TokenHash string     `json:"token_hash" bson:"token_hash"`
-	DeviceID  string     `json:"device_id" bson:"device_id"`
-	FamilyID  string     `json:"family_id" bson:"family_id"`
-	RevokedAt *time.Time `json:"revoked_at,omitempty" bson:"revoked_at,omitempty"`
-	ExpiresAt time.Time  `json:"expires_at" bson:"expires_at"`
+	TokenID      string     `json:"token_id" bson:"_id"`
+	UserID       string     `json:"user_id" bson:"user_id"`
+	TenantID     string     `json:"tenant_id" bson:"tenant_id"`
+	TokenHash    string     `json:"token_hash" bson:"token_hash"`
+	DeviceID     string     `json:"device_id" bson:"device_id"`
+	FamilyID     string     `json:"family_id" bson:"family_id"`
+	TokenVersion int64      `json:"token_version" bson:"token_version"`
+	RevokedAt    *time.Time `json:"revoked_at,omitempty" bson:"revoked_at,omitempty"`
+	ExpiresAt    time.Time  `json:"expires_at" bson:"expires_at"`
 }
 
 type SupportConsent struct {

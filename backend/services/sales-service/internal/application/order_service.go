@@ -386,6 +386,9 @@ func (s *Service) UpdateCustomerOrderStatus(ctx context.Context, orderID string,
 	if err != nil {
 		return domain.CustomerOrder{}, err
 	}
+	if sc, scErr := tenant.FromContext(ctx); scErr == nil && sc.BranchID != "" && ord.BranchID != "" && ord.BranchID != "default" && !sc.HasBranchAccess(ord.BranchID) {
+		return domain.CustomerOrder{}, tenant.ErrCrossBranchAccess
+	}
 	if next := domain.OrderStatus(strings.ToUpper(strings.TrimSpace(in.Status))); next != "" {
 		ord.Status = next
 		if next == domain.OrderDelivered || next == domain.OrderPickedUp {
@@ -433,6 +436,9 @@ func (s *Service) InvoiceCustomerOrder(ctx context.Context, orderID string, in I
 	ord, err := or.GetOrder(ctx, tid, orderID)
 	if err != nil {
 		return domain.CustomerOrder{}, domain.Invoice{}, err
+	}
+	if sc, scErr := tenant.FromContext(ctx); scErr == nil && sc.BranchID != "" && ord.BranchID != "" && ord.BranchID != "default" && !sc.HasBranchAccess(ord.BranchID) {
+		return domain.CustomerOrder{}, domain.Invoice{}, tenant.ErrCrossBranchAccess
 	}
 	if ord.Status == domain.OrderCancelled {
 		return domain.CustomerOrder{}, domain.Invoice{}, errors.New("cannot invoice a cancelled order")

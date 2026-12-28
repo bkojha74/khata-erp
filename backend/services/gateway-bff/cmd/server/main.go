@@ -38,9 +38,14 @@ func main() {
 	var rev auth.RevocationChecker
 	var idemStore idempotency.Store
 
+	failOpen := secrets.Env != "production" && secrets.Env != "prod"
 	if redisAddr := os.Getenv("REDIS_ADDR"); redisAddr != "" {
 		rs := cache.NewRedisStore(cache.NewRedisConfigFromEnv())
 		if err := rs.Ping(context.Background()); err != nil {
+			if !failOpen {
+				logger.Error("redis ping failed in production; refusing to boot without distributed revocation", "addr", redisAddr, "error", err)
+				os.Exit(1)
+			}
 			logger.Warn("redis ping failed, falling back to in-memory cache", "error", err)
 			cacheStore = cache.NewMemoryStore()
 			rev = auth.NewMemoryRevocationChecker()
@@ -48,7 +53,7 @@ func main() {
 		} else {
 			logger.Info("connected to distributed Redis cache", "addr", redisAddr)
 			cacheStore = rs
-			rev = auth.NewCacheRevocationChecker(rs, true)
+			rev = auth.NewCacheRevocationChecker(rs, failOpen)
 			idemStore = idempotency.NewCacheStore(rs, 0)
 		}
 	} else {
@@ -69,20 +74,21 @@ func main() {
 	}
 
 	handler, err := router.NewGatewayHandler(router.Config{
-		Env:            secrets.Env,
-		TenantURL:      envOr("TENANT_SERVICE_URL", "http://localhost:8081"),
-		IAMURL:         envOr("IAM_SERVICE_URL", "http://localhost:8082"),
-		InventoryURL:   envOr("INVENTORY_SERVICE_URL", "http://localhost:8083"),
-		SalesURL:       envOr("SALES_SERVICE_URL", "http://localhost:8084"),
-		KhatabookURL:   envOr("KHATABOOK_SERVICE_URL", "http://localhost:8085"),
-		ReportingURL:   envOr("REPORTING_SERVICE_URL", "http://localhost:8086"),
-		AuditURL:       envOr("AUDIT_SERVICE_URL", "http://localhost:8087"),
-		OTPChannel:     envOr("OTP_DELIVERY_CHANNEL", "SMS"),
-		AllowedOrigins: os.Getenv("ALLOWED_ORIGINS"),
-		InternalSecret: secrets.InternalAuthSecret,
-		Limiter:        ratelimit.NewLimiter(rlCfg),
-		CacheStore:     cacheStore,
-		Payment:        payProvider,
+		Env:               secrets.Env,
+		TenantURL:         envOr("TENANT_SERVICE_URL", "http://localhost:8081"),
+		IAMURL:            envOr("IAM_SERVICE_URL", "http://localhost:8082"),
+		InventoryURL:      envOr("INVENTORY_SERVICE_URL", "http://localhost:8083"),
+		SalesURL:          envOr("SALES_SERVICE_URL", "http://localhost:8084"),
+		KhatabookURL:      envOr("KHATABOOK_SERVICE_URL", "http://localhost:8085"),
+		ReportingURL:      envOr("REPORTING_SERVICE_URL", "http://localhost:8086"),
+		AuditURL:          envOr("AUDIT_SERVICE_URL", "http://localhost:8087"),
+		OTPChannel:        envOr("OTP_DELIVERY_CHANNEL", "SMS"),
+		AllowedOrigins:    os.Getenv("ALLOWED_ORIGINS"),
+		InternalSecret:    secrets.InternalAuthSecret,
+		PubSubVerifyToken: os.Getenv("PUBSUB_VERIFICATION_TOKEN"),
+		Limiter:           ratelimit.NewLimiter(rlCfg),
+		CacheStore:        cacheStore,
+		Payment:           payProvider,
 	}, tm, rev, idemStore)
 	if err != nil {
 		logger.Error("failed to initialize gateway router", "error", err)

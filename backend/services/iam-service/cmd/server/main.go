@@ -91,10 +91,14 @@ func main() {
 	}
 
 	var rev application.SessionRevoker = auth.NewMemoryRevocationChecker()
+	failOpen := secrets.Env != "production" && secrets.Env != "prod"
 	if redisAddr := os.Getenv("REDIS_ADDR"); redisAddr != "" {
 		rs := cache.NewRedisStore(cache.NewRedisConfigFromEnv())
 		if err := rs.Ping(context.Background()); err == nil {
-			rev = cacheRevokerAdapter{c: auth.NewCacheRevocationChecker(rs, true)}
+			rev = cacheRevokerAdapter{c: auth.NewCacheRevocationChecker(rs, failOpen)}
+		} else if !failOpen {
+			logger.Error("redis ping failed in production; refusing to boot iam-service without distributed revocation", "addr", redisAddr, "error", err)
+			os.Exit(1)
 		}
 	}
 

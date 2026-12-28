@@ -47,6 +47,9 @@ func startServiceProcess(t *testing.T, backendDir, binDir, name string, port int
 		"ENV=production",
 		"JWT_SECRET=integration-test-jwt-secret-32chars!",
 		"INTERNAL_AUTH_SECRET=integration-test-hmac-secret-32ch!",
+		"HMAC_BLIND_INDEX_KEY=integration-test-blind-index-32ch!",
+		"DATA_ENCRYPTION_KEY=integration-test-data-enc-key-32ch!",
+		"ALLOWED_ORIGINS=http://localhost:3000",
 	)
 	cmd.Env = append(cmd.Env, extraEnv...)
 	if err := cmd.Start(); err != nil {

@@ -59,17 +59,15 @@ func LoadRuntimeSecrets() (RuntimeSecrets, error) {
 		return RuntimeSecrets{}, err
 	}
 
-	if env == "production" {
+	if env == "production" || env == "prod" {
 		if err := validateProdSecret("JWT_SECRET", jwtSecret, devFallbackJWT); err != nil {
 			return RuntimeSecrets{}, err
 		}
 		if err := validateProdSecret("INTERNAL_AUTH_SECRET", internalSecret, devFallbackInternal); err != nil {
 			return RuntimeSecrets{}, err
 		}
-		if blindKey != "" {
-			if err := validateProdSecret("HMAC_BLIND_INDEX_KEY", blindKey, devFallbackBlind); err != nil {
-				return RuntimeSecrets{}, err
-			}
+		if err := validateProdSecret("HMAC_BLIND_INDEX_KEY", blindKey, devFallbackBlind); err != nil {
+			return RuntimeSecrets{}, err
 		}
 		if dataKey != "" {
 			if err := validateProdSecret("DATA_ENCRYPTION_KEY", dataKey, devFallbackDataKey); err != nil {
@@ -129,9 +127,10 @@ func InjectSignedSecurityHeaders(h http.Header, sc tenant.SecurityContext, inter
 }
 
 // VerifySignedSecurityHeaders verifies the HMAC-SHA256 signature and timestamp replay window.
+// Fails closed when internalSecret is empty.
 func VerifySignedSecurityHeaders(h http.Header, internalSecret []byte, now time.Time) bool {
 	if len(internalSecret) == 0 {
-		return true
+		return false
 	}
 	tsStr := h.Get(HeaderInternalTS)
 	sigHex := h.Get(HeaderInternalSig)
@@ -153,6 +152,32 @@ func VerifySignedSecurityHeaders(h http.Header, internalSecret []byte, now time.
 	expectedHex := signInternalHeaders(h, tsStr, internalSecret)
 	expectedSig, _ := hex.DecodeString(expectedHex)
 	return hmac.Equal(gotSig, expectedSig)
+}
+
+// AuthorizePubSubPush authenticates Pub/Sub push notifications using signed internal headers
+// or a configured verification token (?token=... or Authorization: Bearer <token>).
+// Only allows unsigned requests in unit test harnesses where both internalSecret and verificationToken are empty.
+func AuthorizePubSubPush(r *http.Request, internalSecret []byte, verificationToken string) bool {
+	tok := strings.TrimSpace(verificationToken)
+	if len(internalSecret) == 0 && tok == "" {
+		return true
+	}
+	if len(internalSecret) > 0 && VerifySignedSecurityHeaders(r.Header, internalSecret, time.Now().UTC()) {
+		return true
+	}
+	if tok != "" {
+		presented := strings.TrimSpace(r.URL.Query().Get("token"))
+		if presented == "" {
+			rawAuth := strings.TrimSpace(r.Header.Get("Authorization"))
+			if len(rawAuth) > 7 && strings.EqualFold(rawAuth[:7], "Bearer ") {
+				presented = strings.TrimSpace(rawAuth[7:])
+			}
+		}
+		if presented != "" && hmac.Equal([]byte(presented), []byte(tok)) {
+			return true
+		}
+	}
+	return false
 }
 
 func signInternalHeaders(h http.Header, ts string, secret []byte) string {
