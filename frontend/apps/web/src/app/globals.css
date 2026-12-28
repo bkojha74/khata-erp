@@ -84,6 +84,17 @@ body {
   color: #fff;
 }
 
+.kh-btn:focus-visible,
+.kh-tab-btn:focus-visible,
+.kh-input:focus-visible,
+.kh-select:focus-visible,
+.kh-nav-link:focus-visible,
+button:focus-visible,
+a:focus-visible {
+  outline: 2px solid var(--brand-primary);
+  outline-offset: 2px;
+}
+
 .kh-btn {
   border: 1px solid transparent;
   border-radius: 8px;
@@ -159,10 +170,48 @@ body {
   gap: 14px;
 }
 
+.kh-grid-3 {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
+  gap: 14px;
+}
+
+.kh-grid {
+  display: grid;
+  gap: 12px;
+}
+
 .kh-grid-2 {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr));
   gap: 16px;
+}
+
+@keyframes kh-shimmer {
+  0% {
+    background-position: -200% 0;
+  }
+  100% {
+    background-position: 200% 0;
+  }
+}
+
+.kh-skeleton {
+  border-radius: 8px;
+  background: linear-gradient(90deg, #e2e8f0 25%, #f1f5f9 50%, #e2e8f0 75%);
+  background-size: 200% 100%;
+  animation: kh-shimmer 1.4s infinite linear;
+  min-height: 18px;
+}
+
+.kh-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(15, 23, 42, 0.55);
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  z-index: 95;
 }
 
 .kh-form-2 {

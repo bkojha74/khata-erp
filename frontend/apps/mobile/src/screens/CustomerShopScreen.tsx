@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
-import { Image, ScrollView, Text, TextInput, TouchableOpacity, View } from "react-native";
+import { ActivityIndicator, Image, KeyboardAvoidingView, Platform, ScrollView, Text, TextInput, TouchableOpacity, View } from "react-native";
 import { ErpApiClient } from "@khata/api-client";
 import {
   computeCartTotalsPaise,
@@ -89,8 +89,8 @@ export function CustomerShopScreen({
     try {
       const res = await api.listMyMarketplaceOrders();
       setOrders(res.orders || []);
-    } catch {
-      // ignore temporary network error
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? err.message : "Could not refresh your orders.");
     }
   }, [api]);
 
@@ -293,8 +293,8 @@ export function CustomerShopScreen({
   }
 
   return (
-    <View style={{ flex: 1, backgroundColor: "#F8FAFC" }}>
-      <ScrollView style={{ flex: 1, padding: 14 }}>
+    <KeyboardAvoidingView style={{ flex: 1, backgroundColor: "#F8FAFC" }} behavior={Platform.OS === "ios" ? "padding" : undefined}>
+      <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1, padding: 14 }}>
         <View style={{ backgroundColor: "#0F172A", padding: 14, borderRadius: 12, marginBottom: 12 }}>
           <Text style={{ color: "#FFF", fontSize: 18, fontWeight: "700" }}>Nearby Shops</Text>
           <Text style={{ color: "#CBD5E1", fontSize: 12 }}>
@@ -302,6 +302,13 @@ export function CustomerShopScreen({
             {postalFilter ? ` • PIN ${postalFilter}` : ""}
           </Text>
         </View>
+
+        {busy && (
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 8, marginBottom: 10 }}>
+            <ActivityIndicator size="small" color="#0F766E" />
+            <Text style={{ color: "#0F766E", fontSize: 12, fontWeight: "600" }}>Loading...</Text>
+          </View>
+        )}
 
         {statusMsg ? (
           <View style={{ backgroundColor: "#F0FDF4", borderWidth: 1, borderColor: "#BBF7D0", padding: 10, borderRadius: 8, marginBottom: 12 }}>
@@ -764,6 +771,6 @@ export function CustomerShopScreen({
           <Text style={{ color: "#DC2626", fontWeight: "700", fontSize: 12 }}>Sign Out</Text>
         </TouchableOpacity>
       </View>
-    </View>
+    </KeyboardAvoidingView>
   );
 }

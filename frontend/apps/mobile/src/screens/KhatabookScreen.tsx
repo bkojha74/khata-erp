@@ -110,7 +110,7 @@ export function KhatabookScreen({
   }
 
   return (
-    <ScrollView style={{ flex: 1, backgroundColor: theme.surface, padding: 16 }}>
+    <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1, backgroundColor: theme.surface, padding: 16 }}>
       <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
         <Text style={{ fontSize: 18, fontWeight: "700", color: theme.textPrimary }}>Khatabook Due Collections</Text>
         <View style={{ flexDirection: "row", gap: 6 }}>

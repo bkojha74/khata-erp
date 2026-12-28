@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
-import { Alert, SafeAreaView, Text, TouchableOpacity, View } from "react-native";
+import { Alert, BackHandler, KeyboardAvoidingView, Platform, SafeAreaView, ScrollView, Text, TouchableOpacity, View } from "react-native";
 import { ErpApiClient } from "@khata/api-client";
 import {
   generateIdempotencyKey,
@@ -27,6 +27,33 @@ import { ConflictsScreen } from "./src/screens/ConflictsScreen";
 import { StoreOrdersScreen } from "./src/screens/StoreOrdersScreen";
 
 const DEFAULT_GATEWAY_URL = process.env.EXPO_PUBLIC_GATEWAY_URL || "http://localhost:8080";
+
+class MobileErrorBoundary extends React.Component<{ children: React.ReactNode }, { hasError: boolean; message: string }> {
+  constructor(props: { children: React.ReactNode }) {
+    super(props);
+    this.state = { hasError: false, message: "" };
+  }
+  static getDerivedStateFromError(error: unknown) {
+    return { hasError: true, message: error instanceof Error ? error.message : "Unexpected UI error" };
+  }
+  render() {
+    if (this.state.hasError) {
+      return (
+        <SafeAreaView style={{ flex: 1, justifyContent: "center", alignItems: "center", padding: 24, backgroundColor: "#F8FAFC" }}>
+          <Text style={{ fontSize: 18, fontWeight: "700", color: "#991B1B", marginBottom: 8 }}>Something went wrong</Text>
+          <Text style={{ fontSize: 13, color: "#475569", textAlign: "center", marginBottom: 16 }}>{this.state.message}</Text>
+          <TouchableOpacity
+            onPress={() => this.setState({ hasError: false, message: "" })}
+            style={{ backgroundColor: "#0F766E", paddingHorizontal: 18, paddingVertical: 10, borderRadius: 8 }}
+          >
+            <Text style={{ color: "#FFF", fontWeight: "700" }}>Reload App View</Text>
+          </TouchableOpacity>
+        </SafeAreaView>
+      );
+    }
+    return this.props.children;
+  }
+}
 
 const DEFAULT_BRANDING: TenantBranding = {
   companyName: "Khata ERP",
@@ -473,9 +500,22 @@ export default function App() {
     { key: "CONFLICTS", icon: "⚠", label: conflicts.length > 0 ? `Sync(${conflicts.length})` : "Sync" }
   ];
 
+  useEffect(() => {
+    const sub = BackHandler.addEventListener("hardwareBackPress", () => {
+      if (tab !== "HOME") {
+        setTab("HOME");
+        return true;
+      }
+      return false;
+    });
+    return () => sub.remove();
+  }, [tab]);
+
   return (
-    <SafeAreaView style={{ flex: 1 }}>
-      <View style={{ flex: 1 }}>
+    <MobileErrorBoundary>
+      <SafeAreaView style={{ flex: 1 }}>
+        <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === "ios" ? "padding" : undefined}>
+          <View style={{ flex: 1 }}>
         {tab === "HOME" && (
           <MobileHomeScreen
             branding={branding}
@@ -602,56 +642,61 @@ export default function App() {
         )}
       </View>
 
-      <View style={{ flexDirection: "row", borderTopWidth: 1, borderColor: "#E2E8F0", backgroundColor: "#FFF" }}>
-        {visibleTabs.map((t) => {
-          const active = tab === t.key;
-          return (
-            <TouchableOpacity
-              key={t.key}
-              onPress={() => setTab(t.key)}
-              style={{
-                flex: 1,
-                paddingHorizontal: 2,
-                paddingVertical: 8,
-                alignItems: "center",
-                justifyContent: "center",
-                backgroundColor: active ? branding.primaryHex : "#FFF"
-              }}
-            >
-              <Text style={{ fontSize: 13 }}>{t.icon}</Text>
-              <Text
-                numberOfLines={1}
-                adjustsFontSizeToFit
-                style={{ color: active ? "#FFF" : "#1E293B", fontWeight: "700", fontSize: 10, marginTop: 2 }}
-              >
-                {t.label}
-              </Text>
-            </TouchableOpacity>
-          );
-        })}
-        <TouchableOpacity
-          onPress={() => void handleSignOut()}
-          style={{
-            flex: 1,
-            paddingHorizontal: 2,
-            paddingVertical: 8,
-            alignItems: "center",
-            justifyContent: "center",
-            backgroundColor: "#FEF2F2",
-            borderLeftWidth: 1,
-            borderColor: "#E2E8F0"
-          }}
+      <View style={{ borderTopWidth: 1, borderColor: "#E2E8F0", backgroundColor: "#FFF" }}>
+        <ScrollView
+          horizontal={visibleTabs.length > 4}
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={visibleTabs.length <= 4 ? { flex: 1, flexDirection: "row" } : { flexDirection: "row" }}
         >
-          <Text style={{ fontSize: 13 }}>🚪</Text>
-          <Text
-            numberOfLines={1}
-            adjustsFontSizeToFit
-            style={{ color: "#DC2626", fontWeight: "700", fontSize: 10, marginTop: 2 }}
+          {visibleTabs.map((t) => {
+            const active = tab === t.key;
+            return (
+              <TouchableOpacity
+                key={t.key}
+                onPress={() => setTab(t.key)}
+                style={{
+                  flex: visibleTabs.length <= 4 ? 1 : undefined,
+                  minWidth: visibleTabs.length > 4 ? 68 : undefined,
+                  paddingHorizontal: 8,
+                  paddingVertical: 8,
+                  alignItems: "center",
+                  justifyContent: "center",
+                  backgroundColor: active ? branding.primaryHex : "#FFF"
+                }}
+              >
+                <Text style={{ fontSize: 13 }}>{t.icon}</Text>
+                <Text
+                  numberOfLines={1}
+                  style={{ color: active ? "#FFF" : "#1E293B", fontWeight: "700", fontSize: 11, marginTop: 2 }}
+                >
+                  {t.label}
+                </Text>
+              </TouchableOpacity>
+            );
+          })}
+          <TouchableOpacity
+            onPress={() => void handleSignOut()}
+            style={{
+              flex: visibleTabs.length <= 4 ? 1 : undefined,
+              minWidth: visibleTabs.length > 4 ? 68 : undefined,
+              paddingHorizontal: 8,
+              paddingVertical: 8,
+              alignItems: "center",
+              justifyContent: "center",
+              backgroundColor: "#FEF2F2",
+              borderLeftWidth: 1,
+              borderColor: "#E2E8F0"
+            }}
           >
-            Sign Out
-          </Text>
-        </TouchableOpacity>
+            <Text style={{ fontSize: 13 }}>🚪</Text>
+            <Text numberOfLines={1} style={{ color: "#DC2626", fontWeight: "700", fontSize: 11, marginTop: 2 }}>
+              Sign Out
+            </Text>
+          </TouchableOpacity>
+        </ScrollView>
       </View>
-    </SafeAreaView>
+        </KeyboardAvoidingView>
+      </SafeAreaView>
+    </MobileErrorBoundary>
   );
 }

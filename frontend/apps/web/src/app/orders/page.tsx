@@ -9,9 +9,11 @@ import {
   type CustomerOrder,
   type SaleInvoice
 } from "@khata/shared-types";
+import { ConfirmDialog } from "../../components/ConfirmDialog";
 import { ErpAppShell } from "../../components/ErpAppShell";
 import { InvoiceReceiptModal } from "../../components/InvoiceReceiptModal";
 import { useAuth } from "../../context/AuthContext";
+import { formatFriendlyError } from "../../lib/errors";
 
 export default function StoreOrdersPage() {
   const { api, session, branding, taxProfile } = useAuth();
@@ -24,16 +26,21 @@ export default function StoreOrdersPage() {
   const [discNote, setDiscNote] = useState<Record<string, string>>({});
   const [payModeByOrder, setPayModeByOrder] = useState<Record<string, "CASH" | "DIGITAL">>({});
   const [receiptModal, setReceiptModal] = useState<{ order: CustomerOrder; invoice?: SaleInvoice } | null>(null);
+  const [confirmCancelOrder, setConfirmCancelOrder] = useState<CustomerOrder | null>(null);
+  const [loadingOrders, setLoadingOrders] = useState(true);
   const [busyId, setBusyId] = useState("");
   const [msg, setMsg] = useState("");
 
   const load = useCallback(async () => {
     if (!session?.access_token) return;
+    setLoadingOrders(true);
     try {
       const res = await api.listStoreOrders();
       setOrders(res.orders || []);
     } catch (err) {
-      setMsg(err instanceof Error ? err.message : "Failed to load online orders");
+      setMsg(formatFriendlyError(err, "Failed to load online orders"));
+    } finally {
+      setLoadingOrders(false);
     }
   }, [api, session]);
 
@@ -73,7 +80,7 @@ export default function StoreOrdersPage() {
       setMsg(`Order ${ord.order_number} marked ${nextStatus.replace(/_/g, " ")}.`);
       void load();
     } catch (err) {
-      setMsg(err instanceof Error ? err.message : "Failed to update order status");
+      setMsg(formatFriendlyError(err, "Failed to update order status"));
     } finally {
       setBusyId("");
     }
@@ -99,7 +106,7 @@ export default function StoreOrdersPage() {
       window.dispatchEvent(new Event("khata:sales-updated"));
       void load();
     } catch (err) {
-      setMsg(err instanceof Error ? err.message : "Failed to generate invoice");
+      setMsg(formatFriendlyError(err, "Failed to generate invoice"));
     } finally {
       setBusyId("");
     }
@@ -170,7 +177,13 @@ export default function StoreOrdersPage() {
         ))}
       </div>
 
-      {filtered.length === 0 ? (
+      {loadingOrders && orders.length === 0 ? (
+        <div className="kh-card" style={{ display: "grid", gap: 10 }}>
+          <div className="kh-skeleton" style={{ height: 22, width: "40%" }} />
+          <div className="kh-skeleton" style={{ height: 72 }} />
+          <div className="kh-skeleton" style={{ height: 72 }} />
+        </div>
+      ) : filtered.length === 0 ? (
         <div className="kh-card" style={{ color: "var(--brand-muted)", fontSize: 13 }}>
           No customer orders in this queue yet. Customers who register and select your shop in Nearby Shops will appear here.
         </div>
@@ -426,7 +439,7 @@ export default function StoreOrdersPage() {
                           type="button"
                           className="kh-btn kh-btn-danger"
                           disabled={isBusy}
-                          onClick={() => void changeStatus(ord, "CANCELLED")}
+                          onClick={() => setConfirmCancelOrder(ord)}
                         >
                           Cancel Order
                         </button>
@@ -468,6 +481,26 @@ export default function StoreOrdersPage() {
           onClose={() => setReceiptModal(null)}
         />
       )}
+
+      <ConfirmDialog
+        open={Boolean(confirmCancelOrder)}
+        title="Cancel Customer Order?"
+        message={
+          confirmCancelOrder
+            ? `Are you sure you want to cancel order ${confirmCancelOrder.order_number} for ${confirmCancelOrder.customer_name}? This cannot be undone.`
+            : ""
+        }
+        confirmLabel="Yes, Cancel Order"
+        danger
+        busy={Boolean(confirmCancelOrder && busyId === confirmCancelOrder.order_id)}
+        onCancel={() => setConfirmCancelOrder(null)}
+        onConfirm={async () => {
+          if (!confirmCancelOrder) return;
+          const target = confirmCancelOrder;
+          setConfirmCancelOrder(null);
+          await changeStatus(target, "CANCELLED");
+        }}
+      />
     </ErpAppShell>
   );
 }

@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { ScrollView, Text, TextInput, TouchableOpacity, View } from "react-native";
+import { ActivityIndicator, KeyboardAvoidingView, Platform, ScrollView, Text, TextInput, TouchableOpacity, View } from "react-native";
 import { ErpApiClient } from "@khata/api-client";
 import { normalizeAuthSession, normalizeTenantBranding, type AuthSession, type TenantBranding, type WorkspaceMembership } from "@khata/shared-types";
 import { MobileImagePickerField } from "../components/MobileImagePickerField";
@@ -28,6 +28,7 @@ export function AuthScreen({ initialGatewayUrl, onAuthenticated }: AuthScreenPro
   const [setupToken, setSetupToken] = useState("");
   const [workspaces, setWorkspaces] = useState<WorkspaceMembership[]>([]);
   const [status, setStatus] = useState("");
+  const [statusTone, setStatusTone] = useState<"error" | "info">("error");
   const [busy, setBusy] = useState(false);
 
   const client = new ErpApiClient({
@@ -64,11 +65,13 @@ export function AuthScreen({ initialGatewayUrl, onAuthenticated }: AuthScreenPro
       });
       if (sess.needs_workspace_selection && sess.workspaces && sess.workspaces.length > 0) {
         setWorkspaces(sess.workspaces);
+        setStatusTone("info");
         setStatus("Select a workspace below to sign in.");
         return;
       }
       if (sess.needs_workspace_setup) {
         setSetupToken(sess.setup_token || "");
+        setStatusTone("info");
         setStatus(
           sess.setup_reason === "PENDING_APPROVAL"
             ? "Account pending approval by your Workspace Admin, or tap Browse Nearby Shops below to shop online."
@@ -84,6 +87,7 @@ export function AuthScreen({ initialGatewayUrl, onAuthenticated }: AuthScreenPro
       if (msg.toLowerCase().includes("mfa")) {
         setMfaPrompted(true);
       }
+      setStatusTone("error");
       setStatus(msg);
     } finally {
       setBusy(false);
@@ -126,7 +130,8 @@ export function AuthScreen({ initialGatewayUrl, onAuthenticated }: AuthScreenPro
   }
 
   return (
-    <ScrollView style={{ flex: 1, backgroundColor: "#F8FAFC", padding: 20 }}>
+    <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === "ios" ? "padding" : undefined}>
+      <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1, backgroundColor: "#F8FAFC", padding: 20 }}>
       <View style={{ backgroundColor: "#1E293B", padding: 18, borderRadius: 12, marginBottom: 16 }}>
         <Text style={{ color: "#FFF", fontSize: 22, fontWeight: "700" }}>Khata ERP Mobile</Text>
         <Text style={{ color: "#CBD5E1", fontSize: 12, marginTop: 4 }}>Offline-First POS &amp; Khatabook Sync</Text>
@@ -277,7 +282,25 @@ export function AuthScreen({ initialGatewayUrl, onAuthenticated }: AuthScreenPro
           </>
         )}
 
-        {status ? <Text style={{ color: "#DC2626", fontSize: 12 }}>{status}</Text> : null}
+        {busy && (
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+            <ActivityIndicator size="small" color="#0F766E" />
+            <Text style={{ fontSize: 12, color: "#0F766E", fontWeight: "600" }}>Please wait...</Text>
+          </View>
+        )}
+        {status ? (
+          <View
+            style={{
+              padding: 8,
+              borderRadius: 6,
+              backgroundColor: statusTone === "info" ? "#F0FDFA" : "#FEF2F2",
+              borderWidth: 1,
+              borderColor: statusTone === "info" ? "#99F6E4" : "#FECACA"
+            }}
+          >
+            <Text style={{ color: statusTone === "info" ? "#0F766E" : "#DC2626", fontSize: 12, fontWeight: "600" }}>{status}</Text>
+          </View>
+        ) : null}
 
         {setupToken ? (
           <View style={{ gap: 8, padding: 10, borderRadius: 8, backgroundColor: "#EFF6FF", borderWidth: 1, borderColor: "#BFDBFE" }}>
@@ -359,6 +382,7 @@ export function AuthScreen({ initialGatewayUrl, onAuthenticated }: AuthScreenPro
           </Text>
         </TouchableOpacity>
       </View>
-    </ScrollView>
+      </ScrollView>
+    </KeyboardAvoidingView>
   );
 }

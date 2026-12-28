@@ -635,6 +635,7 @@ export default function PosPage() {
 
       {showAddItem && (
         <div
+          onClick={() => setShowAddItem(false)}
           style={{
             position: "fixed",
             inset: 0,
@@ -646,13 +647,17 @@ export default function PosPage() {
           }}
         >
           <form
+            role="dialog"
+            aria-modal="true"
+            aria-label="Quick Add Item and Add to Bill"
             onSubmit={handleQuickCreateItem}
+            onClick={(e) => e.stopPropagation()}
             className="kh-card"
             style={{ width: "100%", maxWidth: 480, padding: 20, boxShadow: "0 20px 40px rgba(0,0,0,0.2)" }}
           >
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
               <h3 style={{ margin: 0 }}>Quick Add Item &amp; Add to Bill</h3>
-              <button type="button" className="kh-btn kh-btn-secondary" onClick={() => setShowAddItem(false)}>
+              <button type="button" aria-label="Close modal" className="kh-btn kh-btn-secondary" onClick={() => setShowAddItem(false)}>
                 ×
               </button>
             </div>
