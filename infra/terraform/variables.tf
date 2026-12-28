@@ -141,3 +141,51 @@ variable "twilio_auth_token_secret" {
   type        = string
   default     = ""
 }
+
+variable "payment_provider" {
+  description = "Configurable online payment gateway provider (none | razorpay | cashfree)"
+  type        = string
+  default     = "none"
+}
+
+variable "razorpay_key_id" {
+  description = "Optional Razorpay public key_id (rzp_test_... or rzp_live_...)"
+  type        = string
+  default     = ""
+}
+
+variable "razorpay_key_secret_secret" {
+  description = "Optional Secret Manager secret ID holding RAZORPAY_KEY_SECRET"
+  type        = string
+  default     = ""
+}
+
+variable "razorpay_webhook_secret_secret" {
+  description = "Optional Secret Manager secret ID holding RAZORPAY_WEBHOOK_SECRET"
+  type        = string
+  default     = ""
+}
+
+variable "cashfree_app_id" {
+  description = "Optional Cashfree App / Client ID"
+  type        = string
+  default     = ""
+}
+
+variable "cashfree_env" {
+  description = "Cashfree PG environment (sandbox | production)"
+  type        = string
+  default     = "sandbox"
+}
+
+variable "cashfree_secret_key_secret" {
+  description = "Optional Secret Manager secret ID holding CASHFREE_SECRET_KEY"
+  type        = string
+  default     = ""
+}
+
+variable "cashfree_webhook_secret_secret" {
+  description = "Optional Secret Manager secret ID holding CASHFREE_WEBHOOK_SECRET"
+  type        = string
+  default     = ""
+}

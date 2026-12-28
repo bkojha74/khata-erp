@@ -40,6 +40,10 @@ type SalesReadClient interface {
 	ListSalesByDate(ctx context.Context, businessDate string) ([]domain.ProjectedSale, error)
 }
 
+type PurchaseReadClient interface {
+	ListPurchasesByDate(ctx context.Context, businessDate string) ([]domain.PurchaseITCInput, error)
+}
+
 type SalesShiftClient interface {
 	RecordShiftCashAdjustment(ctx context.Context, cashKhataCollectedPaise, cashDrawerExpensesPaise int64) error
 }
@@ -79,6 +83,7 @@ type Service struct {
 	outbox       outbox.Store
 	audit        audit.Publisher
 	salesClient  SalesReadClient
+	invClient    PurchaseReadClient
 	shiftClient  SalesShiftClient
 	tenantClient TenantScheduleClient
 	uploader     storage.ObjectUploader
@@ -94,6 +99,11 @@ func (s *Service) WithSalesClient(client SalesReadClient) *Service {
 	if shc, ok := client.(SalesShiftClient); ok {
 		s.shiftClient = shc
 	}
+	return s
+}
+
+func (s *Service) WithInventoryClient(client PurchaseReadClient) *Service {
+	s.invClient = client
 	return s
 }
 
@@ -428,6 +438,99 @@ func (s *Service) ExportGSTRCSV(ctx context.Context, businessDate string) (strin
 		"",
 		fmt.Sprintf("%.2f", float64(summary.TotalTax)/100.0),
 	})
+	w.Flush()
+	return buf.String(), nil
+}
+
+func normalizeMonthParam(raw string) (string, error) {
+	m := strings.TrimSpace(raw)
+	if m == "" {
+		return time.Now().UTC().Format("2006-01"), nil
+	}
+	if len(m) >= 7 {
+		m = m[:7]
+	}
+	if _, err := time.Parse("2006-01", m); err != nil {
+		return "", errors.New("month must be in YYYY-MM format")
+	}
+	return m, nil
+}
+
+func (s *Service) GetMonthlyGSTReport(ctx context.Context, month string) (domain.MonthlyGSTReport, error) {
+	tid, err := tenant.MustTenantID(ctx)
+	if err != nil {
+		return domain.MonthlyGSTReport{}, err
+	}
+	normMonth, err := normalizeMonthParam(month)
+	if err != nil {
+		return domain.MonthlyGSTReport{}, err
+	}
+
+	var sales []domain.ProjectedSale
+	if s.salesClient != nil {
+		if live, lErr := s.salesClient.ListSalesByDate(ctx, ""); lErr == nil {
+			sales = append(sales, live...)
+		}
+	}
+	proj, pErr := s.repo.ListProjectedSales(ctx, tid, "")
+	if pErr != nil && len(sales) == 0 {
+		return domain.MonthlyGSTReport{}, pErr
+	}
+	seenID := make(map[string]struct{}, len(sales))
+	for _, sl := range sales {
+		seenID[sl.InvoiceID] = struct{}{}
+	}
+	for _, ps := range proj {
+		if _, exists := seenID[ps.InvoiceID]; !exists {
+			sales = append(sales, ps)
+		}
+	}
+
+	var purchases []domain.PurchaseITCInput
+	if s.invClient != nil {
+		if pList, invErr := s.invClient.ListPurchasesByDate(ctx, ""); invErr == nil {
+			purchases = pList
+		}
+	}
+	return domain.ComputeMonthlyGSTReport(tid, normMonth, sales, purchases), nil
+}
+
+func (s *Service) ExportMonthlyGSTCSV(ctx context.Context, month string) (string, error) {
+	rpt, err := s.GetMonthlyGSTReport(ctx, month)
+	if err != nil {
+		return "", err
+	}
+	var buf bytes.Buffer
+	w := csv.NewWriter(&buf)
+	_ = w.Write([]string{"Section", "Month", "Taxable (INR)", "CGST (INR)", "SGST (INR)", "IGST (INR)", "Cess (INR)", "Total Tax (INR)"})
+	writeRow := func(section string, b domain.GSTTaxBreakdown) {
+		_ = w.Write([]string{
+			section,
+			rpt.Month,
+			fmt.Sprintf("%.2f", float64(b.TaxablePaise)/100.0),
+			fmt.Sprintf("%.2f", float64(b.CGSTPaise)/100.0),
+			fmt.Sprintf("%.2f", float64(b.SGSTPaise)/100.0),
+			fmt.Sprintf("%.2f", float64(b.IGSTPaise)/100.0),
+			fmt.Sprintf("%.2f", float64(b.CessPaise)/100.0),
+			fmt.Sprintf("%.2f", float64(b.TotalTaxPaise)/100.0),
+		})
+	}
+	writeRow("OUTPUT_GST_SALES", rpt.OutputTax)
+	writeRow("INPUT_TAX_CREDIT_PURCHASES", rpt.InputTaxCredit)
+	writeRow("NET_GST_PAYABLE", rpt.NetTaxPayable)
+	_ = w.Write([]string{"SUMMARY_STATUS", rpt.Month, rpt.Status, "", "", "", "ITC_CARRY_FORWARD_INR", fmt.Sprintf("%.2f", float64(rpt.ITCCarryForwardPaise)/100.0)})
+	_ = w.Write([]string{})
+	_ = w.Write([]string{"Rate Breakdown (%)", "Taxable (INR)", "CGST (INR)", "SGST (INR)", "IGST (INR)", "Cess (INR)"})
+	for _, b := range rpt.RateBreakdown {
+		_ = w.Write([]string{
+			fmt.Sprintf("%.2f", float64(b.GSTRateBps)/100.0),
+			fmt.Sprintf("%.2f", float64(b.TaxablePaise)/100.0),
+			fmt.Sprintf("%.2f", float64(b.CGSTPaise)/100.0),
+			fmt.Sprintf("%.2f", float64(b.SGSTPaise)/100.0),
+			fmt.Sprintf("%.2f", float64(b.IGSTPaise)/100.0),
+			fmt.Sprintf("%.2f", float64(b.CessPaise)/100.0),
+		})
+	}
 	w.Flush()
 	return buf.String(), nil
 }

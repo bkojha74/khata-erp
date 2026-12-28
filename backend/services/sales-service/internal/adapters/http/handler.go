@@ -250,4 +250,29 @@ func RegisterRoutesWithSecret(mux *http.ServeMux, svc *application.Service, tm *
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{"orders": list})
 	})))
+
+	mux.Handle("GET /internal/v1/orders/{orderID}", withCtx(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ord, err := svc.GetCustomerOrderByID(r.Context(), r.PathValue("orderID"))
+		if err != nil {
+			http.Error(w, `{"code":"NOT_FOUND","message":"`+err.Error()+`"}`, http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(ord)
+	})))
+
+	mux.Handle("POST /internal/v1/orders/{orderID}/payment", withCtx(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body application.UpdateOrderPaymentInput
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			http.Error(w, `{"code":"BAD_REQUEST"}`, http.StatusBadRequest)
+			return
+		}
+		ord, err := svc.UpdateCustomerOrderPayment(r.Context(), r.PathValue("orderID"), body)
+		if err != nil {
+			http.Error(w, `{"code":"NOT_FOUND","message":"`+err.Error()+`"}`, http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(ord)
+	})))
 }

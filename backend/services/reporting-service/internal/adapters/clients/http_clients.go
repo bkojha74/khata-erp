@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"github.com/khata-erp/backend/pkg/auth"
@@ -187,4 +188,78 @@ func (c *HTTPTenantScheduleClient) ListActiveTenants(ctx context.Context) ([]app
 		})
 	}
 	return out, nil
+}
+
+type HTTPInventoryClient struct {
+	BaseURL        string
+	InternalSecret []byte
+	Client         *http.Client
+}
+
+func NewHTTPInventoryClient(baseURL string, internalSecret []byte) *HTTPInventoryClient {
+	return &HTTPInventoryClient{
+		BaseURL:        strings.TrimRight(baseURL, "/"),
+		InternalSecret: internalSecret,
+		Client:         httpx.NewCloudRunClient(5 * time.Second),
+	}
+}
+
+func (c *HTTPInventoryClient) ListPurchasesByDate(ctx context.Context, businessDate string) ([]domain.PurchaseITCInput, error) {
+	if c == nil || c.BaseURL == "" {
+		return nil, nil
+	}
+	var all []domain.PurchaseITCInput
+	cursor := ""
+	for page := 0; page < 50; page++ {
+		u := c.BaseURL + "/api/v1/purchases?limit=200&all_branches=true"
+		if businessDate != "" {
+			u += "&business_date=" + url.QueryEscape(businessDate)
+		}
+		if cursor != "" {
+			u += "&cursor=" + url.QueryEscape(cursor)
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+		if err != nil {
+			return nil, err
+		}
+		if sc, err := tenant.FromContext(ctx); err == nil {
+			readPerms := make(map[string]struct{}, len(sc.Permissions)+1)
+			for k, v := range sc.Permissions {
+				readPerms[k] = v
+			}
+			readPerms["inventory:item:read"] = struct{}{}
+			sc.Permissions = readPerms
+			auth.InjectSignedSecurityHeaders(req.Header, sc, c.InternalSecret)
+		}
+		if tc, ok := telemetry.TraceFromContext(ctx); ok && tc.TraceID != "" {
+			req.Header.Set(telemetry.TraceparentHeader, fmt.Sprintf("00-%s-%s-01", tc.TraceID, tc.SpanID))
+		}
+		resp, err := c.Client.Do(req)
+		if err != nil {
+			return nil, err
+		}
+		var payload struct {
+			Purchases  []domain.PurchaseITCInput `json:"purchases"`
+			NextCursor string                    `json:"next_cursor"`
+		}
+		decodeErr := json.NewDecoder(resp.Body).Decode(&payload)
+		statusCode := resp.StatusCode
+		_ = resp.Body.Close()
+		if statusCode >= 300 {
+			return nil, fmt.Errorf("inventory-service returned %d", statusCode)
+		}
+		if decodeErr != nil {
+			return nil, decodeErr
+		}
+		for _, p := range payload.Purchases {
+			if businessDate == "" || p.BusinessDate == businessDate {
+				all = append(all, p)
+			}
+		}
+		if payload.NextCursor == "" || payload.NextCursor == cursor {
+			break
+		}
+		cursor = payload.NextCursor
+	}
+	return all, nil
 }

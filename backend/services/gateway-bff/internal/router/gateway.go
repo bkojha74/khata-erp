@@ -13,6 +13,7 @@ import (
 	"github.com/khata-erp/backend/pkg/httpx"
 	"github.com/khata-erp/backend/pkg/idempotency"
 	"github.com/khata-erp/backend/pkg/outbox"
+	"github.com/khata-erp/backend/pkg/payment"
 	"github.com/khata-erp/backend/pkg/ratelimit"
 	"github.com/khata-erp/backend/pkg/storage"
 	"github.com/khata-erp/backend/pkg/telemetry"
@@ -40,6 +41,7 @@ type Config struct {
 	Limiter        *ratelimit.Limiter
 	CacheStore     cache.Store
 	MediaStore     storage.MediaStore
+	Payment        payment.Provider
 }
 
 func NewGatewayHandler(cfg Config, tm *auth.TokenManager, rev auth.RevocationChecker, idemStore idempotency.Store) (http.Handler, error) {
@@ -54,6 +56,9 @@ func NewGatewayHandler(cfg Config, tm *auth.TokenManager, rev auth.RevocationChe
 	}
 	if cfg.MediaStore == nil {
 		cfg.MediaStore = storage.NewMediaStoreFromEnv()
+	}
+	if cfg.Payment == nil {
+		cfg.Payment = payment.NewNoneProvider()
 	}
 
 	mux := http.NewServeMux()
@@ -221,11 +226,16 @@ func NewGatewayHandler(cfg Config, tm *auth.TokenManager, rev auth.RevocationChe
 	// Public storefront discovery & customer order routes
 	mux.Handle("GET /api/v1/marketplace/shops", authLimit(handleMarketplaceShops(cfg)))
 	mux.Handle("GET /api/v1/marketplace/shops/{tenantCode}/items", authLimit(handleMarketplaceShopItems(cfg)))
+	mux.Handle("GET /api/v1/marketplace/payment-config", authLimit(handleMarketplacePaymentConfig(cfg)))
 	mux.Handle("GET /api/v1/marketplace/phone-status", authLimit(handleMarketplacePhoneStatus(cfg, tm)))
 	mux.Handle("POST /api/v1/marketplace/phone-otp/send", authLimit(handleMarketplaceSendPhoneOTP(cfg, tm)))
 	mux.Handle("POST /api/v1/marketplace/phone-otp/verify", authLimit(handleMarketplaceVerifyPhoneOTP(cfg, tm)))
 	mux.Handle("POST /api/v1/marketplace/orders", authLimit(handleMarketplacePlaceOrder(cfg, tm)))
+	mux.Handle("POST /api/v1/marketplace/payments/verify", authLimit(handleMarketplaceVerifyPayment(cfg, tm)))
+	mux.Handle("POST /api/v1/marketplace/payments/failure", authLimit(handleMarketplaceReportPaymentFailure(cfg, tm)))
+	mux.Handle("POST /api/v1/marketplace/orders/{orderID}/retry-payment", authLimit(handleMarketplaceRetryPayment(cfg, tm)))
 	mux.Handle("GET /api/v1/marketplace/orders", authLimit(handleMarketplaceMyOrders(cfg, tm)))
+	mux.Handle("POST /api/v1/webhooks/payments/{provider}", handlePaymentWebhook(cfg))
 
 	// Sales, Returns, Shifts & Offline Conflicts
 	mux.Handle("/api/v1/sales", protectIdem(salProxy))

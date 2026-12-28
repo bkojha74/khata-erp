@@ -14,8 +14,11 @@ import {
   type KhataEntry,
   type LoginResponse,
   type MediaUploadResult,
+  type MonthlyGSTReport,
   type NotificationReceipt,
   type OfflineConflict,
+  type PaymentConfig,
+  type PaymentSession,
   type ProfitBreakdownReport,
   type PurchaseBill,
   type CustomerOrder,
@@ -350,6 +353,55 @@ export class ErpApiClient {
     );
   }
 
+  getMarketplacePaymentConfig() {
+    return this.get<PaymentConfig>("/api/v1/marketplace/payment-config", { skipAuthRefresh: true });
+  }
+
+  verifyMarketplacePayment(body: {
+    order_id: string;
+    gateway_order_id: string;
+    payment_id?: string;
+    signature?: string;
+  }) {
+    return this.mutate<typeof body, { verified: boolean; trace_id?: string; order: CustomerOrder }>(
+      "/api/v1/marketplace/payments/verify",
+      body,
+      "",
+      "POST",
+      { skipAuthRefresh: true }
+    );
+  }
+
+  reportMarketplacePaymentFailure(body: {
+    order_id: string;
+    gateway_order_id?: string;
+    payment_id?: string;
+    method?: string;
+    error_code?: string;
+    error_reason?: string;
+    error_source?: string;
+    error_step?: string;
+    error_description?: string;
+  }) {
+    return this.mutate<typeof body, { recorded: boolean; trace_id?: string; order: CustomerOrder }>(
+      "/api/v1/marketplace/payments/failure",
+      body,
+      "",
+      "POST",
+      { skipAuthRefresh: true }
+    );
+  }
+
+  retryMarketplaceOrderPayment(orderId: string, body?: { return_url?: string }) {
+    return this.mutate<{ return_url?: string }, { order: CustomerOrder; payment_session: PaymentSession; trace_id?: string }>(
+      `/api/v1/marketplace/orders/${encodeURIComponent(orderId)}/retry-payment`,
+      body ?? {},
+      "",
+      "POST",
+      { skipAuthRefresh: true }
+    );
+  }
+
   placeMarketplaceOrder(
     body: {
       tenant_code: string;
@@ -362,6 +414,7 @@ export class ErpApiClient {
       fulfillment_type: "DELIVERY" | "PICKUP";
       payment_method: "PAY_ONLINE" | "PAY_ON_DELIVERY";
       online_payment_ref?: string;
+      return_url?: string;
       otp?: string;
       items: { item_id: string; qty_milli: number }[];
     },
@@ -781,6 +834,10 @@ export class ErpApiClient {
 
   getGstrSummary(businessDate: string) {
     return this.get<GSTRSummary>(`/api/v1/reports/gstr?business_date=${encodeURIComponent(businessDate)}`);
+  }
+
+  getMonthlyGstReport(month: string) {
+    return this.get<MonthlyGSTReport>(`/api/v1/reports/gstr/monthly?month=${encodeURIComponent(month)}`);
   }
 
   getProfitBreakdown(businessDate: string) {

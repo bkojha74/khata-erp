@@ -11,6 +11,7 @@ import {
   phonesMatch,
   type AuthSession,
   type CustomerOrder,
+  type PaymentConfig,
   type PublicShopItem,
   type PublicShopSummary
 } from "@khata/shared-types";
@@ -60,6 +61,7 @@ export function CustomerShopScreen({
   const [otpInput, setOtpInput] = useState("");
   const [otpHint, setOtpHint] = useState("");
   const [otpBusy, setOtpBusy] = useState(false);
+  const [paymentConfig, setPaymentConfig] = useState<PaymentConfig | null>(null);
   const [deliveryAddress, setDeliveryAddress] = useState(
     session.user_address || [session.user_city, session.user_postal_code].filter(Boolean).join(", ")
   );
@@ -101,7 +103,13 @@ export function CustomerShopScreen({
 
   useEffect(() => {
     void loadOrders();
-  }, [loadOrders]);
+    void api
+      .getMarketplacePaymentConfig()
+      .then((cfg) => setPaymentConfig(cfg))
+      .catch(() => {
+        // ignore if offline
+      });
+  }, [loadOrders, api]);
 
   async function selectShop(shop: PublicShopSummary) {
     setSelectedShop(shop);
@@ -241,6 +249,10 @@ export function CustomerShopScreen({
     setBusy(true);
     setStatusMsg("");
     try {
+      const manualRef =
+        paymentMethod === "PAY_ONLINE" && !paymentConfig?.enabled
+          ? onlineRef.trim() || `UPI-${Date.now().toString(36).toUpperCase()}`
+          : undefined;
       const ord = await api.placeMarketplaceOrder(
         {
           tenant_code: selectedShop.tenant_code,
@@ -252,14 +264,20 @@ export function CustomerShopScreen({
           delivery_address: fulfillmentType === "DELIVERY" ? deliveryAddress.trim() : "Customer Counter Pickup",
           fulfillment_type: fulfillmentType,
           payment_method: paymentMethod,
-          online_payment_ref: paymentMethod === "PAY_ONLINE" ? onlineRef.trim() || `UPI-${Date.now().toString(36).toUpperCase()}` : undefined,
+          online_payment_ref: manualRef,
           items: cart.map((c) => ({ item_id: c.item.item_id, qty_milli: c.qtyMilli }))
         },
         generateIdempotencyKey("mcord")
       );
       setCart([]);
       setOnlineRef("");
-      setStatusMsg(`Order ${ord.order_number} placed at ${selectedShop.company_name}!`);
+      if (ord.payment_session) {
+        setStatusMsg(
+          `Order ${ord.order_number} created (${ord.payment_session.provider} session ready). Complete online payment and tap Verify Payment in My Orders.`
+        );
+      } else {
+        setStatusMsg(`Order ${ord.order_number} placed at ${selectedShop.company_name}!`);
+      }
       setTab("ORDERS");
       void loadOrders();
     } catch (err) {
@@ -593,14 +611,19 @@ export function CustomerShopScreen({
                         style={{ borderWidth: 1, borderColor: "#CBD5E1", borderRadius: 6, padding: 8 }}
                       />
                     )}
-                    {paymentMethod === "PAY_ONLINE" && (
-                      <TextInput
-                        value={onlineRef}
-                        onChangeText={setOnlineRef}
-                        placeholder="UPI Ref (optional)"
-                        style={{ borderWidth: 1, borderColor: "#CBD5E1", borderRadius: 6, padding: 8 }}
-                      />
-                    )}
+                    {paymentMethod === "PAY_ONLINE" &&
+                      (paymentConfig?.enabled ? (
+                        <Text style={{ fontSize: 12, color: "#1E3A8A", backgroundColor: "#EFF6FF", padding: 8, borderRadius: 6 }}>
+                          Gateway active: {paymentConfig.provider.toUpperCase()} ({paymentConfig.mode || "sandbox"})
+                        </Text>
+                      ) : (
+                        <TextInput
+                          value={onlineRef}
+                          onChangeText={setOnlineRef}
+                          placeholder="UPI Ref (optional)"
+                          style={{ borderWidth: 1, borderColor: "#CBD5E1", borderRadius: 6, padding: 8 }}
+                        />
+                      ))}
 
                     <Text style={{ fontSize: 16, fontWeight: "800", color: "#0F172A" }}>
                       Est. Total: {formatPaiseINR(cartTotals.grand)}
@@ -649,6 +672,64 @@ export function CustomerShopScreen({
                   <Text style={{ fontSize: 15, fontWeight: "800", marginTop: 4 }}>
                     Total: {formatPaiseINR(ord.final_total_paise || ord.estimated_total_paise)}
                   </Text>
+                  {ord.payment_status === "PAYMENT_FAILED" && (
+                    <View style={{ marginTop: 8, backgroundColor: "#FEF2F2", borderWidth: 1, borderColor: "#FECACA", padding: 8, borderRadius: 6, gap: 3 }}>
+                      <Text style={{ color: "#991B1B", fontWeight: "700", fontSize: 12 }}>
+                        Payment Failed{ord.payment_failure_source ? ` (${ord.payment_failure_source})` : ""}
+                      </Text>
+                      {ord.payment_failure_reason ? (
+                        <Text style={{ color: "#7F1D1D", fontSize: 12 }}>
+                          {ord.payment_failure_reason}
+                          {ord.payment_failure_code ? ` [${ord.payment_failure_code}]` : ""}
+                        </Text>
+                      ) : null}
+                    </View>
+                  )}
+                  {(ord.payment_status === "PENDING_ONLINE" || ord.payment_status === "PAYMENT_FAILED") &&
+                  ord.payment_method === "PAY_ONLINE" &&
+                  ord.status !== "CANCELLED" ? (
+                    <View style={{ marginTop: 8, flexDirection: "row", gap: 8 }}>
+                      {paymentConfig?.enabled ? (
+                        <TouchableOpacity
+                          onPress={async () => {
+                            try {
+                              const retried = await api.retryMarketplaceOrderPayment(ord.order_id);
+                              setStatusMsg(
+                                `New ${retried.payment_session.provider} session (${retried.payment_session.gateway_order_id}) ready for ${ord.order_number}.`
+                              );
+                            } catch (err) {
+                              setStatusMsg(err instanceof Error ? err.message : "Could not initialize retry session.");
+                            } finally {
+                              void loadOrders();
+                            }
+                          }}
+                          style={{ flex: 1, backgroundColor: "#0F766E", padding: 8, borderRadius: 6, alignItems: "center" }}
+                        >
+                          <Text style={{ color: "#FFF", fontWeight: "700", fontSize: 12 }}>Retry Payment</Text>
+                        </TouchableOpacity>
+                      ) : null}
+                      {ord.gateway_order_id ? (
+                        <TouchableOpacity
+                          onPress={async () => {
+                            try {
+                              await api.verifyMarketplacePayment({
+                                order_id: ord.order_id,
+                                gateway_order_id: ord.gateway_order_id!
+                              });
+                              setStatusMsg(`Payment verified for ${ord.order_number}!`);
+                            } catch (err) {
+                              setStatusMsg(err instanceof Error ? err.message : "Payment still pending.");
+                            } finally {
+                              void loadOrders();
+                            }
+                          }}
+                          style={{ flex: 1, backgroundColor: "#FEF3C7", padding: 8, borderRadius: 6, alignItems: "center" }}
+                        >
+                          <Text style={{ color: "#92400E", fontWeight: "700", fontSize: 12 }}>Verify Payment Status</Text>
+                        </TouchableOpacity>
+                      ) : null}
+                    </View>
+                  ) : null}
                 </View>
               );
             })}

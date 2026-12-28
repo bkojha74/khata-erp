@@ -21,6 +21,7 @@ var (
 type CustomerOrderRepository interface {
 	SaveOrder(ctx context.Context, order domain.CustomerOrder) error
 	GetOrder(ctx context.Context, tenantID, orderID string) (domain.CustomerOrder, error)
+	GetOrderByID(ctx context.Context, orderID string) (domain.CustomerOrder, error)
 	ListOrdersByTenant(ctx context.Context, tenantID string) ([]domain.CustomerOrder, error)
 	ListOrdersByCustomer(ctx context.Context, customerUserID string) ([]domain.CustomerOrder, error)
 }
@@ -38,6 +39,9 @@ type CreateOrderInput struct {
 	DeliveryAddress    string                     `json:"delivery_address,omitempty"`
 	FulfillmentType    string                     `json:"fulfillment_type"` // DELIVERY | PICKUP
 	PaymentMethod      string                     `json:"payment_method"`   // PAY_ONLINE | PAY_ON_DELIVERY
+	PaymentStatus      string                     `json:"payment_status,omitempty"`
+	PaymentProvider    string                     `json:"payment_provider,omitempty"`
+	GatewayOrderID     string                     `json:"gateway_order_id,omitempty"`
 	OnlinePaymentRef   string                     `json:"online_payment_ref,omitempty"`
 	Lines              []domain.CustomerOrderLine `json:"lines"`
 }
@@ -97,7 +101,11 @@ func (s *Service) CreateCustomerOrder(ctx context.Context, in CreateOrderInput) 
 	}
 	payStatus := "PENDING_ON_DELIVERY"
 	if payMethod == "PAY_ONLINE" {
-		payStatus = "PAID_ONLINE"
+		if ps := strings.ToUpper(strings.TrimSpace(in.PaymentStatus)); ps == "PENDING_ONLINE" || ps == "PAID_ONLINE" {
+			payStatus = ps
+		} else {
+			payStatus = "PAID_ONLINE"
+		}
 	}
 
 	now := time.Now().UTC()
@@ -137,6 +145,8 @@ func (s *Service) CreateCustomerOrder(ctx context.Context, in CreateOrderInput) 
 		FulfillmentType:    fulfillment,
 		PaymentMethod:      payMethod,
 		PaymentStatus:      payStatus,
+		PaymentProvider:    strings.ToLower(strings.TrimSpace(in.PaymentProvider)),
+		GatewayOrderID:     strings.TrimSpace(in.GatewayOrderID),
 		OnlinePaymentRef:   strings.TrimSpace(in.OnlinePaymentRef),
 		Lines:              lines,
 		EstimatedTotal:     estTotal,
@@ -184,6 +194,183 @@ func (s *Service) ListCustomerOrders(ctx context.Context, customerUserID string)
 		return list[i].CreatedAt.After(list[j].CreatedAt)
 	})
 	return list, nil
+}
+
+func (s *Service) GetCustomerOrderByID(ctx context.Context, orderID string) (domain.CustomerOrder, error) {
+	or, err := s.orderRepo()
+	if err != nil {
+		return domain.CustomerOrder{}, err
+	}
+	return or.GetOrderByID(ctx, strings.TrimSpace(orderID))
+}
+
+type UpdateOrderPaymentInput struct {
+	PaymentStatus    string `json:"payment_status"`
+	PaymentProvider  string `json:"payment_provider,omitempty"`
+	GatewayOrderID   string `json:"gateway_order_id,omitempty"`
+	OnlinePaymentRef string `json:"online_payment_ref,omitempty"`
+	Method           string `json:"method,omitempty"`
+	ErrorCode        string `json:"error_code,omitempty"`
+	ErrorReason      string `json:"error_reason,omitempty"`
+	ErrorSource      string `json:"error_source,omitempty"`
+	ErrorStep        string `json:"error_step,omitempty"`
+	ErrorDescription string `json:"error_description,omitempty"`
+	TraceID          string `json:"trace_id,omitempty"`
+}
+
+func (s *Service) UpdateCustomerOrderPayment(ctx context.Context, orderID string, in UpdateOrderPaymentInput) (domain.CustomerOrder, error) {
+	or, err := s.orderRepo()
+	if err != nil {
+		return domain.CustomerOrder{}, err
+	}
+	ord, err := or.GetOrderByID(ctx, strings.TrimSpace(orderID))
+	if err != nil {
+		return domain.CustomerOrder{}, err
+	}
+	now := time.Now().UTC()
+	ps := strings.ToUpper(strings.TrimSpace(in.PaymentStatus))
+	if ps != "" {
+		// Do not regress an already paid order back to pending/failed on stale webhook events.
+		if ord.PaymentStatus != "PAID_ONLINE" || ps == "PAID_ONLINE" {
+			ord.PaymentStatus = ps
+		}
+	}
+	if p := strings.ToLower(strings.TrimSpace(in.PaymentProvider)); p != "" {
+		ord.PaymentProvider = p
+	}
+	if gid := strings.TrimSpace(in.GatewayOrderID); gid != "" {
+		ord.GatewayOrderID = gid
+	}
+	if ref := strings.TrimSpace(in.OnlinePaymentRef); ref != "" {
+		ord.OnlinePaymentRef = ref
+	}
+
+	errDesc := strings.TrimSpace(in.ErrorDescription)
+	if errDesc == "" {
+		errDesc = strings.TrimSpace(in.ErrorReason)
+	}
+	if ps == "PAYMENT_FAILED" && ord.PaymentStatus != "PAID_ONLINE" {
+		ord.PaymentFailureCode = strings.TrimSpace(in.ErrorCode)
+		ord.PaymentFailureReason = errDesc
+		ord.PaymentFailureSource = strings.TrimSpace(in.ErrorSource)
+		ord.PaymentFailureStep = strings.TrimSpace(in.ErrorStep)
+		failedAt := now
+		ord.PaymentFailedAt = &failedAt
+	} else if ps == "PAID_ONLINE" {
+		ord.PaymentFailureCode = ""
+		ord.PaymentFailureReason = ""
+		ord.PaymentFailureSource = ""
+		ord.PaymentFailureStep = ""
+		ord.PaymentFailedAt = nil
+	}
+
+	if ps == "PAYMENT_FAILED" || ps == "PAID_ONLINE" || errDesc != "" || strings.TrimSpace(in.OnlinePaymentRef) != "" {
+		attemptStatus := ps
+		if attemptStatus == "" {
+			attemptStatus = ord.PaymentStatus
+		}
+		attempt := domain.PaymentAttempt{
+			AttemptID:        ulid.New(),
+			Provider:         firstNonEmpty(strings.ToLower(strings.TrimSpace(in.PaymentProvider)), ord.PaymentProvider),
+			GatewayOrderID:   firstNonEmpty(strings.TrimSpace(in.GatewayOrderID), ord.GatewayOrderID),
+			PaymentID:        strings.TrimSpace(in.OnlinePaymentRef),
+			Method:           strings.TrimSpace(in.Method),
+			Status:           attemptStatus,
+			ErrorCode:        strings.TrimSpace(in.ErrorCode),
+			ErrorReason:      strings.TrimSpace(in.ErrorReason),
+			ErrorSource:      strings.TrimSpace(in.ErrorSource),
+			ErrorStep:        strings.TrimSpace(in.ErrorStep),
+			ErrorDescription: errDesc,
+			TraceID:          strings.TrimSpace(in.TraceID),
+			RecordedAt:       now,
+		}
+		dupIdx := -1
+		if attempt.PaymentID != "" {
+			for i := len(ord.PaymentAttempts) - 1; i >= 0; i-- {
+				if ord.PaymentAttempts[i].PaymentID == attempt.PaymentID && ord.PaymentAttempts[i].Status == attempt.Status {
+					dupIdx = i
+					break
+				}
+			}
+		}
+		if dupIdx >= 0 {
+			if attempt.ErrorCode != "" {
+				ord.PaymentAttempts[dupIdx].ErrorCode = attempt.ErrorCode
+			}
+			if attempt.ErrorReason != "" {
+				ord.PaymentAttempts[dupIdx].ErrorReason = attempt.ErrorReason
+			}
+			if attempt.ErrorSource != "" {
+				ord.PaymentAttempts[dupIdx].ErrorSource = attempt.ErrorSource
+			}
+			if attempt.ErrorStep != "" {
+				ord.PaymentAttempts[dupIdx].ErrorStep = attempt.ErrorStep
+			}
+			if attempt.ErrorDescription != "" {
+				ord.PaymentAttempts[dupIdx].ErrorDescription = attempt.ErrorDescription
+			}
+			if attempt.Method != "" {
+				ord.PaymentAttempts[dupIdx].Method = attempt.Method
+			}
+			if attempt.TraceID != "" {
+				ord.PaymentAttempts[dupIdx].TraceID = attempt.TraceID
+			}
+			ord.PaymentAttempts[dupIdx].RecordedAt = now
+		} else {
+			ord.PaymentAttempts = append(ord.PaymentAttempts, attempt)
+			if len(ord.PaymentAttempts) > 25 {
+				ord.PaymentAttempts = ord.PaymentAttempts[len(ord.PaymentAttempts)-25:]
+			}
+		}
+	}
+
+	ord.UpdatedAt = now
+	if err := or.SaveOrder(ctx, ord); err != nil {
+		return domain.CustomerOrder{}, err
+	}
+
+	auditCtx := ctx
+	if ord.TenantID != "" {
+		sc, sErr := tenant.FromContext(ctx)
+		if sErr != nil {
+			sc = tenant.SecurityContext{
+				TenantID: ord.TenantID,
+				BranchID: ord.BranchID,
+				ActorID:  "payment_gateway",
+				RoleName: "SYSTEM",
+				TraceID:  strings.TrimSpace(in.TraceID),
+			}
+		} else {
+			if sc.TenantID == "" || sc.TenantID == "marketplace" {
+				sc.TenantID = ord.TenantID
+				if sc.BranchID == "" {
+					sc.BranchID = ord.BranchID
+				}
+			}
+			if sc.TraceID == "" && strings.TrimSpace(in.TraceID) != "" {
+				sc.TraceID = strings.TrimSpace(in.TraceID)
+			}
+		}
+		auditCtx = tenant.WithContext(ctx, sc)
+	}
+	auditAction := "ORDER_PAYMENT_UPDATED"
+	if ps == "PAYMENT_FAILED" {
+		auditAction = "ORDER_PAYMENT_FAILED"
+	}
+	s.emitAudit(auditCtx, auditAction, "customer_order", ord.OrderID, ord.OrderNumber, nil, map[string]any{
+		"payment_status":    ord.PaymentStatus,
+		"payment_provider":  ord.PaymentProvider,
+		"gateway_order_id":  ord.GatewayOrderID,
+		"payment_id":        strings.TrimSpace(in.OnlinePaymentRef),
+		"method":            strings.TrimSpace(in.Method),
+		"error_code":        strings.TrimSpace(in.ErrorCode),
+		"error_reason":      strings.TrimSpace(in.ErrorReason),
+		"error_source":      strings.TrimSpace(in.ErrorSource),
+		"error_step":        strings.TrimSpace(in.ErrorStep),
+		"error_description": errDesc,
+		"trace_id":          strings.TrimSpace(in.TraceID),
+	})
+	return ord, nil
 }
 
 func (s *Service) UpdateCustomerOrderStatus(ctx context.Context, orderID string, in UpdateOrderStatusInput) (domain.CustomerOrder, error) {

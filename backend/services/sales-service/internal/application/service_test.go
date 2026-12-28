@@ -223,3 +223,82 @@ func TestSales_ShiftCashAdjustmentRecalculatesExpectedCash(t *testing.T) {
 		t.Fatalf("close shift failed: %+v err=%v", closed, err)
 	}
 }
+
+func TestSales_CustomerOrderPaymentFailureTracebackAndTenantAudit(t *testing.T) {
+	aud := audit.NewMemoryPublisher()
+	svc := application.NewService(memory.NewRepo(), &stubInv{}, &stubKha{}, db.NewMemorySequenceGenerator(), aud, outbox.NewMemoryStore())
+	custCtx := tenant.WithContext(context.Background(), tenant.SecurityContext{
+		TenantID: "ten_shop1", BranchID: "br_1", ActorID: "cust_1", RoleName: "CUSTOMER",
+	})
+	ord, err := svc.CreateCustomerOrder(custCtx, application.CreateOrderInput{
+		TenantID:        "ten_shop1",
+		TenantCode:      "shop1",
+		CompanyName:     "Shop One",
+		BranchID:        "br_1",
+		CustomerUserID:  "cust_1",
+		CustomerName:    "Raj",
+		CustomerPhone:   "9876543210",
+		FulfillmentType: "PICKUP",
+		PaymentMethod:   "PAY_ONLINE",
+		PaymentStatus:   "PENDING_ONLINE",
+		PaymentProvider: "razorpay",
+		Lines: []domain.CustomerOrderLine{
+			{ItemID: "itm_1", SKU: "RICE", Name: "Rice", QtyMilli: 1000, UnitPricePaise: 10000, LineTotalPaise: 10000},
+		},
+	})
+	if err != nil {
+		t.Fatalf("create customer order failed: %v", err)
+	}
+
+	// Simulate webhook call with generic "marketplace" context; service must anchor audit log to ord.TenantID.
+	whCtx := tenant.WithContext(context.Background(), tenant.SecurityContext{
+		TenantID: "marketplace", ActorID: "payment_webhook_razorpay", RoleName: "SYSTEM_WEBHOOK",
+	})
+	failedOrd, err := svc.UpdateCustomerOrderPayment(whCtx, ord.OrderID, application.UpdateOrderPaymentInput{
+		PaymentStatus:    "PAYMENT_FAILED",
+		PaymentProvider:  "razorpay",
+		GatewayOrderID:   "order_gw_1",
+		OnlinePaymentRef: "pay_fail_1",
+		Method:           "upi",
+		ErrorCode:        "GATEWAY_ERROR",
+		ErrorReason:      "issuer_bank_down",
+		ErrorSource:      "bank",
+		ErrorStep:        "payment_authorization",
+		ErrorDescription: "SBI UPI bank server busy",
+		TraceID:          "trace_fail_1",
+	})
+	if err != nil {
+		t.Fatalf("update payment failure failed: %v", err)
+	}
+	if failedOrd.PaymentStatus != "PAYMENT_FAILED" || failedOrd.PaymentFailureSource != "bank" || len(failedOrd.PaymentAttempts) != 1 {
+		t.Fatalf("unexpected failed order state: %+v", failedOrd)
+	}
+
+	shopEvents := aud.ListByTenant("ten_shop1")
+	foundFailAudit := false
+	for _, ev := range shopEvents {
+		if ev.Action == "ORDER_PAYMENT_FAILED" && ev.TxnID == ord.OrderNumber {
+			foundFailAudit = true
+			break
+		}
+	}
+	if !foundFailAudit {
+		t.Fatalf("expected ORDER_PAYMENT_FAILED anchored to ten_shop1, got events=%+v", shopEvents)
+	}
+
+	// Retry succeeds -> clears current failure banner while preserving full attempt history.
+	paidOrd, err := svc.UpdateCustomerOrderPayment(whCtx, ord.OrderID, application.UpdateOrderPaymentInput{
+		PaymentStatus:    "PAID_ONLINE",
+		PaymentProvider:  "razorpay",
+		GatewayOrderID:   "order_gw_2",
+		OnlinePaymentRef: "pay_ok_2",
+		Method:           "upi",
+		TraceID:          "trace_ok_2",
+	})
+	if err != nil {
+		t.Fatalf("update payment success failed: %v", err)
+	}
+	if paidOrd.PaymentStatus != "PAID_ONLINE" || paidOrd.PaymentFailureReason != "" || len(paidOrd.PaymentAttempts) != 2 {
+		t.Fatalf("expected PAID_ONLINE with 2 attempts and cleared failure summary, got %+v", paidOrd)
+	}
+}

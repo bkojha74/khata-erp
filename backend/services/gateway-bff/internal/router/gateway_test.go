@@ -2,7 +2,10 @@ package router_test
 
 import (
 	"bytes"
+	"crypto/hmac"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +16,7 @@ import (
 	"github.com/khata-erp/backend/pkg/auth"
 	"github.com/khata-erp/backend/pkg/cache"
 	"github.com/khata-erp/backend/pkg/idempotency"
+	"github.com/khata-erp/backend/pkg/payment"
 	"github.com/khata-erp/backend/pkg/ratelimit"
 	"github.com/khata-erp/backend/services/gateway-bff/internal/router"
 )
@@ -609,5 +613,350 @@ func TestMarketplace_PhoneOTPVerificationRequiredOnFirstPurchase(t *testing.T) {
 	prodGw.ServeHTTP(prodRec, prodReq)
 	if prodRec.Code != http.StatusOK || strings.Contains(prodRec.Body.String(), "dev_otp") {
 		t.Fatalf("production mode must not expose dev_otp, got %d body=%s", prodRec.Code, prodRec.Body.String())
+	}
+}
+
+func TestMarketplace_ConfigurablePaymentRazorpayAndCashfree(t *testing.T) {
+	tm := auth.NewTokenManager([]byte("test-signing-key-32bytes-minimum"))
+	secret := []byte("internal-hmac-secret-32chars-ok!")
+	rev := auth.NewMemoryRevocationChecker()
+	idem := idempotency.NewMemoryStore()
+
+	tenMock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"tenant_id": "ten_01", "tenant_code": "kirana-01", "company_name": "Kirana 01", "status": "ACTIVE"})
+	}))
+	defer tenMock.Close()
+
+	invMock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"items": []map[string]any{{
+				"item_id": "itm_1", "sku": "RICE", "name": "Basmati Rice", "uom": "kg",
+				"selling_price_paise": 10000, "current_stock_milli": 50000,
+			}},
+		})
+	}))
+	defer invMock.Close()
+
+	iamMock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"verified": true, "verified_phones": []string{"9876543210"}})
+	}))
+	defer iamMock.Close()
+
+	var storedPaymentStatus, storedGatewayOrderID, storedPaymentRef string
+	salMock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodPost && r.URL.Path == "/internal/v1/orders" {
+			storedPaymentStatus = "PENDING_ONLINE"
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"order_id": "ord_pay1", "order_number": "ORD-PAY1",
+				"customer_user_id": "usr_cust1", "estimated_total_paise": 10000,
+				"payment_status": storedPaymentStatus,
+			})
+			return
+		}
+		if r.Method == http.MethodGet && r.URL.Path == "/internal/v1/orders/ord_pay1" {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"order_id": "ord_pay1", "order_number": "ORD-PAY1",
+				"customer_user_id": "usr_cust1", "estimated_total_paise": 10000,
+				"gateway_order_id": storedGatewayOrderID, "payment_status": storedPaymentStatus,
+			})
+			return
+		}
+		if r.Method == http.MethodPost && r.URL.Path == "/internal/v1/orders/ord_pay1/payment" {
+			var b struct {
+				PaymentStatus    string `json:"payment_status"`
+				GatewayOrderID   string `json:"gateway_order_id"`
+				OnlinePaymentRef string `json:"online_payment_ref"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&b)
+			if b.PaymentStatus != "" {
+				storedPaymentStatus = b.PaymentStatus
+			}
+			if b.GatewayOrderID != "" {
+				storedGatewayOrderID = b.GatewayOrderID
+			}
+			if b.OnlinePaymentRef != "" {
+				storedPaymentRef = b.OnlinePaymentRef
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"order_id": "ord_pay1", "order_number": "ORD-PAY1",
+				"payment_status": storedPaymentStatus, "gateway_order_id": storedGatewayOrderID,
+				"online_payment_ref": storedPaymentRef,
+			})
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer salMock.Close()
+
+	mockGateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/v1/orders" {
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": "order_RzpTest1", "amount": 10000, "currency": "INR"})
+			return
+		}
+		if r.Method == http.MethodPost && r.URL.Path == "/pg/orders" {
+			_ = json.NewEncoder(w).Encode(map[string]any{"order_id": "ord_pay1", "cf_order_id": "cf_1", "payment_session_id": "sess_cf_1"})
+			return
+		}
+		if r.Method == http.MethodGet && r.URL.Path == "/pg/orders/ord_pay1" {
+			_ = json.NewEncoder(w).Encode(map[string]any{"order_id": "ord_pay1", "cf_order_id": "cf_1", "order_status": "PAID", "order_amount": 100.0})
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer mockGateway.Close()
+
+	custTok, _ := tm.Sign(auth.Claims{
+		Subject: "usr_cust1", TenantID: "marketplace", TenantCode: "marketplace",
+		RoleName: "CUSTOMER", Permissions: []string{"customer:shop"},
+		IssuedAt: time.Now().Unix(), ExpiresAt: time.Now().Add(time.Hour).Unix(),
+	})
+
+	// Test 1: Razorpay mode via Config
+	rzpProv, err := payment.NewProvider(payment.Config{
+		Provider: "razorpay", RazorpayKeyID: "rzp_test_1", RazorpayKeySecret: "sec_1",
+		RazorpayWebhookSecret: "wh_1", RazorpayAPIBaseURL: mockGateway.URL,
+	}, nil)
+	if err != nil {
+		t.Fatalf("razorpay provider init: %v", err)
+	}
+	gwRzp, _ := router.NewGatewayHandler(router.Config{
+		TenantURL: tenMock.URL, IAMURL: iamMock.URL, InventoryURL: invMock.URL,
+		SalesURL: salMock.URL, KhatabookURL: tenMock.URL, ReportingURL: tenMock.URL,
+		AuditURL: tenMock.URL, InternalSecret: secret, Payment: rzpProv,
+	}, tm, rev, idem)
+
+	cfgReq := httptest.NewRequest(http.MethodGet, "/api/v1/marketplace/payment-config", nil)
+	cfgRec := httptest.NewRecorder()
+	gwRzp.ServeHTTP(cfgRec, cfgReq)
+	if cfgRec.Code != http.StatusOK || !strings.Contains(cfgRec.Body.String(), `"provider":"razorpay"`) {
+		t.Fatalf("expected razorpay payment-config, got %d %s", cfgRec.Code, cfgRec.Body.String())
+	}
+
+	ordRaw, _ := json.Marshal(map[string]any{
+		"tenant_code": "kirana-01", "customer_name": "Raj", "customer_phone": "9876543210",
+		"delivery_address": "12 MG Road", "fulfillment_type": "DELIVERY", "payment_method": "PAY_ONLINE",
+		"items": []map[string]any{{"item_id": "itm_1", "qty_milli": 1000}},
+	})
+	ordReq := httptest.NewRequest(http.MethodPost, "/api/v1/marketplace/orders", bytes.NewReader(ordRaw))
+	ordReq.Header.Set("Authorization", "Bearer "+custTok)
+	ordRec := httptest.NewRecorder()
+	gwRzp.ServeHTTP(ordRec, ordReq)
+	if ordRec.Code != http.StatusCreated || !strings.Contains(ordRec.Body.String(), `"gateway_order_id":"order_RzpTest1"`) {
+		t.Fatalf("expected Razorpay session in order response, got %d %s", ordRec.Code, ordRec.Body.String())
+	}
+
+	mac := hmac.New(sha256.New, []byte("sec_1"))
+	mac.Write([]byte("order_RzpTest1|pay_RzpDone"))
+	verBody, _ := json.Marshal(map[string]string{
+		"order_id": "ord_pay1", "gateway_order_id": "order_RzpTest1",
+		"payment_id": "pay_RzpDone", "signature": hex.EncodeToString(mac.Sum(nil)),
+	})
+	verReq := httptest.NewRequest(http.MethodPost, "/api/v1/marketplace/payments/verify", bytes.NewReader(verBody))
+	verReq.Header.Set("Authorization", "Bearer "+custTok)
+	verRec := httptest.NewRecorder()
+	gwRzp.ServeHTTP(verRec, verReq)
+	if verRec.Code != http.StatusOK || storedPaymentStatus != "PAID_ONLINE" || storedPaymentRef != "pay_RzpDone" {
+		t.Fatalf("Razorpay verify failed: code=%d status=%s ref=%s body=%s", verRec.Code, storedPaymentStatus, storedPaymentRef, verRec.Body.String())
+	}
+
+	// Test 2: Switch to Cashfree purely via Provider Config
+	storedPaymentStatus = ""
+	storedGatewayOrderID = ""
+	storedPaymentRef = ""
+	cfProv, err := payment.NewProvider(payment.Config{
+		Provider: "cashfree", CashfreeAppID: "cf_id", CashfreeSecretKey: "cf_sec",
+		CashfreeWebhookSecret: "cf_wh", CashfreeEnv: "sandbox", CashfreeAPIBaseURL: mockGateway.URL,
+	}, nil)
+	if err != nil {
+		t.Fatalf("cashfree provider init: %v", err)
+	}
+	gwCf, _ := router.NewGatewayHandler(router.Config{
+		TenantURL: tenMock.URL, IAMURL: iamMock.URL, InventoryURL: invMock.URL,
+		SalesURL: salMock.URL, KhatabookURL: tenMock.URL, ReportingURL: tenMock.URL,
+		AuditURL: tenMock.URL, InternalSecret: secret, Payment: cfProv,
+	}, tm, rev, idem)
+
+	ordReq2 := httptest.NewRequest(http.MethodPost, "/api/v1/marketplace/orders", bytes.NewReader(ordRaw))
+	ordReq2.Header.Set("Authorization", "Bearer "+custTok)
+	ordRec2 := httptest.NewRecorder()
+	gwCf.ServeHTTP(ordRec2, ordReq2)
+	if ordRec2.Code != http.StatusCreated || !strings.Contains(ordRec2.Body.String(), `"payment_session_id":"sess_cf_1"`) {
+		t.Fatalf("expected Cashfree payment_session_id, got %d %s", ordRec2.Code, ordRec2.Body.String())
+	}
+
+	verBody2, _ := json.Marshal(map[string]string{"order_id": "ord_pay1", "gateway_order_id": "ord_pay1"})
+	verReq2 := httptest.NewRequest(http.MethodPost, "/api/v1/marketplace/payments/verify", bytes.NewReader(verBody2))
+	verReq2.Header.Set("Authorization", "Bearer "+custTok)
+	verRec2 := httptest.NewRecorder()
+	gwCf.ServeHTTP(verRec2, verReq2)
+	if verRec2.Code != http.StatusOK || storedPaymentStatus != "PAID_ONLINE" || storedPaymentRef != "cf_1" {
+		t.Fatalf("Cashfree verify failed: code=%d status=%s ref=%s body=%s", verRec2.Code, storedPaymentStatus, storedPaymentRef, verRec2.Body.String())
+	}
+}
+
+func TestMarketplace_PaymentFailureTracebackAndRetry(t *testing.T) {
+	tm := auth.NewTokenManager([]byte("gateway-secret"))
+	memCache := cache.NewMemoryStore()
+	rev := auth.NewCacheRevocationChecker(memCache, false)
+	idem := idempotency.NewCacheStore(memCache, time.Hour)
+	secret := []byte("internal-secret")
+
+	storedStatus := "PENDING_ONLINE"
+	storedGwID := "order_RzpFail"
+	storedErrSource := ""
+	storedErrReason := ""
+	storedErrDesc := ""
+
+	salMock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodGet && r.URL.Path == "/internal/v1/orders/ord_fail1" {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"order_id":              "ord_fail1",
+				"order_number":          "ORD-FAIL1",
+				"tenant_id":             "ten_shop1",
+				"customer_user_id":      "usr_cust1",
+				"customer_name":         "Raj",
+				"customer_phone":        "9876543210",
+				"estimated_total_paise": 10000,
+				"payment_method":        "PAY_ONLINE",
+				"payment_status":        storedStatus,
+				"payment_provider":      "razorpay",
+				"gateway_order_id":      storedGwID,
+				"status":                "PLACED",
+				"payment_attempts":      []any{},
+			})
+			return
+		}
+		if r.Method == http.MethodPost && r.URL.Path == "/internal/v1/orders/ord_fail1/payment" {
+			var b struct {
+				PaymentStatus    string `json:"payment_status"`
+				GatewayOrderID   string `json:"gateway_order_id"`
+				ErrorSource      string `json:"error_source"`
+				ErrorReason      string `json:"error_reason"`
+				ErrorDescription string `json:"error_description"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&b)
+			if b.PaymentStatus != "" {
+				storedStatus = b.PaymentStatus
+			}
+			if b.GatewayOrderID != "" {
+				storedGwID = b.GatewayOrderID
+			}
+			if b.ErrorSource != "" {
+				storedErrSource = b.ErrorSource
+			}
+			if b.ErrorReason != "" {
+				storedErrReason = b.ErrorReason
+			}
+			if b.ErrorDescription != "" {
+				storedErrDesc = b.ErrorDescription
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"order_id":               "ord_fail1",
+				"order_number":           "ORD-FAIL1",
+				"payment_status":         storedStatus,
+				"gateway_order_id":       storedGwID,
+				"payment_failure_source": storedErrSource,
+				"payment_failure_reason": storedErrDesc,
+			})
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer salMock.Close()
+
+	mockRzp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/v1/orders/order_RzpFail/payments":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"items": []map[string]any{
+					{
+						"id":                "pay_fail_bank",
+						"status":            "failed",
+						"method":            "upi",
+						"error_code":        "GATEWAY_ERROR",
+						"error_reason":      "issuer_bank_down",
+						"error_source":      "bank",
+						"error_step":        "payment_authorization",
+						"error_description": "Customer bank UPI server is down.",
+					},
+				},
+			})
+		case "/v1/orders":
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": "order_RzpRetry2", "amount": 10000, "currency": "INR"})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer mockRzp.Close()
+
+	rzpProv, err := payment.NewProvider(payment.Config{
+		Provider: "razorpay", RazorpayKeyID: "rzp_test_1", RazorpayKeySecret: "sec_1",
+		RazorpayWebhookSecret: "wh_1", RazorpayAPIBaseURL: mockRzp.URL,
+	}, nil)
+	if err != nil {
+		t.Fatalf("razorpay provider init: %v", err)
+	}
+	gw, _ := router.NewGatewayHandler(router.Config{
+		TenantURL: salMock.URL, IAMURL: salMock.URL, InventoryURL: salMock.URL,
+		SalesURL: salMock.URL, KhatabookURL: salMock.URL, ReportingURL: salMock.URL,
+		AuditURL: salMock.URL, InternalSecret: secret, Payment: rzpProv,
+	}, tm, rev, idem)
+
+	custTok, _ := tm.Sign(auth.Claims{
+		Subject: "usr_cust1", TenantID: "marketplace", TenantCode: "marketplace",
+		RoleName: "CUSTOMER", Permissions: []string{"customer:shop"},
+		IssuedAt: time.Now().Unix(), ExpiresAt: time.Now().Add(time.Hour).Unix(),
+	})
+
+	// 1) Report client failure -> enriched by gateway FetchLatestFailure
+	failRaw, _ := json.Marshal(map[string]string{
+		"order_id": "ord_fail1", "gateway_order_id": "order_RzpFail",
+		"error_source": "gateway", "error_description": "Generic popup failure",
+	})
+	failReq := httptest.NewRequest(http.MethodPost, "/api/v1/marketplace/payments/failure", bytes.NewReader(failRaw))
+	failReq.Header.Set("Authorization", "Bearer "+custTok)
+	failRec := httptest.NewRecorder()
+	gw.ServeHTTP(failRec, failReq)
+	if failRec.Code != http.StatusOK || storedStatus != "PAYMENT_FAILED" || storedErrSource != "bank" || storedErrReason != "issuer_bank_down" {
+		t.Fatalf("failure report mismatch: code=%d status=%s src=%s reason=%s body=%s", failRec.Code, storedStatus, storedErrSource, storedErrReason, failRec.Body.String())
+	}
+
+	// 2) Verify payment without signature queries gateway and returns 400 + structured traceback
+	verRaw, _ := json.Marshal(map[string]string{"order_id": "ord_fail1", "gateway_order_id": "order_RzpFail"})
+	verReq := httptest.NewRequest(http.MethodPost, "/api/v1/marketplace/payments/verify", bytes.NewReader(verRaw))
+	verReq.Header.Set("Authorization", "Bearer "+custTok)
+	verRec := httptest.NewRecorder()
+	gw.ServeHTTP(verRec, verReq)
+	if verRec.Code != http.StatusBadRequest || !strings.Contains(verRec.Body.String(), `"failure_source":"bank"`) {
+		t.Fatalf("expected 400 with bank failure traceback, got %d %s", verRec.Code, verRec.Body.String())
+	}
+
+	// 3) Retry payment issues fresh session and returns order back to PENDING_ONLINE
+	retryReq := httptest.NewRequest(http.MethodPost, "/api/v1/marketplace/orders/ord_fail1/retry-payment", bytes.NewReader([]byte(`{}`)))
+	retryReq.Header.Set("Authorization", "Bearer "+custTok)
+	retryRec := httptest.NewRecorder()
+	gw.ServeHTTP(retryRec, retryReq)
+	if retryRec.Code != http.StatusOK || storedStatus != "PENDING_ONLINE" || storedGwID != "order_RzpRetry2" {
+		t.Fatalf("retry payment failed: code=%d status=%s gw=%s body=%s", retryRec.Code, storedStatus, storedGwID, retryRec.Body.String())
+	}
+
+	// 4) Webhook payment.failed forwards gateway failure metadata
+	whPayload := []byte(`{"event":"payment.failed","payload":{"payment":{"entity":{"id":"pay_wh_fail","order_id":"order_RzpRetry2","method":"upi","error_code":"BAD_REQUEST_ERROR","error_reason":"insufficient_funds","error_source":"customer","error_step":"payment_authorization","error_description":"Insufficient funds in customer UPI account","notes":{"order_id":"ord_fail1"}}}}}`)
+	whMac := hmac.New(sha256.New, []byte("wh_1"))
+	whMac.Write(whPayload)
+	whReq := httptest.NewRequest(http.MethodPost, "/api/v1/webhooks/payments/razorpay", bytes.NewReader(whPayload))
+	whReq.Header.Set("X-Razorpay-Signature", hex.EncodeToString(whMac.Sum(nil)))
+	whRec := httptest.NewRecorder()
+	gw.ServeHTTP(whRec, whReq)
+	if whRec.Code != http.StatusOK || storedStatus != "PAYMENT_FAILED" || storedErrSource != "customer" || storedErrReason != "insufficient_funds" {
+		t.Fatalf("webhook failure propagation failed: code=%d status=%s src=%s reason=%s body=%s", whRec.Code, storedStatus, storedErrSource, storedErrReason, whRec.Body.String())
 	}
 }
