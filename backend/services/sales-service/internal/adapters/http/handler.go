@@ -7,6 +7,7 @@ import (
 	"github.com/khata-erp/backend/pkg/auth"
 	"github.com/khata-erp/backend/pkg/db"
 	"github.com/khata-erp/backend/pkg/idempotency"
+	"github.com/khata-erp/backend/pkg/telemetry"
 	"github.com/khata-erp/backend/pkg/tenant"
 	"github.com/khata-erp/backend/services/sales-service/internal/application"
 	"github.com/khata-erp/backend/services/sales-service/internal/domain"
@@ -25,6 +26,7 @@ func RegisterRoutesWithSecret(mux *http.ServeMux, svc *application.Service, tm *
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(`{"status":"ok","service":"sales-service"}`))
 	})
+	telemetry.RegisterProbeRoutes(mux, "sales-service", nil)
 
 	createSale := withCtx(idempotency.Middleware(idemStore, auth.RequirePermission("sales:invoice:create", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var in application.CreateSaleInput

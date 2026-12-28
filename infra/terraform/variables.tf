@@ -189,3 +189,39 @@ variable "cashfree_webhook_secret_secret" {
   type        = string
   default     = ""
 }
+
+variable "require_admin_mfa" {
+  description = "Enforce TOTP MFA for TENANT_ADMIN and SOFTWARE_MANAGER logins (set true for production)"
+  type        = bool
+  default     = false
+}
+
+variable "log_level" {
+  description = "Structured JSON log level across services (debug | info | warn | error)"
+  type        = string
+  default     = "info"
+}
+
+variable "data_encryption_key_secret" {
+  description = "Optional dedicated Secret Manager secret ID holding DATA_ENCRYPTION_KEY (falls back to HMAC_BLIND_INDEX_KEY if empty)"
+  type        = string
+  default     = ""
+}
+
+variable "pubsub_verification_token_secret" {
+  description = "Optional Secret Manager secret ID holding PUBSUB_VERIFICATION_TOKEN for /internal/v1/events/pubsub"
+  type        = string
+  default     = ""
+}
+
+variable "enable_monitoring_alerts" {
+  description = "Create Cloud Monitoring uptime check and 5xx alert policy (set true for production)"
+  type        = bool
+  default     = false
+}
+
+variable "alert_notification_email" {
+  description = "Email address for Cloud Monitoring incident alerts when enable_monitoring_alerts is true"
+  type        = string
+  default     = ""
+}

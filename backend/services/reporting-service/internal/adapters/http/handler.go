@@ -8,6 +8,7 @@ import (
 	"github.com/khata-erp/backend/pkg/auth"
 	"github.com/khata-erp/backend/pkg/db"
 	"github.com/khata-erp/backend/pkg/outbox"
+	"github.com/khata-erp/backend/pkg/telemetry"
 	"github.com/khata-erp/backend/services/reporting-service/internal/application"
 	"github.com/khata-erp/backend/services/reporting-service/internal/domain"
 )
@@ -25,6 +26,7 @@ func RegisterRoutesWithSecret(mux *http.ServeMux, svc *application.Service, tm *
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(`{"status":"ok","service":"reporting-service"}`))
 	})
+	telemetry.RegisterProbeRoutes(mux, "reporting-service", nil)
 
 	mux.Handle("POST /api/v1/expenses", withCtx(auth.RequirePermission("expenses:entry:create", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var in application.RecordExpenseInput
