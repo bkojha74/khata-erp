@@ -68,6 +68,12 @@ func NewGatewayHandler(cfg Config, tm *auth.TokenManager, rev auth.RevocationChe
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(`{"status":"ok","service":"gateway-bff"}`))
 	})
+	telemetry.RegisterProbeRoutes(mux, "gateway-bff", func(ctx context.Context) error {
+		if cfg.CacheStore != nil {
+			return cfg.CacheStore.Ping(ctx)
+		}
+		return nil
+	})
 
 	mux.HandleFunc("POST /internal/v1/events/pubsub", func(w http.ResponseWriter, r *http.Request) {
 		verifyTok := cfg.PubSubVerifyToken
@@ -268,6 +274,7 @@ func NewGatewayHandler(cfg Config, tm *auth.TokenManager, rev auth.RevocationChe
 
 	// Edge defense stack: Security Headers -> CORS -> Body Limit -> Trace -> Global IP Flood Limiter
 	handler := cfg.Limiter.MiddlewarePublicIP(mux)
+	handler = telemetry.MetricsMiddleware("gateway-bff", handler)
 	handler = telemetry.TraceMiddleware(handler)
 	mediaLimit := storage.MaxMediaUploadBytes + (128 << 10)
 	handler = httpx.BodyLimitWithOverrides(cfg.MaxBodyBytes, map[string]int64{

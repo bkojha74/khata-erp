@@ -6,12 +6,15 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/khata-erp/backend/pkg/tenant"
@@ -174,16 +177,34 @@ func (e *OTLPExporter) flush() {
 	req.Header.Set("Content-Type", "application/json")
 	resp, err := e.client.Do(req)
 	if err != nil {
+		slog.Warn("otlp span export failed", "service", e.serviceName, "error", err)
 		return
 	}
+	_, _ = io.Copy(io.Discard, resp.Body)
 	_ = resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		slog.Warn("otlp span export rejected", "service", e.serviceName, "status", resp.StatusCode)
+	}
+}
+
+func parseLogLevel(raw string) slog.Level {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "debug":
+		return slog.LevelDebug
+	case "warn", "warning":
+		return slog.LevelWarn
+	case "error":
+		return slog.LevelError
+	default:
+		return slog.LevelInfo
+	}
 }
 
 // NewLogger creates a structured JSON logger suitable for GCP Cloud Logging
-// with automatic service metadata.
+// with automatic service metadata and configurable LOG_LEVEL.
 func NewLogger(serviceName string) *slog.Logger {
 	h := slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{
-		Level: slog.LevelInfo,
+		Level: parseLogLevel(os.Getenv("LOG_LEVEL")),
 	})
 	return slog.New(h).With("service", serviceName)
 }
@@ -268,6 +289,140 @@ func TraceMiddleware(next http.Handler) http.Handler {
 func TraceFromContext(ctx context.Context) (TraceContext, bool) {
 	tc, ok := ctx.Value(traceKey{}).(TraceContext)
 	return tc, ok
+}
+
+// InjectTraceHeader propagates W3C traceparent onto outbound HTTP headers when trace context exists.
+func InjectTraceHeader(ctx context.Context, h http.Header) {
+	if h == nil || h.Get(TraceparentHeader) != "" {
+		return
+	}
+	if tc, ok := TraceFromContext(ctx); ok && tc.TraceID != "" && tc.SpanID != "" {
+		h.Set(TraceparentHeader, "00-"+tc.TraceID+"-"+tc.SpanID+"-01")
+	}
+}
+
+type serviceMetrics struct {
+	startedAt   time.Time
+	requests    atomic.Int64
+	errors5xx   atomic.Int64
+	durationSum atomic.Int64 // microseconds
+	le50ms      atomic.Int64
+	le250ms     atomic.Int64
+	le1s        atomic.Int64
+	le5s        atomic.Int64
+}
+
+var (
+	metricsMu       sync.RWMutex
+	metricsRegistry = make(map[string]*serviceMetrics)
+)
+
+func getServiceMetrics(serviceName string) *serviceMetrics {
+	metricsMu.RLock()
+	m, ok := metricsRegistry[serviceName]
+	metricsMu.RUnlock()
+	if ok {
+		return m
+	}
+	metricsMu.Lock()
+	defer metricsMu.Unlock()
+	if m, ok = metricsRegistry[serviceName]; ok {
+		return m
+	}
+	m = &serviceMetrics{startedAt: time.Now().UTC()}
+	metricsRegistry[serviceName] = m
+	return m
+}
+
+// MetricsMiddleware records Prometheus-compatible request counts, 5xx errors, and latency buckets.
+func MetricsMiddleware(serviceName string, next http.Handler) http.Handler {
+	m := getServiceMetrics(serviceName)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
+		sw := &statusCapturingWriter{ResponseWriter: w, status: http.StatusOK}
+		next.ServeHTTP(sw, r)
+
+		elapsed := time.Since(start)
+		m.requests.Add(1)
+		m.durationSum.Add(elapsed.Microseconds())
+		if sw.status >= 500 {
+			m.errors5xx.Add(1)
+		}
+		if elapsed <= 50*time.Millisecond {
+			m.le50ms.Add(1)
+		}
+		if elapsed <= 250*time.Millisecond {
+			m.le250ms.Add(1)
+		}
+		if elapsed <= time.Second {
+			m.le1s.Add(1)
+		}
+		if elapsed <= 5*time.Second {
+			m.le5s.Add(1)
+		}
+	})
+}
+
+// MetricsHandler renders Prometheus exposition format (0.0.4) counters and latency histograms.
+func MetricsHandler(serviceName string) http.HandlerFunc {
+	m := getServiceMetrics(serviceName)
+	return func(w http.ResponseWriter, _ *http.Request) {
+		total := m.requests.Load()
+		errs := m.errors5xx.Load()
+		sumSec := float64(m.durationSum.Load()) / 1e6
+		uptime := time.Since(m.startedAt).Seconds()
+
+		w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		_, _ = fmt.Fprintf(w,
+			"# HELP khata_http_requests_total Total HTTP requests handled\n"+
+				"# TYPE khata_http_requests_total counter\n"+
+				"khata_http_requests_total{service=%q} %d\n"+
+				"# HELP khata_http_request_errors_total Total 5xx HTTP responses\n"+
+				"# TYPE khata_http_request_errors_total counter\n"+
+				"khata_http_request_errors_total{service=%q} %d\n"+
+				"# HELP khata_http_request_duration_seconds HTTP latency histogram\n"+
+				"# TYPE khata_http_request_duration_seconds histogram\n"+
+				"khata_http_request_duration_seconds_bucket{service=%q,le=\"0.05\"} %d\n"+
+				"khata_http_request_duration_seconds_bucket{service=%q,le=\"0.25\"} %d\n"+
+				"khata_http_request_duration_seconds_bucket{service=%q,le=\"1\"} %d\n"+
+				"khata_http_request_duration_seconds_bucket{service=%q,le=\"5\"} %d\n"+
+				"khata_http_request_duration_seconds_bucket{service=%q,le=\"+Inf\"} %d\n"+
+				"khata_http_request_duration_seconds_sum{service=%q} %.6f\n"+
+				"khata_http_request_duration_seconds_count{service=%q} %d\n"+
+				"# HELP khata_process_uptime_seconds Process uptime in seconds\n"+
+				"# TYPE khata_process_uptime_seconds gauge\n"+
+				"khata_process_uptime_seconds{service=%q} %.2f\n",
+			serviceName, total,
+			serviceName, errs,
+			serviceName, m.le50ms.Load(),
+			serviceName, m.le250ms.Load(),
+			serviceName, m.le1s.Load(),
+			serviceName, m.le5s.Load(),
+			serviceName, total,
+			serviceName, sumSec,
+			serviceName, total,
+			serviceName, uptime,
+		)
+	}
+}
+
+// RegisterProbeRoutes exposes /readyz readiness probes and Prometheus /metrics on a service mux.
+func RegisterProbeRoutes(mux *http.ServeMux, serviceName string, readyCheck func(context.Context) error) {
+	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
+		if readyCheck != nil {
+			if err := readyCheck(r.Context()); err != nil {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusServiceUnavailable)
+				_, _ = fmt.Fprintf(w, `{"status":"unavailable","service":%q}`, serviceName)
+				return
+			}
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = fmt.Fprintf(w, `{"status":"ready","service":%q}`, serviceName)
+	})
+	mux.HandleFunc("GET /metrics", MetricsHandler(serviceName))
 }
 
 func parseOrCreateTrace(header string) TraceContext {

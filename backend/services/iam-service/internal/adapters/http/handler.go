@@ -6,6 +6,7 @@ import (
 	"net/http"
 
 	"github.com/khata-erp/backend/pkg/auth"
+	"github.com/khata-erp/backend/pkg/telemetry"
 	"github.com/khata-erp/backend/pkg/tenant"
 	"github.com/khata-erp/backend/services/iam-service/internal/application"
 	"github.com/khata-erp/backend/services/iam-service/internal/domain"
@@ -24,6 +25,7 @@ func RegisterRoutesWithSecret(mux *http.ServeMux, svc *application.Service, tm *
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(`{"status":"ok","service":"iam-service"}`))
 	})
+	telemetry.RegisterProbeRoutes(mux, "iam-service", nil)
 	mux.HandleFunc("GET /internal/v1/roles/templates", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(domain.BuiltInRoles)

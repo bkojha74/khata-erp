@@ -10,6 +10,7 @@ import (
 	"github.com/khata-erp/backend/pkg/auth"
 	"github.com/khata-erp/backend/pkg/db"
 	"github.com/khata-erp/backend/pkg/outbox"
+	"github.com/khata-erp/backend/pkg/telemetry"
 	"github.com/khata-erp/backend/services/audit-service/internal/application"
 )
 
@@ -26,6 +27,7 @@ func RegisterRoutesWithSecret(mux *http.ServeMux, svc *application.Service, tm *
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(`{"status":"ok","service":"audit-service"}`))
 	})
+	telemetry.RegisterProbeRoutes(mux, "audit-service", nil)
 
 	// Internal ingestion endpoint for sibling microservices
 	ingestHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

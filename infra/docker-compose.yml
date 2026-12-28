@@ -1,6 +1,6 @@
 services:
   redis:
-    image: redis:7-alpine
+    image: redis:7.4-alpine
     pull_policy: if_not_present
     command: ["redis-server", "--appendonly", "yes"]
     ports:
@@ -33,7 +33,7 @@ services:
       - "8085:8085"
 
   otel-collector:
-    image: otel/opentelemetry-collector-contrib:latest
+    image: otel/opentelemetry-collector-contrib:0.114.0
     pull_policy: if_not_present
     profiles: ["otel"]
     ports:

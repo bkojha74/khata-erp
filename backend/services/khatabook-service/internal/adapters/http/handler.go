@@ -7,6 +7,7 @@ import (
 	"github.com/khata-erp/backend/pkg/auth"
 	"github.com/khata-erp/backend/pkg/db"
 	"github.com/khata-erp/backend/pkg/idempotency"
+	"github.com/khata-erp/backend/pkg/telemetry"
 	"github.com/khata-erp/backend/services/khatabook-service/internal/application"
 	"github.com/khata-erp/backend/services/khatabook-service/internal/domain"
 )
@@ -34,6 +35,7 @@ func RegisterRoutesWithIdempotency(mux *http.ServeMux, svc *application.Service,
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(`{"status":"ok","service":"khatabook-service"}`))
 	})
+	telemetry.RegisterProbeRoutes(mux, "khatabook-service", nil)
 
 	mux.Handle("GET /api/v1/khatabook/customers", withCtx(auth.RequirePermission("khatabook:customer:read", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()

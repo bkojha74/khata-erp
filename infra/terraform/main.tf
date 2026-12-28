@@ -1,5 +1,10 @@
 terraform {
   required_version = ">= 1.7.0"
+  # For multi-operator production runs, configure a versioned CMEK GCS state bucket:
+  # backend "gcs" {
+  #   bucket = "<project-id>-khata-tfstate"
+  #   prefix = "prod"
+  # }
   required_providers {
     google = {
       source  = "hashicorp/google"
@@ -81,6 +86,10 @@ resource "google_redis_instance" "erp_cache" {
   authorized_network      = google_compute_network.erp_vpc.id
   auth_enabled            = true
   transit_encryption_mode = "SERVER_AUTHENTICATION"
+  persistence_config {
+    persistence_mode    = "RDB"
+    rdb_snapshot_period = "TWELVE_HOURS"
+  }
 }
 
 resource "google_kms_key_ring" "erp_keyring" {
@@ -106,6 +115,9 @@ resource "google_storage_bucket" "worm_audit_archive" {
   name                        = "${var.project_id}-khata-audit-worm"
   location                    = var.region
   uniform_bucket_level_access = true
+  versioning {
+    enabled = true
+  }
   retention_policy {
     is_locked        = var.enable_worm_lock
     retention_period = 220752000 # 7 years statutory financial audit retention
