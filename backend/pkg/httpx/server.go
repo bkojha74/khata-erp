@@ -86,6 +86,7 @@ func SecurityHeadersMiddleware(next http.Handler) http.Handler {
 		h.Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
 		if strings.HasPrefix(r.URL.Path, "/api/v1/media/") && r.Method == http.MethodGet {
 			h.Set("Cache-Control", "public, max-age=31536000, immutable")
+			h.Set("Content-Security-Policy", "sandbox")
 		} else {
 			h.Set("Cache-Control", "no-store")
 			h.Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
@@ -94,8 +95,13 @@ func SecurityHeadersMiddleware(next http.Handler) http.Handler {
 	})
 }
 
-// TrustedCORSMiddleware enforces an origin allowlist when configured (falls back to * only if empty or "*" in dev).
+// TrustedCORSMiddleware enforces an origin allowlist when configured (falls back to * only in non-production when unset).
 func TrustedCORSMiddleware(allowedOriginsCSV string, next http.Handler) http.Handler {
+	return TrustedCORSMiddlewareWithEnv("", allowedOriginsCSV, next)
+}
+
+// TrustedCORSMiddlewareWithEnv enforces an explicit origin allowlist in production (never falling back to wildcard * when empty).
+func TrustedCORSMiddlewareWithEnv(env, allowedOriginsCSV string, next http.Handler) http.Handler {
 	allowed := make(map[string]struct{})
 	allowAll := false
 	for _, o := range strings.Split(allowedOriginsCSV, ",") {
@@ -106,11 +112,14 @@ func TrustedCORSMiddleware(allowedOriginsCSV string, next http.Handler) http.Han
 			allowed[o] = struct{}{}
 		}
 	}
+	isProd := strings.EqualFold(strings.TrimSpace(env), "production") || strings.EqualFold(strings.TrimSpace(env), "prod")
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		origin := r.Header.Get("Origin")
-		if len(allowed) == 0 || allowAll {
+		if allowAll && !isProd {
 			w.Header().Set("Access-Control-Allow-Origin", "*")
-		} else if _, ok := allowed[origin]; ok {
+		} else if len(allowed) == 0 && !isProd {
+			w.Header().Set("Access-Control-Allow-Origin", "*")
+		} else if _, ok := allowed[origin]; ok && origin != "" {
 			w.Header().Set("Access-Control-Allow-Origin", origin)
 			w.Header().Set("Vary", "Origin")
 		}

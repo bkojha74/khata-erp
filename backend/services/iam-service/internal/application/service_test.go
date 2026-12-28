@@ -359,3 +359,53 @@ func TestIAM_MarkAndCheckVerifiedPhone(t *testing.T) {
 		t.Fatalf("expected matching verified phone, got verified=%v list=%v err=%v", verified, list, err)
 	}
 }
+
+func TestIAM_BatchA_LockoutAndRevokedRefreshToken(t *testing.T) {
+	ctx := context.Background()
+	rev := auth.NewMemoryRevocationChecker()
+	svc := application.NewService(memory.NewRepo(), auth.NewPBKDF2Hasher(10000), auth.NewTokenManager([]byte("test-secret-key")), rev, audit.NewMemoryPublisher())
+
+	adminCtx := tenant.WithContext(ctx, tenant.SecurityContext{
+		TenantID: "ten_lock", TenantCode: "lock-shop", PlatformRole: "SOFTWARE_MANAGER", ActorID: "owner_1",
+	})
+	u, err := svc.RegisterUser(ctx, application.RegisterUserInput{
+		Email: "locked@shop.in", Password: "RightPassword#1",
+	})
+	if err != nil {
+		t.Fatalf("register failed: %v", err)
+	}
+	if _, err := svc.AddMembership(adminCtx, application.AddMemberInput{
+		TenantID: "ten_lock", TenantCode: "lock-shop", CompanyName: "Lock Shop",
+		UserID: u.UserID, RoleName: "CASHIER", Status: "ACTIVE",
+	}); err != nil {
+		t.Fatalf("add member failed: %v", err)
+	}
+
+	// Obtain valid refresh token before lockout/revocation tests
+	okRes, err := svc.Login(ctx, application.LoginInput{
+		Identifier: "locked@shop.in", Password: "RightPassword#1", DeviceID: "pos-1",
+	})
+	if err != nil || okRes.RefreshToken == "" {
+		t.Fatalf("initial login failed: %v", err)
+	}
+
+	// Revoke user sessions -> old refresh token must fail even before natural expiry
+	if err := svc.RevokeUserSessions(adminCtx, u.UserID); err != nil {
+		t.Fatalf("revoke sessions failed: %v", err)
+	}
+	if _, err := svc.Refresh(ctx, okRes.RefreshToken, "pos-1"); !errors.Is(err, application.ErrRefreshTokenInvalid) {
+		t.Fatalf("expected ErrRefreshTokenInvalid after session revocation, got %v", err)
+	}
+
+	// 5 failed password attempts must trigger ErrAccountLocked
+	for i := 0; i < 5; i++ {
+		_, _ = svc.Login(ctx, application.LoginInput{
+			Identifier: "locked@shop.in", Password: "WrongPassword!", DeviceID: "pos-1",
+		})
+	}
+	if _, err := svc.Login(ctx, application.LoginInput{
+		Identifier: "locked@shop.in", Password: "RightPassword#1", DeviceID: "pos-1",
+	}); !errors.Is(err, application.ErrAccountLocked) {
+		t.Fatalf("expected ErrAccountLocked after 5 failed attempts, got %v", err)
+	}
+}

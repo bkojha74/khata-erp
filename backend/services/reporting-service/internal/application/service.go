@@ -342,6 +342,22 @@ func (s *Service) GetEODSnapshot(ctx context.Context, businessDate string) (doma
 	return s.repo.GetEODSnapshot(ctx, sc.TenantID, branchID, businessDate)
 }
 
+// csvSafe mitigates Excel/Sheets formula injection on user-supplied string cells.
+func csvSafe(v string) string {
+	if v == "" {
+		return v
+	}
+	switch v[0] {
+	case '=', '+', '@', '\t', '\r':
+		return "'" + v
+	case '-':
+		if len(v) == 1 || (v[1] < '0' || v[1] > '9') {
+			return "'" + v
+		}
+	}
+	return v
+}
+
 func (s *Service) ExportEODCSV(ctx context.Context, businessDate string) (string, error) {
 	snap, err := s.GetEODSnapshot(ctx, businessDate)
 	if err != nil {
@@ -352,8 +368,8 @@ func (s *Service) ExportEODCSV(ctx context.Context, businessDate string) (string
 	_ = w.Write([]string{"SKU", "Item Name", "Opening", "Purchased", "Sold", "Adjusted", "Closing", "Closing Value (Paise)"})
 	for _, line := range snap.InventorySnapshot {
 		_ = w.Write([]string{
-			line.SKU,
-			line.Name,
+			csvSafe(line.SKU),
+			csvSafe(line.Name),
 			fmt.Sprintf("%d", line.OpeningMilli),
 			fmt.Sprintf("%d", line.PurchasedInMilli),
 			fmt.Sprintf("%d", line.SoldOutMilli),
@@ -547,8 +563,8 @@ func (s *Service) ExportProfitCSV(ctx context.Context, businessDate string) (str
 		for _, d := range dims {
 			_ = w.Write([]string{
 				dimName,
-				d.Key,
-				d.Label,
+				csvSafe(d.Key),
+				csvSafe(d.Label),
 				fmt.Sprintf("%d", d.InvoiceCount),
 				fmt.Sprintf("%.2f", float64(d.RevenuePaise)/100.0),
 				fmt.Sprintf("%.2f", float64(d.COGSPaise)/100.0),

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/khata-erp/backend/pkg/audit"
@@ -28,6 +29,7 @@ var (
 	ErrMFARequired              = errors.New("valid MFA TOTP code required")
 	ErrMFAEnrollmentRequired    = errors.New("MFA enrollment required for admin/platform account")
 	ErrTenantAdminRestricted    = errors.New("only the application owner can create or manage TENANT_ADMIN accounts")
+	ErrAccountLocked            = errors.New("too many failed authentication attempts; try again later")
 )
 
 type Repository interface {
@@ -119,6 +121,11 @@ type QuotaChecker interface {
 	CheckQuota(ctx context.Context, tenantID, resource string, currentCount int) error
 }
 
+type authAttemptState struct {
+	failures    int
+	lockedUntil time.Time
+}
+
 type Service struct {
 	repo            Repository
 	hasher          auth.PasswordHasher
@@ -130,10 +137,60 @@ type Service struct {
 	blindKey        []byte
 	dataCipher      *auth.DataCipher
 	requireAdminMFA bool
+	attemptMu       sync.Mutex
+	attempts        map[string]authAttemptState
 }
 
 func NewService(repo Repository, hasher auth.PasswordHasher, tokens *auth.TokenManager, revoker SessionRevoker, aud audit.Publisher) *Service {
-	return &Service{repo: repo, hasher: hasher, tokens: tokens, revoker: revoker, audit: aud}
+	return &Service{
+		repo:     repo,
+		hasher:   hasher,
+		tokens:   tokens,
+		revoker:  revoker,
+		audit:    aud,
+		attempts: make(map[string]authAttemptState),
+	}
+}
+
+func (s *Service) isLocked(key string) bool {
+	s.attemptMu.Lock()
+	defer s.attemptMu.Unlock()
+	if s.attempts == nil {
+		return false
+	}
+	st, ok := s.attempts[key]
+	if !ok {
+		return false
+	}
+	if !st.lockedUntil.IsZero() && time.Now().UTC().Before(st.lockedUntil) {
+		return true
+	}
+	if !st.lockedUntil.IsZero() {
+		delete(s.attempts, key)
+	}
+	return false
+}
+
+func (s *Service) recordAuthFailure(key string) {
+	s.attemptMu.Lock()
+	defer s.attemptMu.Unlock()
+	if s.attempts == nil {
+		s.attempts = make(map[string]authAttemptState)
+	}
+	st := s.attempts[key]
+	st.failures++
+	if st.failures >= 5 {
+		st.lockedUntil = time.Now().UTC().Add(15 * time.Minute)
+	}
+	s.attempts[key] = st
+}
+
+func (s *Service) clearAuthFailure(key string) {
+	s.attemptMu.Lock()
+	defer s.attemptMu.Unlock()
+	if s.attempts != nil {
+		delete(s.attempts, key)
+	}
 }
 
 func (s *Service) WithBlindIndexKey(key []byte) *Service {
@@ -409,15 +466,30 @@ func (s *Service) SetMemberStatus(ctx context.Context, userID, status string) (d
 }
 
 func (s *Service) Login(ctx context.Context, in LoginInput) (LoginResult, error) {
+	identKey := "ident:" + strings.ToLower(strings.TrimSpace(in.Identifier))
+	if s.isLocked(identKey) {
+		return LoginResult{}, ErrAccountLocked
+	}
 	u, err := s.repo.GetUserByIdentifier(ctx, strings.TrimSpace(in.Identifier))
 	if err != nil || !u.Active {
+		s.recordAuthFailure(identKey)
 		return LoginResult{}, ErrInvalidCredentials
+	}
+	userKey := "user:" + u.UserID
+	if s.isLocked(userKey) {
+		return LoginResult{}, ErrAccountLocked
 	}
 	ok, err := s.hasher.Verify(in.Password, u.PasswordHash)
 	if err != nil || !ok {
+		s.recordAuthFailure(identKey)
+		s.recordAuthFailure(userKey)
 		return LoginResult{}, ErrInvalidCredentials
 	}
 	if u.MFAEnabled {
+		mfaKey := "mfa:" + u.UserID
+		if s.isLocked(mfaKey) {
+			return LoginResult{}, ErrAccountLocked
+		}
 		var rawSecret string
 		var decErr error
 		if s.dataCipher != nil && s.dataCipher.Enabled() {
@@ -426,9 +498,13 @@ func (s *Service) Login(ctx context.Context, in LoginInput) (LoginResult, error)
 			rawSecret, decErr = auth.DecryptSecret(s.blindKey, u.MFASecretEnc)
 		}
 		if decErr != nil || !auth.VerifyTOTP(rawSecret, in.MFACode, time.Now().UTC()) {
+			s.recordAuthFailure(mfaKey)
 			return LoginResult{}, ErrMFARequired
 		}
+		s.clearAuthFailure(mfaKey)
 	}
+	s.clearAuthFailure(identKey)
+	s.clearAuthFailure(userKey)
 	memberships, err := s.repo.ListMembershipsByUser(ctx, u.UserID)
 	if err != nil {
 		return LoginResult{}, err
@@ -596,6 +672,9 @@ func (s *Service) SwitchWorkspace(ctx context.Context, userID, targetTenantID, d
 	}
 	for _, m := range memberships {
 		if m.TenantID == targetTenantID && m.Status == "ACTIVE" {
+			if s.requireAdminMFA && m.RoleName == "TENANT_ADMIN" && !u.MFAEnabled {
+				return LoginResult{}, ErrMFAEnrollmentRequired
+			}
 			return s.issueSession(ctx, u, m, deviceID, "")
 		}
 	}
@@ -618,6 +697,10 @@ func (s *Service) Refresh(ctx context.Context, rawRefresh, deviceID string) (Log
 	u, err := s.repo.GetUserByID(ctx, rec.UserID)
 	if err != nil || !u.Active {
 		return LoginResult{}, ErrUserNotFound
+	}
+	if rec.TokenVersion < u.TokenVersion {
+		_ = s.repo.RevokeRefreshFamily(ctx, rec.FamilyID)
+		return LoginResult{}, ErrRefreshTokenInvalid
 	}
 	memberships, _ := s.repo.ListMembershipsByUser(ctx, u.UserID)
 	for _, m := range memberships {
@@ -658,6 +741,10 @@ func (s *Service) EnrollMFA(ctx context.Context, userID string) (secret string, 
 }
 
 func (s *Service) VerifyAndEnableMFA(ctx context.Context, userID, code string) error {
+	mfaKey := "mfa:" + userID
+	if s.isLocked(mfaKey) {
+		return ErrAccountLocked
+	}
 	u, err := s.repo.GetUserByID(ctx, userID)
 	if err != nil {
 		return err
@@ -672,8 +759,10 @@ func (s *Service) VerifyAndEnableMFA(ctx context.Context, userID, code string) e
 		return ErrMFARequired
 	}
 	if !auth.VerifyTOTP(rawSecret, code, time.Now().UTC()) {
+		s.recordAuthFailure(mfaKey)
 		return ErrMFARequired
 	}
+	s.clearAuthFailure(mfaKey)
 	u.MFAEnabled = true
 	if err := s.repo.UpdateUser(ctx, u); err != nil {
 		return err
@@ -771,6 +860,8 @@ func (s *Service) GrantSupportConsent(ctx context.Context, reason string, ttlMin
 	}
 	if ttlMinutes <= 0 {
 		ttlMinutes = 30
+	} else if ttlMinutes > 480 {
+		ttlMinutes = 480
 	}
 	c := domain.SupportConsent{
 		ConsentID:       ulid.New(),
@@ -882,13 +973,14 @@ func (s *Service) issueSessionWithFamily(ctx context.Context, u domain.User, m d
 		return LoginResult{}, err
 	}
 	if err := s.repo.SaveRefreshToken(ctx, domain.RefreshTokenRecord{
-		TokenID:   ulid.New(),
-		UserID:    u.UserID,
-		TenantID:  m.TenantID,
-		TokenHash: hashRef,
-		DeviceID:  deviceID,
-		FamilyID:  familyID,
-		ExpiresAt: now.Add(30 * 24 * time.Hour),
+		TokenID:      ulid.New(),
+		UserID:       u.UserID,
+		TenantID:     m.TenantID,
+		TokenHash:    hashRef,
+		DeviceID:     deviceID,
+		FamilyID:     familyID,
+		TokenVersion: u.TokenVersion,
+		ExpiresAt:    now.Add(30 * 24 * time.Hour),
 	}); err != nil {
 		return LoginResult{}, err
 	}

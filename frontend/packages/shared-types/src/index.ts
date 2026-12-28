@@ -757,14 +757,24 @@ export function hasPermission(userPerms: string[], required?: string): boolean {
   return userPerms.includes(required);
 }
 
+export function sanitizeMediaUrl(raw?: string): string | undefined {
+  if (!raw) return undefined;
+  const s = raw.trim();
+  if (!s) return undefined;
+  if (s.startsWith("/") || /^https?:\/\//i.test(s) || /^data:image\/(png|jpe?g|webp|gif);base64,/i.test(s)) {
+    return s;
+  }
+  return undefined;
+}
+
 /** Normalizes backend snake_case Tenant payload into UI TenantBranding. */
 export function normalizeTenantBranding(t: Partial<Tenant> & { branding?: ApiTenantBranding }): TenantBranding {
   return {
     companyName: t.branding?.company_name || t.company_name || "Khata ERP Workspace",
     tenantCode: t.tenant_code || "default",
-    logoLightUrl: t.branding?.logo_light_url,
-    logoDarkUrl: t.branding?.logo_dark_url,
-    shopImageUrl: t.branding?.shop_image_url,
+    logoLightUrl: sanitizeMediaUrl(t.branding?.logo_light_url),
+    logoDarkUrl: sanitizeMediaUrl(t.branding?.logo_dark_url),
+    shopImageUrl: sanitizeMediaUrl(t.branding?.shop_image_url),
     primaryHex: t.branding?.primary_hex || "#0F766E",
     secondaryHex: t.branding?.secondary_hex || "#1E293B",
     accentHex: t.branding?.accent_hex || "#F59E0B",

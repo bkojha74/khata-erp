@@ -7,6 +7,7 @@ import (
 	"github.com/khata-erp/backend/pkg/auth"
 	"github.com/khata-erp/backend/pkg/db"
 	"github.com/khata-erp/backend/pkg/idempotency"
+	"github.com/khata-erp/backend/pkg/tenant"
 	"github.com/khata-erp/backend/services/sales-service/internal/application"
 	"github.com/khata-erp/backend/services/sales-service/internal/domain"
 )
@@ -240,6 +241,11 @@ func RegisterRoutesWithSecret(mux *http.ServeMux, svc *application.Service, tm *
 		uid := r.URL.Query().Get("user_id")
 		if uid == "" {
 			http.Error(w, `{"code":"BAD_REQUEST","message":"user_id is required"}`, http.StatusBadRequest)
+			return
+		}
+		sc, err := tenant.FromContext(r.Context())
+		if err != nil || (sc.ActorID != uid && sc.PlatformRole != "SOFTWARE_MANAGER" && sc.RoleName != "SYSTEM") {
+			http.Error(w, `{"code":"FORBIDDEN","message":"cannot read orders belonging to another user"}`, http.StatusForbidden)
 			return
 		}
 		list, err := svc.ListCustomerOrders(r.Context(), uid)

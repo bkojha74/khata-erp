@@ -347,22 +347,23 @@ func InternalContextMiddleware(tm *TokenManager, next http.Handler) http.Handler
 // InternalContextMiddlewareWithSigning enforces HMAC-SHA256 verification on X-Khata-* headers when internalSecret is configured.
 func InternalContextMiddlewareWithSigning(tm *TokenManager, internalSecret []byte, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		hasSignedInternal := len(internalSecret) > 0 && r.Header.Get(HeaderInternalSig) != "" && r.Header.Get(HeaderTenantID) != ""
-		if !hasSignedInternal && strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") && tm != nil {
-			tm.Middleware(next).ServeHTTP(w, r)
-			return
-		}
-		tid := r.Header.Get(HeaderTenantID)
-		if tid == "" {
-			if strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") && tm != nil {
+		// When internalSecret is configured (all live services), fail closed: do NOT accept raw client Bearer JWTs
+		// directly on internal service ports (all external requests must pass through gateway-bff).
+		if len(internalSecret) > 0 {
+			tid := r.Header.Get(HeaderTenantID)
+			if tid == "" || !VerifySignedSecurityHeaders(r.Header, internalSecret, time.Now().UTC()) {
+				http.Error(w, `{"code":"INVALID_INTERNAL_SIGNATURE","message":"invalid or missing internal service signature"}`, http.StatusUnauthorized)
+				return
+			}
+		} else {
+			if strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") && tm != nil && r.Header.Get(HeaderTenantID) == "" {
 				tm.Middleware(next).ServeHTTP(w, r)
 				return
 			}
-			http.Error(w, `{"code":"UNAUTHORIZED","message":"missing verified tenant context"}`, http.StatusUnauthorized)
-			return
 		}
-		if len(internalSecret) > 0 && !VerifySignedSecurityHeaders(r.Header, internalSecret, time.Now().UTC()) {
-			http.Error(w, `{"code":"INVALID_INTERNAL_SIGNATURE","message":"invalid or expired internal service signature"}`, http.StatusUnauthorized)
+		tid := r.Header.Get(HeaderTenantID)
+		if tid == "" {
+			http.Error(w, `{"code":"UNAUTHORIZED","message":"missing verified tenant context"}`, http.StatusUnauthorized)
 			return
 		}
 		perms := make(map[string]struct{})

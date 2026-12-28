@@ -259,7 +259,30 @@ func (s *Service) ListItemsAllBranches(ctx context.Context) ([]domain.Item, erro
 	if err != nil {
 		return nil, err
 	}
-	return s.repo.ListItems(ctx, sc.TenantID, "")
+	items, err := s.repo.ListItems(ctx, sc.TenantID, "")
+	if err != nil {
+		return nil, err
+	}
+	// Restrict items to actor's permitted branches unless wildcard "*" branch access is held.
+	if len(sc.BranchIDs) > 0 && sc.BranchIDs[0] != "*" {
+		allowedAll := false
+		for _, b := range sc.BranchIDs {
+			if b == "*" {
+				allowedAll = true
+				break
+			}
+		}
+		if !allowedAll {
+			filtered := make([]domain.Item, 0, len(items))
+			for _, it := range items {
+				if it.BranchID == "" || it.BranchID == "default" || sc.HasBranchAccess(it.BranchID) {
+					filtered = append(filtered, it)
+				}
+			}
+			return filtered, nil
+		}
+	}
+	return items, nil
 }
 
 func (s *Service) SearchItems(ctx context.Context, query, barcode string, allBranches ...bool) ([]domain.Item, error) {
@@ -856,6 +879,18 @@ func (s *Service) ListPurchaseBillsAllBranches(ctx context.Context, businessDate
 	sc, err := tenant.FromContext(ctx)
 	if err != nil {
 		return nil, err
+	}
+	if len(sc.BranchIDs) > 0 {
+		allowedAll := false
+		for _, b := range sc.BranchIDs {
+			if b == "*" {
+				allowedAll = true
+				break
+			}
+		}
+		if !allowedAll {
+			return nil, tenant.ErrCrossBranchAccess
+		}
 	}
 	return s.repo.ListPurchaseBills(ctx, sc.TenantID, "", businessDate)
 }

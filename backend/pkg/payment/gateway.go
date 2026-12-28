@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -795,6 +796,20 @@ func (p *cashfreeProvider) ParseWebhook(providerName string, headers http.Header
 	sig := strings.TrimSpace(headers.Get("x-webhook-signature"))
 	if ts == "" || sig == "" {
 		return WebhookEvent{}, ErrInvalidSignature
+	}
+	if tsNum, err := strconv.ParseInt(ts, 10, 64); err != nil {
+		return WebhookEvent{}, ErrInvalidSignature
+	} else {
+		var tsTime time.Time
+		if tsNum > 1e11 {
+			tsTime = time.UnixMilli(tsNum).UTC()
+		} else {
+			tsTime = time.Unix(tsNum, 0).UTC()
+		}
+		skew := time.Now().UTC().Sub(tsTime)
+		if skew < -15*time.Minute || skew > 15*time.Minute {
+			return WebhookEvent{}, fmt.Errorf("%w: webhook timestamp outside tolerance window", ErrInvalidSignature)
+		}
 	}
 	mac := hmac.New(sha256.New, []byte(p.webhookSecret))
 	mac.Write([]byte(ts))

@@ -27,9 +27,15 @@ func TestLoadRuntimeSecrets_FailFastInProduction(t *testing.T) {
 
 	t.Setenv("JWT_SECRET", "prod-jwt-secret-with-at-least-32-chars!!")
 	t.Setenv("INTERNAL_AUTH_SECRET", "prod-internal-hmac-secret-32-chars-ok!!")
+	t.Setenv("HMAC_BLIND_INDEX_KEY", "")
+	if _, err := auth.LoadRuntimeSecrets(); !errors.Is(err, auth.ErrMissingProdSecret) {
+		t.Fatalf("expected ErrMissingProdSecret when HMAC_BLIND_INDEX_KEY missing in production, got %v", err)
+	}
+
+	t.Setenv("HMAC_BLIND_INDEX_KEY", "prod-blind-index-secret-32-chars-ok!!")
 	sec, err := auth.LoadRuntimeSecrets()
-	if err != nil || sec.Env != "production" {
-		t.Fatalf("expected valid production secrets, got err=%v", err)
+	if err != nil || sec.Env != "production" || len(sec.DataEncryptionKey) < 32 {
+		t.Fatalf("expected valid production secrets with encryption key, got err=%v", err)
 	}
 }
 
@@ -46,6 +52,9 @@ func TestSignedInternalHeaders_VerifyAndRejectTamper(t *testing.T) {
 
 	if !auth.VerifySignedSecurityHeaders(h, secret, time.Now().UTC()) {
 		t.Fatalf("expected valid internal header signature")
+	}
+	if auth.VerifySignedSecurityHeaders(h, nil, time.Now().UTC()) {
+		t.Fatalf("expected VerifySignedSecurityHeaders to fail closed with empty secret")
 	}
 
 	// Tamper tenant_id -> middleware must return 401

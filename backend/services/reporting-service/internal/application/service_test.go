@@ -2,6 +2,7 @@ package application_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -265,5 +266,29 @@ func TestReporting_MonthlyGSTLiabilityAndITCOffset(t *testing.T) {
 	csvStr, err := svc.ExportMonthlyGSTCSV(ctx, "2026-12")
 	if err != nil || !strings.Contains(csvStr, "NET_GST_PAYABLE") || !strings.Contains(csvStr, "100.00") {
 		t.Fatalf("unexpected monthly GST CSV: %q err=%v", csvStr, err)
+	}
+}
+
+func TestReporting_BatchA_CSVFormulaNeutralization(t *testing.T) {
+	ctx := tenant.WithContext(context.Background(), tenant.SecurityContext{
+		TenantID: "ten_sec_csv", BranchID: "br_1", ActorID: "usr_1",
+	})
+	svc := application.NewService(memory.NewRepo(), outbox.NewMemoryStore(), audit.NewMemoryPublisher())
+	_ = svc.HandlePubSubEvent(ctx, outbox.Event{
+		TenantID:  "ten_sec_csv",
+		EventType: "SaleCompleted",
+		Payload: json.RawMessage(`{
+			"invoice_id": "inv_csv_1", "tenant_id": "ten_sec_csv", "branch_id": "br_1",
+			"business_date": "2026-12-10", "cashier_id": "cash_1", "status": "FINALIZED",
+			"taxable_total_paise": 1000, "tax_total_paise": 180, "grand_total_paise": 1180, "cogs_total_paise": 700,
+			"lines": [{"item_id": "=cmd|'evil'", "sku": "=1+1", "name": "+SUM(A1:A2)", "tax_category": "STANDARD", "taxable_paise": 1000, "gst_rate_bps": 1800, "line_cogs_paise": 700}]
+		}`),
+	})
+	profitCSV, err := svc.ExportProfitCSV(ctx, "2026-12-10")
+	if err != nil {
+		t.Fatalf("ExportProfitCSV failed: %v", err)
+	}
+	if !strings.Contains(profitCSV, "'=cmd|") || !strings.Contains(profitCSV, "'+SUM(A1:A2)") {
+		t.Fatalf("expected formula-injected cells to be neutralized with leading single quote, got:\n%s", profitCSV)
 	}
 }

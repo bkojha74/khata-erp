@@ -3,6 +3,7 @@ package httpadapter
 import (
 	"encoding/json"
 	"net/http"
+	"os"
 	"strconv"
 
 	"github.com/khata-erp/backend/pkg/audit"
@@ -144,6 +145,10 @@ func RegisterRoutesWithSecret(mux *http.ServeMux, svc *application.Service, tm *
 	}))))
 
 	mux.HandleFunc("POST /internal/v1/events/pubsub", func(w http.ResponseWriter, r *http.Request) {
+		if !auth.AuthorizePubSubPush(r, internalSecret, os.Getenv("PUBSUB_VERIFICATION_TOKEN")) {
+			http.Error(w, `{"code":"UNAUTHORIZED","message":"invalid or missing pubsub push credentials"}`, http.StatusUnauthorized)
+			return
+		}
 		evt, err := outbox.DecodePubSubPush(r.Body)
 		if err != nil {
 			http.Error(w, `{"code":"BAD_REQUEST","message":"`+err.Error()+`"}`, http.StatusBadRequest)

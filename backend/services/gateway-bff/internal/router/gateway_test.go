@@ -960,3 +960,75 @@ func TestMarketplace_PaymentFailureTracebackAndRetry(t *testing.T) {
 		t.Fatalf("webhook failure propagation failed: code=%d status=%s src=%s reason=%s body=%s", whRec.Code, storedStatus, storedErrSource, storedErrReason, whRec.Body.String())
 	}
 }
+
+func TestGateway_BatchA_PubSubAuthCORSAndInternalSigning(t *testing.T) {
+	tm := auth.NewTokenManager([]byte("gateway-secret"))
+	memCache := cache.NewMemoryStore()
+	rev := auth.NewCacheRevocationChecker(memCache, false)
+	idem := idempotency.NewCacheStore(memCache, time.Hour)
+	secret := []byte("internal-hmac-secret-32chars-long!")
+	dummy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer dummy.Close()
+
+	gw, err := router.NewGatewayHandler(router.Config{
+		Env:               "production",
+		AllowedOrigins:    "",
+		InternalSecret:    secret,
+		PubSubVerifyToken: "ps-verify-secret-tok",
+		TenantURL:         dummy.URL,
+		IAMURL:            dummy.URL,
+		InventoryURL:      dummy.URL,
+		SalesURL:          dummy.URL,
+		KhatabookURL:      dummy.URL,
+		ReportingURL:      dummy.URL,
+		AuditURL:          dummy.URL,
+	}, tm, rev, idem)
+	if err != nil {
+		t.Fatalf("gateway init: %v", err)
+	}
+
+	// 1) Unauthenticated Pub/Sub push must be rejected with 401
+	evtRaw, _ := json.Marshal(map[string]any{"tenant_id": "ten_1", "topic": "iam.session.revoked", "event_type": "UserSessionsRevoked"})
+	env, _ := json.Marshal(map[string]any{"message": map[string]any{"data": base64.StdEncoding.EncodeToString(evtRaw)}})
+	unauthReq := httptest.NewRequest(http.MethodPost, "/internal/v1/events/pubsub", bytes.NewReader(env))
+	unauthRec := httptest.NewRecorder()
+	gw.ServeHTTP(unauthRec, unauthReq)
+	if unauthRec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 on unauthenticated pubsub push, got %d", unauthRec.Code)
+	}
+
+	// 2) Valid verification token succeeds with 204
+	authReq := httptest.NewRequest(http.MethodPost, "/internal/v1/events/pubsub?token=ps-verify-secret-tok", bytes.NewReader(env))
+	authRec := httptest.NewRecorder()
+	gw.ServeHTTP(authRec, authReq)
+	if authRec.Code != http.StatusNoContent {
+		t.Fatalf("expected 204 with valid pubsub verification token, got %d", authRec.Code)
+	}
+
+	// 3) Production CORS with empty ALLOWED_ORIGINS must NOT emit Access-Control-Allow-Origin: *
+	corsReq := httptest.NewRequest(http.MethodOptions, "/api/v1/marketplace/payment-config", nil)
+	corsReq.Header.Set("Origin", "https://evil.example")
+	corsRec := httptest.NewRecorder()
+	gw.ServeHTTP(corsRec, corsReq)
+	if got := corsRec.Header().Get("Access-Control-Allow-Origin"); got != "" {
+		t.Fatalf("expected empty ACAO in production without allowlist, got %q", got)
+	}
+
+	// 4) InternalContextMiddlewareWithSigning with internalSecret MUST reject direct external Bearer JWT
+	tok, _ := tm.Sign(auth.Claims{
+		Subject: "usr_1", TenantID: "ten_1", RoleName: "TENANT_ADMIN", Permissions: []string{"*"},
+		IssuedAt: time.Now().Unix(), ExpiresAt: time.Now().Add(time.Hour).Unix(),
+	})
+	inner := auth.InternalContextMiddlewareWithSigning(tm, secret, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	directReq := httptest.NewRequest(http.MethodGet, "/internal/v1/orders/ord_1", nil)
+	directReq.Header.Set("Authorization", "Bearer "+tok)
+	directRec := httptest.NewRecorder()
+	inner.ServeHTTP(directRec, directReq)
+	if directRec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 when bypassing internal HMAC signature with raw JWT, got %d", directRec.Code)
+	}
+}
