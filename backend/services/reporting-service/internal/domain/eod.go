@@ -2,6 +2,7 @@ package domain
 
 import (
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/khata-erp/backend/pkg/ulid"
@@ -95,6 +96,51 @@ type GSTRSummary struct {
 	TotalTaxable  int64            `json:"total_taxable_paise"`
 	TotalTax      int64            `json:"total_tax_paise"`
 	RateBreakdown []GSTRRateBucket `json:"rate_breakdown"`
+}
+
+type PurchaseITCLineInput struct {
+	TaxablePaise int64 `json:"taxable_paise"`
+	CGSTPaise    int64 `json:"cgst_paise"`
+	SGSTPaise    int64 `json:"sgst_paise"`
+	IGSTPaise    int64 `json:"igst_paise"`
+	CessPaise    int64 `json:"cess_paise"`
+}
+
+type PurchaseITCInput struct {
+	PurchaseID        string                 `json:"purchase_id"`
+	BranchID          string                 `json:"branch_id"`
+	BusinessDate      string                 `json:"business_date"`
+	TaxableTotalPaise int64                  `json:"taxable_total_paise"`
+	ITCTaxTotalPaise  int64                  `json:"itc_tax_total_paise"`
+	Lines             []PurchaseITCLineInput `json:"lines"`
+}
+
+type GSTTaxBreakdown struct {
+	TaxablePaise  int64 `json:"taxable_paise"`
+	CGSTPaise     int64 `json:"cgst_paise"`
+	SGSTPaise     int64 `json:"sgst_paise"`
+	IGSTPaise     int64 `json:"igst_paise"`
+	CessPaise     int64 `json:"cess_paise"`
+	TotalTaxPaise int64 `json:"total_tax_paise"`
+}
+
+// MonthlyGSTReport summarizes GSTR-3B output GST collected, purchase Input Tax Credit (ITC),
+// and net tax payable to the tax department for a calendar month (YYYY-MM).
+type MonthlyGSTReport struct {
+	TenantID             string           `json:"tenant_id"`
+	Month                string           `json:"month"`
+	InvoiceCount         int64            `json:"invoice_count"`
+	ReturnCount          int64            `json:"return_count"`
+	PurchaseBillCount    int64            `json:"purchase_bill_count"`
+	B2BCount             int64            `json:"b2b_count"`
+	B2CCount             int64            `json:"b2c_count"`
+	OutputTax            GSTTaxBreakdown  `json:"output_tax"`
+	InputTaxCredit       GSTTaxBreakdown  `json:"input_tax_credit"`
+	NetTaxPayable        GSTTaxBreakdown  `json:"net_tax_payable"`
+	TotalNetPayablePaise int64            `json:"total_net_payable_paise"`
+	ITCCarryForwardPaise int64            `json:"itc_carry_forward_paise"`
+	Status               string           `json:"status"` // TAX_DUE | ITC_SURPLUS | NIL_FILING
+	RateBreakdown        []GSTRRateBucket `json:"rate_breakdown"`
 }
 
 func GenerateEODSnapshot(
@@ -230,6 +276,119 @@ func ComputeGSTRSummary(tenantID, businessDate string, sales []ProjectedSale) GS
 			b.CessPaise += ln.CessPaise
 		}
 	}
+	rates := make([]int64, 0, len(buckets))
+	for rate := range buckets {
+		rates = append(rates, rate)
+	}
+	sort.Slice(rates, func(i, j int) bool { return rates[i] < rates[j] })
+	out.RateBreakdown = make([]GSTRRateBucket, 0, len(rates))
+	for _, rate := range rates {
+		out.RateBreakdown = append(out.RateBreakdown, *buckets[rate])
+	}
+	return out
+}
+
+// ComputeMonthlyGSTReport aggregates Output GST on sales minus Input Tax Credit (ITC) on purchases
+// for a given YYYY-MM month to calculate net tax payable to the tax department.
+func ComputeMonthlyGSTReport(tenantID, month string, sales []ProjectedSale, purchases []PurchaseITCInput) MonthlyGSTReport {
+	out := MonthlyGSTReport{
+		TenantID: tenantID,
+		Month:    month,
+	}
+	buckets := make(map[int64]*GSTRRateBucket)
+
+	for _, s := range sales {
+		if s.Status == "VOIDED" {
+			continue
+		}
+		if month != "" && !strings.HasPrefix(s.BusinessDate, month) {
+			continue
+		}
+		if s.GrandTotalPaise < 0 {
+			out.ReturnCount++
+		} else {
+			out.InvoiceCount++
+			if s.CustomerGSTIN != "" {
+				out.B2BCount++
+			} else {
+				out.B2CCount++
+			}
+		}
+		out.OutputTax.TaxablePaise += s.TaxableTotalPaise
+		if len(s.Lines) > 0 {
+			for _, ln := range s.Lines {
+				out.OutputTax.CGSTPaise += ln.CGSTPaise
+				out.OutputTax.SGSTPaise += ln.SGSTPaise
+				out.OutputTax.IGSTPaise += ln.IGSTPaise
+				out.OutputTax.CessPaise += ln.CessPaise
+
+				b, ok := buckets[ln.GSTRateBps]
+				if !ok {
+					b = &GSTRRateBucket{GSTRateBps: ln.GSTRateBps}
+					buckets[ln.GSTRateBps] = b
+				}
+				b.TaxablePaise += ln.TaxablePaise
+				b.CGSTPaise += ln.CGSTPaise
+				b.SGSTPaise += ln.SGSTPaise
+				b.IGSTPaise += ln.IGSTPaise
+				b.CessPaise += ln.CessPaise
+			}
+		} else {
+			// Credit-note projections without line breakdown still adjust CGST/SGST evenly.
+			out.OutputTax.CGSTPaise += s.TaxTotalPaise / 2
+			out.OutputTax.SGSTPaise += s.TaxTotalPaise - (s.TaxTotalPaise / 2)
+		}
+		out.OutputTax.TotalTaxPaise += s.TaxTotalPaise
+	}
+	if out.OutputTax.TotalTaxPaise < 0 {
+		out.OutputTax.TotalTaxPaise = 0
+	}
+
+	for _, p := range purchases {
+		if month != "" && !strings.HasPrefix(p.BusinessDate, month) {
+			continue
+		}
+		out.PurchaseBillCount++
+		out.InputTaxCredit.TaxablePaise += p.TaxableTotalPaise
+		if len(p.Lines) > 0 {
+			for _, ln := range p.Lines {
+				out.InputTaxCredit.CGSTPaise += ln.CGSTPaise
+				out.InputTaxCredit.SGSTPaise += ln.SGSTPaise
+				out.InputTaxCredit.IGSTPaise += ln.IGSTPaise
+				out.InputTaxCredit.CessPaise += ln.CessPaise
+			}
+		} else {
+			out.InputTaxCredit.CGSTPaise += p.ITCTaxTotalPaise / 2
+			out.InputTaxCredit.SGSTPaise += p.ITCTaxTotalPaise - (p.ITCTaxTotalPaise / 2)
+		}
+		out.InputTaxCredit.TotalTaxPaise += p.ITCTaxTotalPaise
+	}
+
+	diff := func(a, b int64) int64 {
+		if a > b {
+			return a - b
+		}
+		return 0
+	}
+	out.NetTaxPayable = GSTTaxBreakdown{
+		TaxablePaise: out.OutputTax.TaxablePaise,
+		CGSTPaise:    diff(out.OutputTax.CGSTPaise, out.InputTaxCredit.CGSTPaise),
+		SGSTPaise:    diff(out.OutputTax.SGSTPaise, out.InputTaxCredit.SGSTPaise),
+		IGSTPaise:    diff(out.OutputTax.IGSTPaise, out.InputTaxCredit.IGSTPaise),
+		CessPaise:    diff(out.OutputTax.CessPaise, out.InputTaxCredit.CessPaise),
+	}
+	netTotal := out.OutputTax.TotalTaxPaise - out.InputTaxCredit.TotalTaxPaise
+	if netTotal > 0 {
+		out.TotalNetPayablePaise = netTotal
+		out.NetTaxPayable.TotalTaxPaise = netTotal
+		out.Status = "TAX_DUE"
+	} else if netTotal < 0 {
+		out.ITCCarryForwardPaise = -netTotal
+		out.Status = "ITC_SURPLUS"
+	} else {
+		out.Status = "NIL_FILING"
+	}
+
 	rates := make([]int64, 0, len(buckets))
 	for rate := range buckets {
 		rates = append(rates, rate)

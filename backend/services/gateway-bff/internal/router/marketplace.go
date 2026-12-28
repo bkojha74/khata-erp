@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"math/big"
 	"net/http"
@@ -17,6 +18,8 @@ import (
 
 	"github.com/khata-erp/backend/pkg/auth"
 	"github.com/khata-erp/backend/pkg/httpx"
+	"github.com/khata-erp/backend/pkg/payment"
+	"github.com/khata-erp/backend/pkg/telemetry"
 	"github.com/khata-erp/backend/pkg/tenant"
 )
 
@@ -502,6 +505,7 @@ func handleMarketplacePlaceOrder(cfg Config, tm *auth.TokenManager) http.Handler
 			FulfillmentType  string `json:"fulfillment_type"` // DELIVERY | PICKUP
 			PaymentMethod    string `json:"payment_method"`   // PAY_ONLINE | PAY_ON_DELIVERY
 			OnlinePaymentRef string `json:"online_payment_ref,omitempty"`
+			ReturnURL        string `json:"return_url,omitempty"`
 			OTP              string `json:"otp,omitempty"`
 			Items            []struct {
 				ItemID   string `json:"item_id"`
@@ -624,6 +628,15 @@ func handleMarketplacePlaceOrder(cfg Config, tm *auth.TokenManager) http.Handler
 			RoleName:    "CUSTOMER",
 			Permissions: map[string]struct{}{"customer:shop": {}},
 		}
+
+		useOnlineGateway := strings.EqualFold(strings.TrimSpace(body.PaymentMethod), "PAY_ONLINE") && cfg.Payment != nil && cfg.Payment.Enabled()
+		initPayStatus := ""
+		initPayProvider := ""
+		if useOnlineGateway {
+			initPayStatus = "PENDING_ONLINE"
+			initPayProvider = cfg.Payment.Name()
+		}
+
 		oCode, oBody, oErr := callServiceJSON(r.Context(), client, http.MethodPost, salesBase+"/internal/v1/orders", map[string]any{
 			"tenant_id":            resolved.TenantID,
 			"tenant_code":          resolved.TenantCode,
@@ -637,6 +650,8 @@ func handleMarketplacePlaceOrder(cfg Config, tm *auth.TokenManager) http.Handler
 			"delivery_address":     strings.TrimSpace(body.DeliveryAddress),
 			"fulfillment_type":     body.FulfillmentType,
 			"payment_method":       body.PaymentMethod,
+			"payment_status":       initPayStatus,
+			"payment_provider":     initPayProvider,
 			"online_payment_ref":   body.OnlinePaymentRef,
 			"lines":                lines,
 		}, &ordCtx, cfg.InternalSecret)
@@ -644,9 +659,582 @@ func handleMarketplacePlaceOrder(cfg Config, tm *auth.TokenManager) http.Handler
 			forwardError(w, oCode, oBody, oErr)
 			return
 		}
+		if useOnlineGateway {
+			var ordMap map[string]any
+			if uErr := json.Unmarshal(oBody, &ordMap); uErr != nil {
+				http.Error(w, `{"code":"INTERNAL_ERROR","message":"invalid order response"}`, http.StatusBadGateway)
+				return
+			}
+			ordID, _ := ordMap["order_id"].(string)
+			ordNo, _ := ordMap["order_number"].(string)
+			estTotalF, _ := ordMap["estimated_total_paise"].(float64)
+			estTotal := int64(math.Round(estTotalF))
+
+			paySess, pErr := cfg.Payment.CreateOrder(r.Context(), payment.CreateOrderRequest{
+				OrderID:       ordID,
+				OrderNumber:   ordNo,
+				TenantID:      resolved.TenantID,
+				AmountPaise:   estTotal,
+				CustomerID:    claims.Subject,
+				CustomerName:  strings.TrimSpace(body.CustomerName),
+				CustomerPhone: normPhone,
+				CustomerEmail: strings.TrimSpace(body.CustomerEmail),
+				ReturnURL:     strings.TrimSpace(body.ReturnURL),
+			})
+			if pErr != nil {
+				_, _, _ = recordOrderPaymentUpdate(r.Context(), client, salesBase, ordID, &ordCtx, cfg.InternalSecret, map[string]any{
+					"payment_status":    "PAYMENT_FAILED",
+					"payment_provider":  cfg.Payment.Name(),
+					"error_code":        "GATEWAY_ORDER_CREATE_FAILED",
+					"error_reason":      "gateway_order_creation_failed",
+					"error_source":      "gateway",
+					"error_step":        "order_creation",
+					"error_description": pErr.Error(),
+					"trace_id":          requestTraceID(r),
+				})
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusBadGateway)
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"code":     "PAYMENT_GATEWAY_ERROR",
+					"message":  pErr.Error(),
+					"order_id": ordID,
+				})
+				return
+			}
+			_, updBody, updErr := recordOrderPaymentUpdate(r.Context(), client, salesBase, ordID, &ordCtx, cfg.InternalSecret, map[string]any{
+				"payment_status":   "PENDING_ONLINE",
+				"payment_provider": paySess.Provider,
+				"gateway_order_id": paySess.GatewayOrderID,
+				"trace_id":         requestTraceID(r),
+			})
+			if updErr == nil && len(updBody) > 0 {
+				var updatedMap map[string]any
+				if json.Unmarshal(updBody, &updatedMap) == nil {
+					ordMap = updatedMap
+				}
+			} else {
+				ordMap["gateway_order_id"] = paySess.GatewayOrderID
+			}
+			ordMap["payment_session"] = paySess
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(ordMap)
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusCreated)
 		_, _ = w.Write(oBody)
+	}
+}
+
+func handleMarketplacePaymentConfig(cfg Config) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		p := cfg.Payment
+		if p == nil {
+			p = payment.NewNoneProvider()
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(p.ClientConfig())
+	}
+}
+
+type marketplaceOrderSummary struct {
+	OrderID         string `json:"order_id"`
+	OrderNumber     string `json:"order_number"`
+	TenantID        string `json:"tenant_id"`
+	CustomerUserID  string `json:"customer_user_id"`
+	CustomerName    string `json:"customer_name"`
+	CustomerPhone   string `json:"customer_phone"`
+	CustomerEmail   string `json:"customer_email"`
+	EstimatedTotal  int64  `json:"estimated_total_paise"`
+	PaymentMethod   string `json:"payment_method"`
+	PaymentStatus   string `json:"payment_status"`
+	PaymentProvider string `json:"payment_provider"`
+	GatewayOrderID  string `json:"gateway_order_id"`
+	Status          string `json:"status"`
+	PaymentAttempts []any  `json:"payment_attempts"`
+}
+
+func requestTraceID(r *http.Request) string {
+	if r == nil {
+		return ""
+	}
+	if tc, ok := telemetry.TraceFromContext(r.Context()); ok && tc.TraceID != "" {
+		return tc.TraceID
+	}
+	return strings.TrimSpace(r.Header.Get("X-Trace-Id"))
+}
+
+func recordOrderPaymentUpdate(ctx context.Context, client *http.Client, salesBase, orderID string, sc *tenant.SecurityContext, internalSecret []byte, payload map[string]any) (int, []byte, error) {
+	return callServiceJSON(ctx, client, http.MethodPost, salesBase+"/internal/v1/orders/"+url.PathEscape(strings.TrimSpace(orderID))+"/payment", payload, sc, internalSecret)
+}
+
+func handleMarketplaceVerifyPayment(cfg Config, tm *auth.TokenManager) http.HandlerFunc {
+	client := httpx.NewCloudRunClient(10 * time.Second)
+	return func(w http.ResponseWriter, r *http.Request) {
+		claims, err := verifyCustomerBearer(r, tm)
+		if err != nil {
+			http.Error(w, `{"code":"UNAUTHORIZED","message":"`+err.Error()+`"}`, http.StatusUnauthorized)
+			return
+		}
+		if cfg.Payment == nil || !cfg.Payment.Enabled() {
+			http.Error(w, `{"code":"BAD_REQUEST","message":"online payment gateway is not enabled"}`, http.StatusBadRequest)
+			return
+		}
+		var body struct {
+			OrderID        string `json:"order_id"`
+			GatewayOrderID string `json:"gateway_order_id"`
+			PaymentID      string `json:"payment_id,omitempty"`
+			Signature      string `json:"signature,omitempty"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || strings.TrimSpace(body.OrderID) == "" {
+			http.Error(w, `{"code":"BAD_REQUEST","message":"order_id is required"}`, http.StatusBadRequest)
+			return
+		}
+
+		traceID := requestTraceID(r)
+		salesBase := strings.TrimRight(cfg.SalesURL, "/")
+		sc := tenant.SecurityContext{
+			TenantID:    "marketplace",
+			ActorID:     claims.Subject,
+			RoleName:    "CUSTOMER",
+			TraceID:     traceID,
+			Permissions: map[string]struct{}{"customer:shop": {}},
+		}
+		oCode, oBody, oErr := callServiceJSON(r.Context(), client, http.MethodGet, salesBase+"/internal/v1/orders/"+url.PathEscape(strings.TrimSpace(body.OrderID)), nil, &sc, cfg.InternalSecret)
+		if oErr != nil || oCode >= 300 {
+			forwardError(w, oCode, oBody, oErr)
+			return
+		}
+		var ord marketplaceOrderSummary
+		if err := json.Unmarshal(oBody, &ord); err != nil {
+			http.Error(w, `{"code":"INTERNAL_ERROR"}`, http.StatusInternalServerError)
+			return
+		}
+		if ord.CustomerUserID != claims.Subject {
+			http.Error(w, `{"code":"FORBIDDEN","message":"order does not belong to current customer"}`, http.StatusForbidden)
+			return
+		}
+		if ord.TenantID != "" {
+			sc.TenantID = ord.TenantID
+		}
+		gwOrdID := strings.TrimSpace(ord.GatewayOrderID)
+		if gwOrdID == "" {
+			gwOrdID = strings.TrimSpace(body.GatewayOrderID)
+		}
+		if body.GatewayOrderID != "" && gwOrdID != strings.TrimSpace(body.GatewayOrderID) {
+			http.Error(w, `{"code":"VALIDATION_ERROR","message":"gateway_order_id mismatch"}`, http.StatusBadRequest)
+			return
+		}
+
+		res, vErr := cfg.Payment.VerifyPayment(r.Context(), payment.VerifyRequest{
+			OrderID:             ord.OrderID,
+			ExpectedAmountPaise: ord.EstimatedTotal,
+			GatewayOrderID:      gwOrdID,
+			PaymentID:           strings.TrimSpace(body.PaymentID),
+			Signature:           strings.TrimSpace(body.Signature),
+		})
+		if vErr != nil {
+			details := &payment.PaymentFailureDetails{
+				PaymentID:        strings.TrimSpace(body.PaymentID),
+				ErrorCode:        "PAYMENT_VERIFICATION_FAILED",
+				ErrorReason:      "gateway_verification_failed",
+				ErrorSource:      "gateway",
+				ErrorStep:        "payment_verification",
+				ErrorDescription: vErr.Error(),
+			}
+			var failErr *payment.PaymentFailureError
+			if errors.As(vErr, &failErr) && failErr.Details != nil {
+				details = failErr.Details
+				if details.PaymentID == "" {
+					details.PaymentID = strings.TrimSpace(body.PaymentID)
+				}
+			} else if errors.Is(vErr, payment.ErrInvalidSignature) {
+				details.ErrorCode = "INVALID_SIGNATURE"
+				details.ErrorReason = "signature_mismatch"
+				details.ErrorSource = "security"
+			}
+			_, failBody, failSaveErr := recordOrderPaymentUpdate(r.Context(), client, salesBase, ord.OrderID, &sc, cfg.InternalSecret, map[string]any{
+				"payment_status":     "PAYMENT_FAILED",
+				"payment_provider":   cfg.Payment.Name(),
+				"gateway_order_id":   gwOrdID,
+				"online_payment_ref": details.PaymentID,
+				"method":             details.Method,
+				"error_code":         details.ErrorCode,
+				"error_reason":       details.ErrorReason,
+				"error_source":       details.ErrorSource,
+				"error_step":         details.ErrorStep,
+				"error_description":  details.ErrorDescription,
+				"trace_id":           traceID,
+			})
+			var updatedOrd any
+			if failSaveErr == nil && len(failBody) > 0 {
+				_ = json.Unmarshal(failBody, &updatedOrd)
+			}
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code":                "PAYMENT_VERIFICATION_FAILED",
+				"message":             vErr.Error(),
+				"failure_code":        details.ErrorCode,
+				"failure_reason":      details.ErrorReason,
+				"failure_source":      details.ErrorSource,
+				"failure_step":        details.ErrorStep,
+				"failure_description": details.ErrorDescription,
+				"trace_id":            traceID,
+				"order":               updatedOrd,
+			})
+			return
+		}
+
+		uCode, uBody, uErr := recordOrderPaymentUpdate(r.Context(), client, salesBase, ord.OrderID, &sc, cfg.InternalSecret, map[string]any{
+			"payment_status":     res.Status,
+			"payment_provider":   res.Provider,
+			"gateway_order_id":   res.GatewayOrderID,
+			"online_payment_ref": res.PaymentID,
+			"method":             res.Method,
+			"trace_id":           traceID,
+		})
+		if uErr != nil || uCode >= 300 {
+			forwardError(w, uCode, uBody, uErr)
+			return
+		}
+		var updatedOrder any
+		_ = json.Unmarshal(uBody, &updatedOrder)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"verified": true,
+			"trace_id": traceID,
+			"order":    updatedOrder,
+		})
+	}
+}
+
+func handleMarketplaceReportPaymentFailure(cfg Config, tm *auth.TokenManager) http.HandlerFunc {
+	client := httpx.NewCloudRunClient(10 * time.Second)
+	return func(w http.ResponseWriter, r *http.Request) {
+		claims, err := verifyCustomerBearer(r, tm)
+		if err != nil {
+			http.Error(w, `{"code":"UNAUTHORIZED","message":"`+err.Error()+`"}`, http.StatusUnauthorized)
+			return
+		}
+		var body struct {
+			OrderID          string `json:"order_id"`
+			GatewayOrderID   string `json:"gateway_order_id,omitempty"`
+			PaymentID        string `json:"payment_id,omitempty"`
+			Method           string `json:"method,omitempty"`
+			ErrorCode        string `json:"error_code,omitempty"`
+			ErrorReason      string `json:"error_reason,omitempty"`
+			ErrorSource      string `json:"error_source,omitempty"`
+			ErrorStep        string `json:"error_step,omitempty"`
+			ErrorDescription string `json:"error_description,omitempty"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || strings.TrimSpace(body.OrderID) == "" {
+			http.Error(w, `{"code":"BAD_REQUEST","message":"order_id is required"}`, http.StatusBadRequest)
+			return
+		}
+
+		traceID := requestTraceID(r)
+		salesBase := strings.TrimRight(cfg.SalesURL, "/")
+		sc := tenant.SecurityContext{
+			TenantID:    "marketplace",
+			ActorID:     claims.Subject,
+			RoleName:    "CUSTOMER",
+			TraceID:     traceID,
+			Permissions: map[string]struct{}{"customer:shop": {}},
+		}
+		oCode, oBody, oErr := callServiceJSON(r.Context(), client, http.MethodGet, salesBase+"/internal/v1/orders/"+url.PathEscape(strings.TrimSpace(body.OrderID)), nil, &sc, cfg.InternalSecret)
+		if oErr != nil || oCode >= 300 {
+			forwardError(w, oCode, oBody, oErr)
+			return
+		}
+		var ord marketplaceOrderSummary
+		if err := json.Unmarshal(oBody, &ord); err != nil {
+			http.Error(w, `{"code":"INTERNAL_ERROR"}`, http.StatusInternalServerError)
+			return
+		}
+		if ord.CustomerUserID != claims.Subject {
+			http.Error(w, `{"code":"FORBIDDEN","message":"order does not belong to current customer"}`, http.StatusForbidden)
+			return
+		}
+		if ord.TenantID != "" {
+			sc.TenantID = ord.TenantID
+		}
+
+		gwOrdID := strings.TrimSpace(body.GatewayOrderID)
+		if gwOrdID == "" {
+			gwOrdID = strings.TrimSpace(ord.GatewayOrderID)
+		}
+		payID := strings.TrimSpace(body.PaymentID)
+		method := strings.TrimSpace(body.Method)
+		errCode := strings.TrimSpace(body.ErrorCode)
+		errReason := strings.TrimSpace(body.ErrorReason)
+		errSource := strings.TrimSpace(body.ErrorSource)
+		errStep := strings.TrimSpace(body.ErrorStep)
+		errDesc := strings.TrimSpace(body.ErrorDescription)
+
+		if cfg.Payment != nil && cfg.Payment.Enabled() && gwOrdID != "" && errSource != "user_cancelled" {
+			if gwFail, fErr := cfg.Payment.FetchLatestFailure(r.Context(), gwOrdID); fErr == nil && gwFail != nil {
+				if gwFail.PaymentID != "" {
+					payID = gwFail.PaymentID
+				}
+				if gwFail.Method != "" {
+					method = gwFail.Method
+				}
+				if gwFail.ErrorCode != "" {
+					errCode = gwFail.ErrorCode
+				}
+				if gwFail.ErrorReason != "" {
+					errReason = gwFail.ErrorReason
+				}
+				if gwFail.ErrorSource != "" {
+					errSource = gwFail.ErrorSource
+				}
+				if gwFail.ErrorStep != "" {
+					errStep = gwFail.ErrorStep
+				}
+				if gwFail.ErrorDescription != "" {
+					errDesc = gwFail.ErrorDescription
+				}
+			}
+		}
+
+		if errSource == "" {
+			errSource = "gateway"
+		}
+		if errDesc == "" {
+			errDesc = firstNonEmpty(errReason, "Payment attempt failed")
+		}
+		provider := strings.TrimSpace(ord.PaymentProvider)
+		if provider == "" && cfg.Payment != nil {
+			provider = cfg.Payment.Name()
+		}
+
+		uCode, uBody, uErr := recordOrderPaymentUpdate(r.Context(), client, salesBase, ord.OrderID, &sc, cfg.InternalSecret, map[string]any{
+			"payment_status":     "PAYMENT_FAILED",
+			"payment_provider":   provider,
+			"gateway_order_id":   gwOrdID,
+			"online_payment_ref": payID,
+			"method":             method,
+			"error_code":         errCode,
+			"error_reason":       errReason,
+			"error_source":       errSource,
+			"error_step":         errStep,
+			"error_description":  errDesc,
+			"trace_id":           traceID,
+		})
+		if uErr != nil || uCode >= 300 {
+			forwardError(w, uCode, uBody, uErr)
+			return
+		}
+		var updatedOrder any
+		_ = json.Unmarshal(uBody, &updatedOrder)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"recorded": true,
+			"trace_id": traceID,
+			"order":    updatedOrder,
+		})
+	}
+}
+
+func handleMarketplaceRetryPayment(cfg Config, tm *auth.TokenManager) http.HandlerFunc {
+	client := httpx.NewCloudRunClient(10 * time.Second)
+	return func(w http.ResponseWriter, r *http.Request) {
+		claims, err := verifyCustomerBearer(r, tm)
+		if err != nil {
+			http.Error(w, `{"code":"UNAUTHORIZED","message":"`+err.Error()+`"}`, http.StatusUnauthorized)
+			return
+		}
+		if cfg.Payment == nil || !cfg.Payment.Enabled() {
+			http.Error(w, `{"code":"BAD_REQUEST","message":"online payment gateway is not enabled"}`, http.StatusBadRequest)
+			return
+		}
+		orderID := strings.TrimSpace(r.PathValue("orderID"))
+		if orderID == "" {
+			http.Error(w, `{"code":"BAD_REQUEST","message":"orderID is required"}`, http.StatusBadRequest)
+			return
+		}
+		var body struct {
+			ReturnURL string `json:"return_url,omitempty"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+
+		traceID := requestTraceID(r)
+		salesBase := strings.TrimRight(cfg.SalesURL, "/")
+		sc := tenant.SecurityContext{
+			TenantID:    "marketplace",
+			ActorID:     claims.Subject,
+			RoleName:    "CUSTOMER",
+			TraceID:     traceID,
+			Permissions: map[string]struct{}{"customer:shop": {}},
+		}
+		oCode, oBody, oErr := callServiceJSON(r.Context(), client, http.MethodGet, salesBase+"/internal/v1/orders/"+url.PathEscape(orderID), nil, &sc, cfg.InternalSecret)
+		if oErr != nil || oCode >= 300 {
+			forwardError(w, oCode, oBody, oErr)
+			return
+		}
+		var ord marketplaceOrderSummary
+		if err := json.Unmarshal(oBody, &ord); err != nil {
+			http.Error(w, `{"code":"INTERNAL_ERROR"}`, http.StatusInternalServerError)
+			return
+		}
+		if ord.CustomerUserID != claims.Subject {
+			http.Error(w, `{"code":"FORBIDDEN","message":"order does not belong to current customer"}`, http.StatusForbidden)
+			return
+		}
+		if ord.TenantID != "" {
+			sc.TenantID = ord.TenantID
+		}
+		if ord.Status == "CANCELLED" {
+			http.Error(w, `{"code":"CONFLICT","message":"cancelled order cannot be paid"}`, http.StatusConflict)
+			return
+		}
+		if ord.PaymentStatus == "PAID_ONLINE" {
+			http.Error(w, `{"code":"CONFLICT","message":"order is already paid online"}`, http.StatusConflict)
+			return
+		}
+		if !strings.EqualFold(ord.PaymentMethod, "PAY_ONLINE") {
+			http.Error(w, `{"code":"BAD_REQUEST","message":"order was not placed with PAY_ONLINE"}`, http.StatusBadRequest)
+			return
+		}
+
+		reqOrderID := ord.OrderID
+		if cfg.Payment.Name() == payment.ProviderCashfree && ord.GatewayOrderID != "" {
+			reqOrderID = fmt.Sprintf("%s-r%d", ord.OrderID, len(ord.PaymentAttempts)+2)
+		}
+		paySess, pErr := cfg.Payment.CreateOrder(r.Context(), payment.CreateOrderRequest{
+			OrderID:       reqOrderID,
+			OrderNumber:   ord.OrderNumber,
+			TenantID:      ord.TenantID,
+			AmountPaise:   ord.EstimatedTotal,
+			CustomerID:    claims.Subject,
+			CustomerName:  ord.CustomerName,
+			CustomerPhone: ord.CustomerPhone,
+			CustomerEmail: ord.CustomerEmail,
+			ReturnURL:     strings.TrimSpace(body.ReturnURL),
+		})
+		if pErr != nil {
+			_, _, _ = recordOrderPaymentUpdate(r.Context(), client, salesBase, ord.OrderID, &sc, cfg.InternalSecret, map[string]any{
+				"payment_status":    "PAYMENT_FAILED",
+				"payment_provider":  cfg.Payment.Name(),
+				"error_code":        "GATEWAY_RETRY_CREATE_FAILED",
+				"error_reason":      "gateway_order_creation_failed",
+				"error_source":      "gateway",
+				"error_step":        "retry_order_creation",
+				"error_description": pErr.Error(),
+				"trace_id":          traceID,
+			})
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadGateway)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code":     "PAYMENT_GATEWAY_ERROR",
+				"message":  pErr.Error(),
+				"trace_id": traceID,
+			})
+			return
+		}
+
+		uCode, uBody, uErr := recordOrderPaymentUpdate(r.Context(), client, salesBase, ord.OrderID, &sc, cfg.InternalSecret, map[string]any{
+			"payment_status":   "PENDING_ONLINE",
+			"payment_provider": paySess.Provider,
+			"gateway_order_id": paySess.GatewayOrderID,
+			"trace_id":         traceID,
+		})
+		if uErr != nil || uCode >= 300 {
+			forwardError(w, uCode, uBody, uErr)
+			return
+		}
+		var updatedOrder any
+		_ = json.Unmarshal(uBody, &updatedOrder)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"order":           updatedOrder,
+			"payment_session": paySess,
+			"trace_id":        traceID,
+		})
+	}
+}
+
+func firstNonEmpty(a, b string) string {
+	if strings.TrimSpace(a) != "" {
+		return a
+	}
+	return b
+}
+
+func handlePaymentWebhook(cfg Config) http.HandlerFunc {
+	client := httpx.NewCloudRunClient(10 * time.Second)
+	return func(w http.ResponseWriter, r *http.Request) {
+		if cfg.Payment == nil || !cfg.Payment.Enabled() {
+			http.Error(w, `{"code":"BAD_REQUEST","message":"payment webhooks disabled"}`, http.StatusBadRequest)
+			return
+		}
+		rawBody, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+		if err != nil {
+			http.Error(w, `{"code":"BAD_REQUEST"}`, http.StatusBadRequest)
+			return
+		}
+		evt, err := cfg.Payment.ParseWebhook(r.PathValue("provider"), r.Header, rawBody)
+		if err != nil {
+			http.Error(w, `{"code":"UNAUTHORIZED","message":"`+err.Error()+`"}`, http.StatusUnauthorized)
+			return
+		}
+		if evt.Status == "IGNORE" {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		orderID := strings.TrimSpace(evt.OrderID)
+		if idx := strings.Index(orderID, "-r"); idx > 0 {
+			orderID = orderID[:idx]
+		}
+		if orderID == "" {
+			orderID = strings.TrimSpace(evt.GatewayOrderID)
+		}
+		if orderID == "" {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		targetStatus := "PAID_ONLINE"
+		if evt.Status == "FAILED" {
+			targetStatus = "PAYMENT_FAILED"
+		}
+		traceID := requestTraceID(r)
+		salesBase := strings.TrimRight(cfg.SalesURL, "/")
+		sc := tenant.SecurityContext{
+			TenantID:    "marketplace",
+			ActorID:     "payment_webhook_" + evt.Provider,
+			RoleName:    "SYSTEM_WEBHOOK",
+			TraceID:     traceID,
+			Permissions: map[string]struct{}{"customer:shop": {}},
+		}
+		payload := map[string]any{
+			"payment_status":     targetStatus,
+			"payment_provider":   evt.Provider,
+			"gateway_order_id":   evt.GatewayOrderID,
+			"online_payment_ref": evt.PaymentID,
+			"method":             evt.Method,
+			"trace_id":           traceID,
+		}
+		if evt.Failure != nil {
+			if evt.Failure.PaymentID != "" {
+				payload["online_payment_ref"] = evt.Failure.PaymentID
+			}
+			if evt.Failure.Method != "" {
+				payload["method"] = evt.Failure.Method
+			}
+			payload["error_code"] = evt.Failure.ErrorCode
+			payload["error_reason"] = evt.Failure.ErrorReason
+			payload["error_source"] = evt.Failure.ErrorSource
+			payload["error_step"] = evt.Failure.ErrorStep
+			payload["error_description"] = evt.Failure.ErrorDescription
+		}
+		code, body, callErr := recordOrderPaymentUpdate(r.Context(), client, salesBase, orderID, &sc, cfg.InternalSecret, payload)
+		if callErr != nil || code >= 300 {
+			forwardError(w, code, body, callErr)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
 	}
 }
 

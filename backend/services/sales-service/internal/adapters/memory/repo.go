@@ -212,6 +212,17 @@ func (r *Repo) GetOrder(_ context.Context, tenantID, orderID string) (domain.Cus
 	return ord, nil
 }
 
+func (r *Repo) GetOrderByID(_ context.Context, orderID string) (domain.CustomerOrder, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	for _, byOrd := range r.orders {
+		if ord, ok := byOrd[orderID]; ok {
+			return ord, nil
+		}
+	}
+	return domain.CustomerOrder{}, application.ErrOrderNotFound
+}
+
 func (r *Repo) ListOrdersByTenant(_ context.Context, tenantID string) ([]domain.CustomerOrder, error) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()

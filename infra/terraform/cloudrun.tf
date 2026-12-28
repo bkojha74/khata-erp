@@ -482,6 +482,7 @@ resource "google_cloud_run_v2_service" "reporting_service" {
           EOD_CRON_ENABLED          = "true"
           REPORT_EXPORT_BUCKET      = google_storage_bucket.report_exports.name
           TENANT_SERVICE_URL        = google_cloud_run_v2_service.tenant_service.uri
+          INVENTORY_SERVICE_URL     = google_cloud_run_v2_service.inventory_service.uri
           SALES_SERVICE_URL         = google_cloud_run_v2_service.sales_service.uri
           AUDIT_SERVICE_URL         = google_cloud_run_v2_service.audit_service.uri
         }
@@ -568,6 +569,10 @@ resource "google_cloud_run_v2_service" "gateway_bff" {
           REPORTING_SERVICE_URL = google_cloud_run_v2_service.reporting_service.uri
           AUDIT_SERVICE_URL     = google_cloud_run_v2_service.audit_service.uri
           OTP_DELIVERY_CHANNEL  = var.otp_delivery_channel
+          PAYMENT_PROVIDER      = var.payment_provider
+          RAZORPAY_KEY_ID       = var.razorpay_key_id
+          CASHFREE_APP_ID       = var.cashfree_app_id
+          CASHFREE_ENV          = var.cashfree_env
           MEDIA_BUCKET          = google_storage_bucket.media_cdn.name
           MEDIA_CDN_BASE_URL    = var.media_cdn_base_url != "" ? var.media_cdn_base_url : (length(var.domain_names) > 0 ? "https://${var.domain_names[0]}/media" : "https://storage.googleapis.com/${google_storage_bucket.media_cdn.name}/media")
           MEDIA_S3_ENDPOINT     = var.media_s3_endpoint
@@ -587,7 +592,11 @@ resource "google_cloud_run_v2_service" "gateway_bff" {
             REDIS_PASSWORD       = google_secret_manager_secret.redis_auth_string[var.region].secret_id
           },
           var.media_s3_access_key_secret != "" ? { MEDIA_S3_ACCESS_KEY = var.media_s3_access_key_secret } : {},
-          var.media_s3_secret_key_secret != "" ? { MEDIA_S3_SECRET_KEY = var.media_s3_secret_key_secret } : {}
+          var.media_s3_secret_key_secret != "" ? { MEDIA_S3_SECRET_KEY = var.media_s3_secret_key_secret } : {},
+          var.razorpay_key_secret_secret != "" ? { RAZORPAY_KEY_SECRET = var.razorpay_key_secret_secret } : {},
+          var.razorpay_webhook_secret_secret != "" ? { RAZORPAY_WEBHOOK_SECRET = var.razorpay_webhook_secret_secret } : {},
+          var.cashfree_secret_key_secret != "" ? { CASHFREE_SECRET_KEY = var.cashfree_secret_key_secret } : {},
+          var.cashfree_webhook_secret_secret != "" ? { CASHFREE_WEBHOOK_SECRET = var.cashfree_webhook_secret_secret } : {}
         )
         content {
           name = env.key

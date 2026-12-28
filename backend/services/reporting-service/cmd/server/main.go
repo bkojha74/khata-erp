@@ -71,6 +71,9 @@ func main() {
 	if salesURL := os.Getenv("SALES_SERVICE_URL"); salesURL != "" {
 		svc.WithSalesClient(clients.NewHTTPSalesClient(salesURL, secrets.InternalAuthSecret))
 	}
+	if invURL := os.Getenv("INVENTORY_SERVICE_URL"); invURL != "" {
+		svc.WithInventoryClient(clients.NewHTTPInventoryClient(invURL, secrets.InternalAuthSecret))
+	}
 	if tenURL := os.Getenv("TENANT_SERVICE_URL"); tenURL != "" {
 		svc.WithTenantScheduleClient(clients.NewHTTPTenantScheduleClient(tenURL, secrets.InternalAuthSecret))
 	}

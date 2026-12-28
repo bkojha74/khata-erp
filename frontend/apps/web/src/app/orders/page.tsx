@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useState } from "react";
+import Link from "next/link";
 import {
   formatMilliQty,
   formatPaiseINR,
@@ -188,8 +189,32 @@ export default function StoreOrdersPage() {
                       <span className="kh-badge" style={{ background: isPickup ? "#FEF3C7" : "#DBEAFE", color: isPickup ? "#92400E" : "#1D4ED8" }}>
                         {isPickup ? "🏪 Shop Counter Pickup" : "🚚 Doorstep Delivery"}
                       </span>
-                      <span className="kh-badge" style={{ background: ord.payment_status === "PAID_ONLINE" || ord.payment_status === "COLLECTED" ? "#DCFCE7" : "#FEE2E2", color: ord.payment_status === "PAID_ONLINE" || ord.payment_status === "COLLECTED" ? "#166534" : "#991B1B" }}>
-                        {ord.payment_method === "PAY_ONLINE" ? "Paid Online" : ord.payment_status === "COLLECTED" ? "Payment Collected" : "Pay on Delivery / Pickup"}
+                      <span
+                        className="kh-badge"
+                        style={{
+                          background:
+                            ord.payment_status === "PAID_ONLINE" || ord.payment_status === "COLLECTED"
+                              ? "#DCFCE7"
+                              : ord.payment_status === "PENDING_ONLINE"
+                                ? "#FEF3C7"
+                                : "#FEE2E2",
+                          color:
+                            ord.payment_status === "PAID_ONLINE" || ord.payment_status === "COLLECTED"
+                              ? "#166534"
+                              : ord.payment_status === "PENDING_ONLINE"
+                                ? "#92400E"
+                                : "#991B1B"
+                        }}
+                      >
+                        {ord.payment_status === "PAID_ONLINE"
+                          ? "Paid Online"
+                          : ord.payment_status === "PAYMENT_FAILED"
+                            ? "Online Payment Failed"
+                            : ord.payment_status === "PENDING_ONLINE"
+                              ? "Online Payment Pending"
+                              : ord.payment_status === "COLLECTED"
+                                ? "Payment Collected"
+                                : "Pay on Delivery / Pickup"}
                       </span>
                       {ord.invoice_number && (
                         <span className="kh-badge" style={{ background: "#F5F3FF", color: "#6D28D9" }}>
@@ -238,6 +263,88 @@ export default function StoreOrdersPage() {
                     ))}
                   </tbody>
                 </table>
+
+                {(ord.payment_status === "PAYMENT_FAILED" ||
+                  ord.payment_failure_reason ||
+                  (ord.payment_attempts && ord.payment_attempts.length > 0)) && (
+                  <div
+                    style={{
+                      padding: 12,
+                      borderRadius: 8,
+                      background: ord.payment_status === "PAYMENT_FAILED" ? "#FEF2F2" : "var(--brand-surface)",
+                      border: `1px solid ${ord.payment_status === "PAYMENT_FAILED" ? "#FECACA" : "var(--brand-border)"}`,
+                      display: "grid",
+                      gap: 8
+                    }}
+                  >
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                      <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                        <strong style={{ fontSize: 13, color: ord.payment_status === "PAYMENT_FAILED" ? "#991B1B" : "var(--brand-ink)" }}>
+                          Payment Traceback ({ord.payment_provider || "gateway"})
+                        </strong>
+                        {ord.payment_failure_source && (
+                          <span className="kh-badge" style={{ background: "#FEE2E2", color: "#991B1B" }}>
+                            Source: {ord.payment_failure_source}
+                          </span>
+                        )}
+                        {ord.payment_failure_code && (
+                          <span className="kh-badge" style={{ fontFamily: "monospace" }}>
+                            {ord.payment_failure_code}
+                          </span>
+                        )}
+                        {ord.payment_failure_step && (
+                          <span className="kh-badge">Step: {ord.payment_failure_step}</span>
+                        )}
+                      </div>
+                      <Link
+                        href={`/audit?entity_type=customer_order&txn_id=${encodeURIComponent(ord.order_number)}`}
+                        className="kh-btn kh-btn-secondary"
+                        style={{ fontSize: 11, padding: "4px 8px" }}
+                      >
+                        View Audit Trace
+                      </Link>
+                    </div>
+                    {ord.payment_failure_reason && (
+                      <div style={{ fontSize: 12, color: "#7F1D1D", fontWeight: 600 }}>
+                        Failure Reason: {ord.payment_failure_reason}
+                      </div>
+                    )}
+                    {ord.gateway_order_id && (
+                      <div style={{ fontSize: 11, color: "var(--brand-muted)", fontFamily: "monospace" }}>
+                        Gateway Order: {ord.gateway_order_id}
+                        {ord.online_payment_ref ? ` • Payment ID: ${ord.online_payment_ref}` : ""}
+                      </div>
+                    )}
+                    {ord.payment_attempts && ord.payment_attempts.length > 0 && (
+                      <div style={{ display: "grid", gap: 4 }}>
+                        <div style={{ fontSize: 11, fontWeight: 700, color: "var(--brand-muted)" }}>
+                          Attempt History ({ord.payment_attempts.length})
+                        </div>
+                        {ord.payment_attempts.map((att) => (
+                          <div
+                            key={att.attempt_id}
+                            style={{
+                              fontSize: 11,
+                              padding: "6px 8px",
+                              borderRadius: 6,
+                              background: "rgba(255,255,255,0.75)",
+                              border: "1px solid var(--brand-border)"
+                            }}
+                          >
+                            <strong>{att.status}</strong>
+                            {att.method ? ` • ${att.method}` : ""}
+                            {att.error_source ? ` • source: ${att.error_source}` : ""}
+                            {att.error_reason ? ` • reason: ${att.error_reason}` : ""}
+                            {att.error_description ? ` — ${att.error_description}` : ""}
+                            {att.payment_id ? ` • pay_id: ${att.payment_id}` : ""}
+                            {att.trace_id ? ` • trace: ${att.trace_id}` : ""}
+                            {` (${new Date(att.recorded_at).toLocaleString()})`}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 {/* Fulfillment & Discount / Invoice Actions */}
                 {!isDone && (

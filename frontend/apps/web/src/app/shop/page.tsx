@@ -11,11 +11,41 @@ import {
   generateIdempotencyKey,
   phonesMatch,
   type CustomerOrder,
+  type PaymentConfig,
+  type PaymentSession,
   type PublicShopItem,
   type PublicShopSummary
 } from "@khata/shared-types";
 import { useAuth } from "../../context/AuthContext";
 import { detectBrowserLocation } from "../../lib/locationLookup";
+
+function loadCheckoutScript(src: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (typeof document === "undefined") {
+      reject(new Error("document unavailable"));
+      return;
+    }
+    const existing = document.querySelector(`script[src="${src}"]`) as HTMLScriptElement | null;
+    if (existing) {
+      if (existing.dataset.loaded === "true") {
+        resolve();
+        return;
+      }
+      existing.addEventListener("load", () => resolve(), { once: true });
+      existing.addEventListener("error", () => reject(new Error(`Failed to load ${src}`)), { once: true });
+      return;
+    }
+    const script = document.createElement("script");
+    script.src = src;
+    script.async = true;
+    script.onload = () => {
+      script.dataset.loaded = "true";
+      resolve();
+    };
+    script.onerror = () => reject(new Error(`Failed to load ${src}`));
+    document.body.appendChild(script);
+  });
+}
 
 interface ShopCartItem {
   item: PublicShopItem;
@@ -62,6 +92,7 @@ export default function CustomerShopPage() {
   const [otpInput, setOtpInput] = useState("");
   const [otpBusy, setOtpBusy] = useState(false);
   const [otpHint, setOtpHint] = useState("");
+  const [paymentConfig, setPaymentConfig] = useState<PaymentConfig | null>(null);
   const [placing, setPlacing] = useState(false);
   const [msg, setMsg] = useState("");
 
@@ -114,7 +145,13 @@ export default function CustomerShopPage() {
     if (!authReady || !session?.access_token) return;
     void loadShops();
     void loadOrders();
-  }, [authReady, session, loadShops, loadOrders]);
+    void api
+      .getMarketplacePaymentConfig()
+      .then((cfg) => setPaymentConfig(cfg))
+      .catch(() => {
+        // fallback to manual mode if config endpoint unreachable
+      });
+  }, [authReady, session, loadShops, loadOrders, api]);
 
   async function selectShop(shop: PublicShopSummary) {
     setSelectedShop(shop);
@@ -242,6 +279,146 @@ export default function CustomerShopPage() {
     }
   }
 
+  async function openGatewayCheckout(paySess: PaymentSession, orderNumber: string, shopName: string) {
+    if (paySess.provider === "razorpay") {
+      await loadCheckoutScript("https://checkout.razorpay.com/v1/checkout.js");
+      const Rzp = (window as unknown as {
+        Razorpay?: new (opts: Record<string, unknown>) => {
+          open: () => void;
+          on?: (event: string, cb: (payload: {
+            error?: {
+              code?: string;
+              description?: string;
+              source?: string;
+              step?: string;
+              reason?: string;
+              metadata?: { order_id?: string; payment_id?: string };
+            };
+          }) => void) => void;
+        };
+      }).Razorpay;
+      if (!Rzp) {
+        throw new Error("Razorpay checkout failed to initialize.");
+      }
+      await new Promise<void>((resolve, reject) => {
+        let failedReported = false;
+        const instance = new Rzp({
+          key: paySess.key_id,
+          amount: paySess.amount_paise,
+          currency: paySess.currency || "INR",
+          name: shopName,
+          description: `Order ${orderNumber}`,
+          order_id: paySess.gateway_order_id,
+          prefill: {
+            name: customerName.trim(),
+            email: session?.user_email,
+            contact: customerPhone.trim()
+          },
+          handler: async (resp: {
+            razorpay_order_id: string;
+            razorpay_payment_id: string;
+            razorpay_signature: string;
+          }) => {
+            try {
+              await api.verifyMarketplacePayment({
+                order_id: paySess.order_id,
+                gateway_order_id: resp.razorpay_order_id,
+                payment_id: resp.razorpay_payment_id,
+                signature: resp.razorpay_signature
+              });
+              resolve();
+            } catch (verErr) {
+              reject(verErr);
+            }
+          },
+          modal: {
+            ondismiss: () => {
+              if (!failedReported) {
+                void api
+                  .reportMarketplacePaymentFailure({
+                    order_id: paySess.order_id,
+                    gateway_order_id: paySess.gateway_order_id,
+                    error_code: "USER_CANCELLED",
+                    error_reason: "checkout_dismissed",
+                    error_source: "user_cancelled",
+                    error_step: "payment_initiation",
+                    error_description: "Customer closed the payment popup before completing payment."
+                  })
+                  .catch(() => undefined)
+                  .finally(() => void loadOrders());
+              }
+              reject(new Error("Payment popup closed before completion. You can retry or verify payment from My Orders."));
+            }
+          }
+        });
+        instance.on?.("payment.failed", async (resp) => {
+          failedReported = true;
+          const e = resp?.error || {};
+          try {
+            await api.reportMarketplacePaymentFailure({
+              order_id: paySess.order_id,
+              gateway_order_id: e.metadata?.order_id || paySess.gateway_order_id,
+              payment_id: e.metadata?.payment_id,
+              error_code: e.code || "GATEWAY_PAYMENT_FAILED",
+              error_reason: e.reason || "payment_failed",
+              error_source: e.source || "gateway",
+              error_step: e.step || "payment_authentication",
+              error_description: e.description || "Payment declined or failed at gateway"
+            });
+          } catch {
+            // Keep UI responsive even if failure log call errors.
+          }
+          void loadOrders();
+          const detailParts = [e.description || "Payment failed"];
+          if (e.source) detailParts.push(`source: ${e.source}`);
+          if (e.reason) detailParts.push(`reason: ${e.reason}`);
+          reject(new Error(detailParts.join(" • ")));
+        });
+        instance.open();
+      });
+      return;
+    }
+
+    if (paySess.provider === "cashfree") {
+      await loadCheckoutScript("https://sdk.cashfree.com/js/v3/cashfree.js");
+      const cfFactory = (window as unknown as {
+        Cashfree?: (opts: { mode: string }) => {
+          checkout: (opts: {
+            paymentSessionId: string;
+            redirectTarget: string;
+          }) => Promise<{ error?: { code?: string; message?: string; source?: string; type?: string } }>;
+        };
+      }).Cashfree;
+      if (!cfFactory || !paySess.payment_session_id) {
+        throw new Error("Cashfree checkout failed to initialize.");
+      }
+      const cf = cfFactory({ mode: paySess.env === "production" ? "production" : "sandbox" });
+      const res = await cf.checkout({
+        paymentSessionId: paySess.payment_session_id,
+        redirectTarget: "_modal"
+      });
+      if (res?.error?.message) {
+        await api
+          .reportMarketplacePaymentFailure({
+            order_id: paySess.order_id,
+            gateway_order_id: paySess.gateway_order_id,
+            error_code: res.error.code || "CASHFREE_CHECKOUT_ERROR",
+            error_reason: res.error.type || "checkout_error",
+            error_source: res.error.source || "gateway",
+            error_step: "payment_initiation",
+            error_description: res.error.message
+          })
+          .catch(() => undefined);
+        void loadOrders();
+        throw new Error(res.error.message);
+      }
+      await api.verifyMarketplacePayment({
+        order_id: paySess.order_id,
+        gateway_order_id: paySess.gateway_order_id
+      });
+    }
+  }
+
   async function handlePlaceOrder(e: React.FormEvent) {
     e.preventDefault();
     if (!selectedShop || cart.length === 0) return;
@@ -262,6 +439,10 @@ export default function CustomerShopPage() {
     setPlacing(true);
     setMsg("");
     try {
+      const manualRef =
+        paymentMethod === "PAY_ONLINE" && !paymentConfig?.enabled
+          ? onlineRef.trim() || `UPI-${Date.now().toString(36).toUpperCase()}`
+          : undefined;
       const created = await api.placeMarketplaceOrder(
         {
           tenant_code: selectedShop.tenant_code,
@@ -273,14 +454,25 @@ export default function CustomerShopPage() {
           delivery_address: fulfillmentType === "DELIVERY" ? deliveryAddress.trim() : "Customer Counter Pickup",
           fulfillment_type: fulfillmentType,
           payment_method: paymentMethod,
-          online_payment_ref: paymentMethod === "PAY_ONLINE" ? onlineRef.trim() || `UPI-${Date.now().toString(36).toUpperCase()}` : undefined,
+          online_payment_ref: manualRef,
+          return_url: typeof window !== "undefined" ? `${window.location.origin}/shop` : undefined,
           items: cart.map((c) => ({ item_id: c.item.item_id, qty_milli: c.qtyMilli }))
         },
         generateIdempotencyKey("custord")
       );
       setCart([]);
       setOnlineRef("");
-      setMsg(`Order ${created.order_number} placed at ${selectedShop.company_name}! The shop owner will pack, apply any bill offers, and generate your invoice.`);
+
+      if (created.payment_session) {
+        try {
+          await openGatewayCheckout(created.payment_session, created.order_number, selectedShop.company_name);
+          setMsg(`Payment confirmed & order ${created.order_number} placed at ${selectedShop.company_name}!`);
+        } catch (payErr) {
+          setMsg(payErr instanceof Error ? payErr.message : `Order ${created.order_number} created; payment verification pending.`);
+        }
+      } else {
+        setMsg(`Order ${created.order_number} placed at ${selectedShop.company_name}! The shop owner will pack, apply any bill offers, and generate your invoice.`);
+      }
       setTab("orders");
       void loadOrders();
     } catch (err) {
@@ -779,14 +971,21 @@ export default function CustomerShopPage() {
                         Pay Online Now (UPI)
                       </button>
                     </div>
-                    {paymentMethod === "PAY_ONLINE" && (
-                      <input
-                        className="kh-input"
-                        placeholder="UPI / Payment Reference (optional — auto-recorded if blank)"
-                        value={onlineRef}
-                        onChange={(e) => setOnlineRef(e.target.value)}
-                      />
-                    )}
+                    {paymentMethod === "PAY_ONLINE" &&
+                      (paymentConfig?.enabled ? (
+                        <div style={{ fontSize: 12, padding: "8px 10px", borderRadius: 6, background: "#EFF6FF", color: "#1E3A8A" }}>
+                          Secure online checkout powered by{" "}
+                          <strong>{paymentConfig.provider === "cashfree" ? "Cashfree" : "Razorpay"}</strong> (
+                          {paymentConfig.mode === "sandbox" ? "Sandbox Test Mode" : "Live"} — UPI / Cards / Netbanking).
+                        </div>
+                      ) : (
+                        <input
+                          className="kh-input"
+                          placeholder="UPI / Payment Reference (optional — auto-recorded if blank)"
+                          value={onlineRef}
+                          onChange={(e) => setOnlineRef(e.target.value)}
+                        />
+                      ))}
                   </div>
 
                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", paddingTop: 8, borderTop: "1px solid var(--brand-border)" }}>
@@ -797,7 +996,13 @@ export default function CustomerShopPage() {
                       <div style={{ fontSize: 20, fontWeight: 800 }}>Est. Total: {formatPaiseINR(cartTotals.grand)}</div>
                     </div>
                     <button type="submit" className="kh-btn" disabled={placing || cart.length === 0}>
-                      {placing ? "Placing Order..." : paymentMethod === "PAY_ONLINE" ? "Pay Online & Place Order" : "Place Order"}
+                      {placing
+                        ? "Placing Order..."
+                        : paymentMethod === "PAY_ONLINE" && paymentConfig?.enabled
+                          ? `Pay with ${paymentConfig.provider === "cashfree" ? "Cashfree" : "Razorpay"}`
+                          : paymentMethod === "PAY_ONLINE"
+                            ? "Pay Online & Place Order"
+                            : "Place Order"}
                     </button>
                   </div>
                 </form>
@@ -839,6 +1044,82 @@ export default function CustomerShopPage() {
                           {badge.label}
                         </span>
                       </div>
+
+                      {(ord.payment_status === "PENDING_ONLINE" || ord.payment_status === "PAYMENT_FAILED") &&
+                        ord.payment_method === "PAY_ONLINE" &&
+                        ord.status !== "CANCELLED" && (
+                          <div
+                            style={{
+                              marginBottom: 8,
+                              padding: 10,
+                              borderRadius: 6,
+                              background: ord.payment_status === "PAYMENT_FAILED" ? "#FEF2F2" : "#FFFBEB",
+                              border: `1px solid ${ord.payment_status === "PAYMENT_FAILED" ? "#FECACA" : "#FDE68A"}`,
+                              display: "grid",
+                              gap: 6
+                            }}
+                          >
+                            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                              <div>
+                                <div style={{ fontSize: 12, fontWeight: 700, color: ord.payment_status === "PAYMENT_FAILED" ? "#991B1B" : "#92400E" }}>
+                                  {ord.payment_status === "PAYMENT_FAILED"
+                                    ? `Payment Failed${ord.payment_failure_source ? ` (${ord.payment_failure_source})` : ""}`
+                                    : `Online payment via ${ord.payment_provider || paymentConfig?.provider || "gateway"} is awaiting confirmation.`}
+                                </div>
+                                {ord.payment_failure_reason && (
+                                  <div style={{ fontSize: 12, color: "#7F1D1D", marginTop: 2 }}>
+                                    {ord.payment_failure_reason}
+                                    {ord.payment_failure_code ? ` [${ord.payment_failure_code}]` : ""}
+                                  </div>
+                                )}
+                              </div>
+                              <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                                {paymentConfig?.enabled && (
+                                  <button
+                                    type="button"
+                                    className="kh-btn"
+                                    onClick={async () => {
+                                      try {
+                                        const retried = await api.retryMarketplaceOrderPayment(ord.order_id, {
+                                          return_url: typeof window !== "undefined" ? `${window.location.origin}/shop` : undefined
+                                        });
+                                        await openGatewayCheckout(retried.payment_session, ord.order_number, ord.company_name);
+                                        setMsg(`Payment confirmed for ${ord.order_number}!`);
+                                        void loadOrders();
+                                      } catch (err) {
+                                        setMsg(err instanceof Error ? err.message : "Could not complete retry payment.");
+                                        void loadOrders();
+                                      }
+                                    }}
+                                  >
+                                    Retry Payment
+                                  </button>
+                                )}
+                                {ord.gateway_order_id && paymentConfig?.enabled && (
+                                  <button
+                                    type="button"
+                                    className="kh-btn kh-btn-secondary"
+                                    onClick={async () => {
+                                      try {
+                                        await api.verifyMarketplacePayment({
+                                          order_id: ord.order_id,
+                                          gateway_order_id: ord.gateway_order_id!
+                                        });
+                                        setMsg(`Payment verified for ${ord.order_number}!`);
+                                      } catch (err) {
+                                        setMsg(err instanceof Error ? err.message : "Payment not captured at gateway.");
+                                      } finally {
+                                        void loadOrders();
+                                      }
+                                    }}
+                                  >
+                                    Verify Payment Status
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+                        )}
 
                       <div style={{ fontSize: 12, marginBottom: 8 }}>
                         {ord.lines.map((l) => (

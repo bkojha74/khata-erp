@@ -173,7 +173,13 @@ func RegisterRoutesWithIdempotency(mux *http.ServeMux, svc *application.Service,
 
 	mux.Handle("GET /api/v1/purchases", withCtx(auth.RequirePermission("inventory:item:read", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
-		bills, err := svc.ListPurchaseBills(r.Context(), q.Get("business_date"))
+		var bills []domain.PurchaseBill
+		var err error
+		if q.Get("all_branches") == "true" {
+			bills, err = svc.ListPurchaseBillsAllBranches(r.Context(), q.Get("business_date"))
+		} else {
+			bills, err = svc.ListPurchaseBills(r.Context(), q.Get("business_date"))
+		}
 		if err != nil {
 			http.Error(w, `{"code":"INTERNAL_ERROR"}`, http.StatusInternalServerError)
 			return

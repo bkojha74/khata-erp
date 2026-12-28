@@ -454,6 +454,32 @@ export interface GSTRSummary {
   rate_breakdown: GSTRRateBucket[];
 }
 
+export interface GSTTaxBreakdown {
+  taxable_paise: number;
+  cgst_paise: number;
+  sgst_paise: number;
+  igst_paise: number;
+  cess_paise: number;
+  total_tax_paise: number;
+}
+
+export interface MonthlyGSTReport {
+  tenant_id: string;
+  month: string;
+  invoice_count: number;
+  return_count: number;
+  purchase_bill_count: number;
+  b2b_count: number;
+  b2c_count: number;
+  output_tax: GSTTaxBreakdown;
+  input_tax_credit: GSTTaxBreakdown;
+  net_tax_payable: GSTTaxBreakdown;
+  total_net_payable_paise: number;
+  itc_carry_forward_paise: number;
+  status: "TAX_DUE" | "ITC_SURPLUS" | "NIL_FILING" | string;
+  rate_breakdown: GSTRRateBucket[];
+}
+
 export interface ProfitDimension {
   key: string;
   label: string;
@@ -541,6 +567,8 @@ export interface AuditEvent {
   entity_id: string;
   txn_id?: string;
   trace_id?: string;
+  before_state?: unknown;
+  after_state?: Record<string, unknown>;
   prev_audit_hash?: string;
   integrity_hash: string;
   timestamp_utc: string;
@@ -633,6 +661,42 @@ export interface CustomerOrderLine {
   line_total_paise: number;
 }
 
+export interface PaymentConfig {
+  provider: "razorpay" | "cashfree" | "none" | string;
+  enabled: boolean;
+  mode?: string;
+  key_id?: string;
+  env?: "sandbox" | "production" | string;
+  currency: string;
+}
+
+export interface PaymentSession {
+  provider: "razorpay" | "cashfree" | string;
+  gateway_order_id: string;
+  payment_session_id?: string;
+  key_id?: string;
+  env?: "sandbox" | "production" | string;
+  amount_paise: number;
+  currency: string;
+  order_id: string;
+}
+
+export interface PaymentAttempt {
+  attempt_id: string;
+  provider: string;
+  gateway_order_id?: string;
+  payment_id?: string;
+  method?: string;
+  status: string;
+  error_code?: string;
+  error_reason?: string;
+  error_source?: string;
+  error_step?: string;
+  error_description?: string;
+  trace_id?: string;
+  recorded_at: string;
+}
+
 export interface CustomerOrder {
   order_id: string;
   order_number: string;
@@ -648,8 +712,17 @@ export interface CustomerOrder {
   delivery_address?: string;
   fulfillment_type: "DELIVERY" | "PICKUP" | string;
   payment_method: "PAY_ONLINE" | "PAY_ON_DELIVERY" | string;
-  payment_status: "PAID_ONLINE" | "PENDING_ON_DELIVERY" | "COLLECTED" | string;
+  payment_status: "PAID_ONLINE" | "PENDING_ONLINE" | "PENDING_ON_DELIVERY" | "COLLECTED" | "PAYMENT_FAILED" | string;
+  payment_provider?: string;
+  gateway_order_id?: string;
+  payment_session?: PaymentSession;
   online_payment_ref?: string;
+  payment_failure_code?: string;
+  payment_failure_reason?: string;
+  payment_failure_source?: string;
+  payment_failure_step?: string;
+  payment_failed_at?: string;
+  payment_attempts?: PaymentAttempt[];
   lines: CustomerOrderLine[];
   extra_discount_paise?: number;
   discount_notes?: string;

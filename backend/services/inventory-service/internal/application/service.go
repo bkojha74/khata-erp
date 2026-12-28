@@ -852,6 +852,14 @@ func (s *Service) ListPurchaseBills(ctx context.Context, businessDate string) ([
 	return s.repo.ListPurchaseBills(ctx, sc.TenantID, sc.BranchID, businessDate)
 }
 
+func (s *Service) ListPurchaseBillsAllBranches(ctx context.Context, businessDate string) ([]domain.PurchaseBill, error) {
+	sc, err := tenant.FromContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return s.repo.ListPurchaseBills(ctx, sc.TenantID, "", businessDate)
+}
+
 // ReleaseExpiredReservations releases timed-out stock reservations whose Saga never completed.
 func (s *Service) ReleaseExpiredReservations(ctx context.Context) (int, error) {
 	expired, err := s.repo.ListExpiredReservations(ctx, time.Now().UTC())

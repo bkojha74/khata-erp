@@ -9,6 +9,7 @@ import (
 	"github.com/khata-erp/backend/pkg/cache"
 	"github.com/khata-erp/backend/pkg/httpx"
 	"github.com/khata-erp/backend/pkg/idempotency"
+	"github.com/khata-erp/backend/pkg/payment"
 	"github.com/khata-erp/backend/pkg/ratelimit"
 	"github.com/khata-erp/backend/pkg/telemetry"
 	"github.com/khata-erp/backend/services/gateway-bff/internal/router"
@@ -61,6 +62,12 @@ func main() {
 		rlCfg.TrustProxyHops = hops
 	}
 
+	payProvider, err := payment.NewProviderFromEnv()
+	if err != nil {
+		logger.Error("payment configuration error", "error", err)
+		os.Exit(1)
+	}
+
 	handler, err := router.NewGatewayHandler(router.Config{
 		Env:            secrets.Env,
 		TenantURL:      envOr("TENANT_SERVICE_URL", "http://localhost:8081"),
@@ -75,6 +82,7 @@ func main() {
 		InternalSecret: secrets.InternalAuthSecret,
 		Limiter:        ratelimit.NewLimiter(rlCfg),
 		CacheStore:     cacheStore,
+		Payment:        payProvider,
 	}, tm, rev, idemStore)
 	if err != nil {
 		logger.Error("failed to initialize gateway router", "error", err)

@@ -41,7 +41,7 @@ func NewRepoWithCipher(database *mongo.Database, cipher *auth.DataCipher) *Repo 
 }
 
 func (r *Repo) decryptOrder(o *domain.CustomerOrder) error {
-	return r.cipher.DecryptFields(
+	if err := r.cipher.DecryptFields(
 		&o.CustomerName,
 		&o.CustomerPhone,
 		&o.CustomerEmail,
@@ -50,7 +50,19 @@ func (r *Repo) decryptOrder(o *domain.CustomerOrder) error {
 		&o.OnlinePaymentRef,
 		&o.DiscountNotes,
 		&o.DeliveryNotes,
-	)
+		&o.PaymentFailureReason,
+	); err != nil {
+		return err
+	}
+	for i := range o.PaymentAttempts {
+		if err := r.cipher.DecryptFields(
+			&o.PaymentAttempts[i].PaymentID,
+			&o.PaymentAttempts[i].ErrorDescription,
+		); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (r *Repo) SaveInvoice(ctx context.Context, inv domain.Invoice) error {
@@ -232,6 +244,9 @@ func (r *Repo) ListConflicts(ctx context.Context, tenantID string) ([]domain.Off
 
 func (r *Repo) SaveOrder(ctx context.Context, order domain.CustomerOrder) error {
 	enc := order
+	if len(order.PaymentAttempts) > 0 {
+		enc.PaymentAttempts = append([]domain.PaymentAttempt(nil), order.PaymentAttempts...)
+	}
 	if err := r.cipher.EncryptFields(
 		&enc.CustomerName,
 		&enc.CustomerPhone,
@@ -241,8 +256,17 @@ func (r *Repo) SaveOrder(ctx context.Context, order domain.CustomerOrder) error 
 		&enc.OnlinePaymentRef,
 		&enc.DiscountNotes,
 		&enc.DeliveryNotes,
+		&enc.PaymentFailureReason,
 	); err != nil {
 		return err
+	}
+	for i := range enc.PaymentAttempts {
+		if err := r.cipher.EncryptFields(
+			&enc.PaymentAttempts[i].PaymentID,
+			&enc.PaymentAttempts[i].ErrorDescription,
+		); err != nil {
+			return err
+		}
 	}
 	_, err := r.orders.ReplaceOne(ctx, bson.M{"_id": enc.OrderID, "tenant_id": enc.TenantID}, enc, options.Replace().SetUpsert(true))
 	return err
@@ -251,6 +275,21 @@ func (r *Repo) SaveOrder(ctx context.Context, order domain.CustomerOrder) error 
 func (r *Repo) GetOrder(ctx context.Context, tenantID, orderID string) (domain.CustomerOrder, error) {
 	var ord domain.CustomerOrder
 	err := r.orders.FindOne(ctx, bson.M{"_id": orderID, "tenant_id": tenantID}).Decode(&ord)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return domain.CustomerOrder{}, application.ErrOrderNotFound
+	}
+	if err != nil {
+		return domain.CustomerOrder{}, err
+	}
+	if err := r.decryptOrder(&ord); err != nil {
+		return domain.CustomerOrder{}, err
+	}
+	return ord, nil
+}
+
+func (r *Repo) GetOrderByID(ctx context.Context, orderID string) (domain.CustomerOrder, error) {
+	var ord domain.CustomerOrder
+	err := r.orders.FindOne(ctx, bson.M{"_id": orderID}).Decode(&ord)
 	if errors.Is(err, mongo.ErrNoDocuments) {
 		return domain.CustomerOrder{}, application.ErrOrderNotFound
 	}

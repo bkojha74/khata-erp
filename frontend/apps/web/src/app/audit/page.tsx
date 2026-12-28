@@ -16,6 +16,15 @@ export default function AuditPage() {
   const [verifyMsg, setVerifyMsg] = useState("");
   const [archiveBusy, setArchiveBusy] = useState(false);
 
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const sp = new URLSearchParams(window.location.search);
+    const et = sp.get("entity_type");
+    const tx = sp.get("txn_id");
+    if (et) setEntityTypeFilter(et);
+    if (tx) setTxnFilter(tx);
+  }, []);
+
   const load = useCallback(async () => {
     if (!session?.access_token) return;
     const [eRes, nRes] = await Promise.allSettled([
@@ -112,24 +121,38 @@ export default function AuditPage() {
               <th>Time</th>
               <th>Action</th>
               <th>Entity</th>
+              <th>Details / Failure Traceback</th>
               <th>Txn / Trace</th>
               <th>Hash</th>
             </tr>
           </thead>
           <tbody>
-            {events.map((e) => (
-              <tr key={e.audit_id}>
-                <td>{e.timestamp_utc}</td>
-                <td>
-                  <span className="kh-badge">{e.action}</span>
-                </td>
-                <td>
-                  {e.entity_type} / {e.entity_id}
-                </td>
-                <td style={{ fontSize: 11 }}>{e.txn_id || e.trace_id}</td>
-                <td style={{ fontFamily: "monospace", fontSize: 11 }}>{e.integrity_hash.slice(0, 14)}...</td>
-              </tr>
-            ))}
+            {events.map((e) => {
+              const after = (e.after_state || {}) as Record<string, unknown>;
+              const detailBits = [
+                after.payment_status ? `status=${String(after.payment_status)}` : "",
+                after.error_source ? `source=${String(after.error_source)}` : "",
+                after.error_reason ? `reason=${String(after.error_reason)}` : "",
+                after.error_description ? String(after.error_description) : "",
+                after.payment_id ? `pay_id=${String(after.payment_id)}` : ""
+              ].filter(Boolean);
+              return (
+                <tr key={e.audit_id}>
+                  <td>{e.timestamp_utc}</td>
+                  <td>
+                    <span className="kh-badge">{e.action}</span>
+                  </td>
+                  <td>
+                    {e.entity_type} / {e.entity_id}
+                  </td>
+                  <td style={{ fontSize: 11, maxWidth: 280, whiteSpace: "pre-wrap" }}>
+                    {detailBits.length > 0 ? detailBits.join(" • ") : `actor: ${e.actor_id}`}
+                  </td>
+                  <td style={{ fontSize: 11 }}>{e.txn_id || e.trace_id}</td>
+                  <td style={{ fontFamily: "monospace", fontSize: 11 }}>{e.integrity_hash.slice(0, 14)}...</td>
+                </tr>
+              );
+            })}
           </tbody>
         </table>
         {eventsNextCursor && (

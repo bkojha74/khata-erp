@@ -169,3 +169,101 @@ func TestReporting_CashDrawerExpenseAndCSVExports(t *testing.T) {
 		t.Fatalf("unexpected profit csv: %q err=%v", profitCSV, err)
 	}
 }
+
+type stubSalesReader struct {
+	sales []domain.ProjectedSale
+}
+
+func (s stubSalesReader) ListSalesByDate(_ context.Context, businessDate string) ([]domain.ProjectedSale, error) {
+	if businessDate == "" {
+		return s.sales, nil
+	}
+	var out []domain.ProjectedSale
+	for _, sl := range s.sales {
+		if sl.BusinessDate == businessDate {
+			out = append(out, sl)
+		}
+	}
+	return out, nil
+}
+
+type stubPurchaseReader struct {
+	bills []domain.PurchaseITCInput
+}
+
+func (s stubPurchaseReader) ListPurchasesByDate(_ context.Context, businessDate string) ([]domain.PurchaseITCInput, error) {
+	if businessDate == "" {
+		return s.bills, nil
+	}
+	var out []domain.PurchaseITCInput
+	for _, b := range s.bills {
+		if b.BusinessDate == businessDate {
+			out = append(out, b)
+		}
+	}
+	return out, nil
+}
+
+func TestReporting_MonthlyGSTLiabilityAndITCOffset(t *testing.T) {
+	ctx := tenant.WithContext(context.Background(), tenant.SecurityContext{TenantID: "ten_gst", BranchID: "br_1", ActorID: "usr_1"})
+	svc := application.NewService(memory.NewRepo(), outbox.NewMemoryStore(), audit.NewMemoryPublisher())
+	svc.WithSalesClient(stubSalesReader{
+		sales: []domain.ProjectedSale{
+			{
+				InvoiceID: "inv_dec_1", TenantID: "ten_gst", BusinessDate: "2026-12-05",
+				CustomerGSTIN: "27AABCU9603R1ZM", Status: "FINALIZED",
+				TaxableTotalPaise: 100000, TaxTotalPaise: 18000, GrandTotalPaise: 118000,
+				Lines: []domain.ProjectedSaleLine{{GSTRateBps: 1800, TaxablePaise: 100000, CGSTPaise: 9000, SGSTPaise: 9000}},
+			},
+			{
+				InvoiceID: "inv_dec_2", TenantID: "ten_gst", BusinessDate: "2026-12-20",
+				Status: "FINALIZED", TaxableTotalPaise: 20000, TaxTotalPaise: 1000, GrandTotalPaise: 21000,
+				Lines: []domain.ProjectedSaleLine{{GSTRateBps: 500, TaxablePaise: 20000, CGSTPaise: 500, SGSTPaise: 500}},
+			},
+			{
+				// Different month should be excluded from 2026-12 report.
+				InvoiceID: "inv_nov_1", TenantID: "ten_gst", BusinessDate: "2026-11-30",
+				Status: "FINALIZED", TaxableTotalPaise: 50000, TaxTotalPaise: 9000, GrandTotalPaise: 59000,
+				Lines: []domain.ProjectedSaleLine{{GSTRateBps: 1800, TaxablePaise: 50000, CGSTPaise: 4500, SGSTPaise: 4500}},
+			},
+		},
+	}).WithInventoryClient(stubPurchaseReader{
+		bills: []domain.PurchaseITCInput{
+			{
+				PurchaseID: "pur_dec_1", BusinessDate: "2026-12-10",
+				TaxableTotalPaise: 50000, ITCTaxTotalPaise: 9000,
+				Lines: []domain.PurchaseITCLineInput{{TaxablePaise: 50000, CGSTPaise: 4500, SGSTPaise: 4500}},
+			},
+			{
+				PurchaseID: "pur_nov_1", BusinessDate: "2026-11-29",
+				TaxableTotalPaise: 100000, ITCTaxTotalPaise: 18000,
+				Lines: []domain.PurchaseITCLineInput{{TaxablePaise: 100000, CGSTPaise: 9000, SGSTPaise: 9000}},
+			},
+		},
+	})
+
+	// December: Output GST 19000 - ITC 9000 = 10000 net payable (TAX_DUE)
+	decRpt, err := svc.GetMonthlyGSTReport(ctx, "2026-12")
+	if err != nil {
+		t.Fatalf("GetMonthlyGSTReport dec failed: %v", err)
+	}
+	if decRpt.OutputTax.TotalTaxPaise != 19000 || decRpt.InputTaxCredit.TotalTaxPaise != 9000 ||
+		decRpt.TotalNetPayablePaise != 10000 || decRpt.Status != "TAX_DUE" ||
+		decRpt.B2BCount != 1 || decRpt.B2CCount != 1 || decRpt.PurchaseBillCount != 1 {
+		t.Fatalf("unexpected Dec monthly GST report: %+v", decRpt)
+	}
+
+	// November: Output GST 9000 - ITC 18000 = 0 payable, 9000 carry-forward (ITC_SURPLUS)
+	novRpt, err := svc.GetMonthlyGSTReport(ctx, "2026-11")
+	if err != nil {
+		t.Fatalf("GetMonthlyGSTReport nov failed: %v", err)
+	}
+	if novRpt.TotalNetPayablePaise != 0 || novRpt.ITCCarryForwardPaise != 9000 || novRpt.Status != "ITC_SURPLUS" {
+		t.Fatalf("unexpected Nov monthly GST report: %+v", novRpt)
+	}
+
+	csvStr, err := svc.ExportMonthlyGSTCSV(ctx, "2026-12")
+	if err != nil || !strings.Contains(csvStr, "NET_GST_PAYABLE") || !strings.Contains(csvStr, "100.00") {
+		t.Fatalf("unexpected monthly GST CSV: %q err=%v", csvStr, err)
+	}
+}

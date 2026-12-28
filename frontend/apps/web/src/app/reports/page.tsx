@@ -10,6 +10,7 @@ import {
   type GSTRSummary,
   type InventoryEODLine,
   type InventoryItem,
+  type MonthlyGSTReport,
   type ProfitBreakdownReport,
   type ProfitDimension
 } from "@khata/shared-types";
@@ -19,9 +20,11 @@ import { downloadBlob, useAuth } from "../../context/AuthContext";
 export default function ReportsPage() {
   const { api, session } = useAuth();
   const [date, setDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [month, setMonth] = useState(() => new Date().toISOString().slice(0, 7));
   const [expenses, setExpenses] = useState<Expense[]>([]);
   const [expensesNextCursor, setExpensesNextCursor] = useState<string | undefined>(undefined);
   const [gstr, setGstr] = useState<GSTRSummary | null>(null);
+  const [monthlyGst, setMonthlyGst] = useState<MonthlyGSTReport | null>(null);
   const [profit, setProfit] = useState<ProfitBreakdownReport | null>(null);
   const [eodSnapshot, setEodSnapshot] = useState<DailyEODSnapshot | null>(null);
   const [items, setItems] = useState<InventoryItem[]>([]);
@@ -37,9 +40,10 @@ export default function ReportsPage() {
 
   const load = useCallback(async () => {
     if (!session?.access_token) return;
-    const [eRes, gRes, pRes, iRes, eodRes] = await Promise.allSettled([
+    const [eRes, gRes, mgRes, pRes, iRes, eodRes] = await Promise.allSettled([
       api.listExpenses({ business_date: date, limit: 100 }),
       api.getGstrSummary(date),
+      api.getMonthlyGstReport(month),
       api.getProfitBreakdown(date),
       api.listAllItems(),
       api.getEodSnapshot(date)
@@ -49,6 +53,7 @@ export default function ReportsPage() {
       setExpensesNextCursor(eRes.value.next_cursor);
     }
     if (gRes.status === "fulfilled") setGstr(gRes.value);
+    if (mgRes.status === "fulfilled") setMonthlyGst(mgRes.value);
     if (pRes.status === "fulfilled") setProfit(pRes.value);
     if (eodRes.status === "fulfilled") setEodSnapshot(eodRes.value);
     else setEodSnapshot(null);
@@ -65,7 +70,7 @@ export default function ReportsPage() {
         return next;
       });
     }
-  }, [api, session, date]);
+  }, [api, session, date, month]);
 
   useEffect(() => {
     void load();
@@ -376,6 +381,132 @@ export default function ReportsPage() {
             <div style={{ color: "var(--brand-muted)", fontSize: 13 }}>No GST summary loaded.</div>
           )}
         </div>
+      </div>
+
+      <div className="kh-card" style={{ marginBottom: 16 }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap", marginBottom: 12 }}>
+          <div>
+            <h3 style={{ margin: 0 }}>Monthly GST Return &amp; Tax Payable (GSTR-3B Summary)</h3>
+            <div style={{ fontSize: 12, color: "var(--brand-muted)" }}>
+              Output GST on Sales minus Input Tax Credit (ITC) from Purchase Bills for the selected filing month
+            </div>
+          </div>
+          <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+            <input
+              type="month"
+              className="kh-input"
+              style={{ width: 170 }}
+              value={month}
+              onChange={(e) => setMonth(e.target.value)}
+            />
+            <button
+              type="button"
+              className="kh-btn kh-btn-secondary"
+              onClick={async () => {
+                try {
+                  const blob = await api.downloadBlob(`/api/v1/reports/gstr/monthly/export.csv?month=${encodeURIComponent(month)}`);
+                  downloadBlob(blob, `monthly-gst-${month}.csv`);
+                } catch (err) {
+                  setMsg(err instanceof Error ? err.message : "Monthly GST CSV export failed");
+                }
+              }}
+            >
+              Download Monthly GST CSV
+            </button>
+          </div>
+        </div>
+
+        {monthlyGst ? (
+          <>
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 12, marginBottom: 14 }}>
+              <div style={{ padding: 12, borderRadius: 8, background: "#F8FAFC", border: "1px solid var(--brand-border)" }}>
+                <div style={{ fontSize: 11, fontWeight: 700, color: "var(--brand-muted)" }}>OUTPUT GST COLLECTED (SALES)</div>
+                <div style={{ fontSize: 22, fontWeight: 800, marginTop: 4 }}>{formatPaiseINR(monthlyGst.output_tax.total_tax_paise)}</div>
+                <div style={{ fontSize: 12, color: "var(--brand-muted)", marginTop: 4 }}>
+                  Taxable: {formatPaiseINR(monthlyGst.output_tax.taxable_paise)} • Invoices: {monthlyGst.invoice_count} (B2B {monthlyGst.b2b_count} / B2C {monthlyGst.b2c_count})
+                </div>
+                <div style={{ fontSize: 11, color: "var(--brand-muted)", marginTop: 4 }}>
+                  CGST {formatPaiseINR(monthlyGst.output_tax.cgst_paise)} • SGST {formatPaiseINR(monthlyGst.output_tax.sgst_paise)} • IGST {formatPaiseINR(monthlyGst.output_tax.igst_paise)}
+                  {monthlyGst.output_tax.cess_paise > 0 ? ` • Cess ${formatPaiseINR(monthlyGst.output_tax.cess_paise)}` : ""}
+                </div>
+              </div>
+
+              <div style={{ padding: 12, borderRadius: 8, background: "#F0FDF4", border: "1px solid #BBF7D0" }}>
+                <div style={{ fontSize: 11, fontWeight: 700, color: "#166534" }}>INPUT TAX CREDIT — ITC (PURCHASES)</div>
+                <div style={{ fontSize: 22, fontWeight: 800, color: "#15803D", marginTop: 4 }}>
+                  - {formatPaiseINR(monthlyGst.input_tax_credit.total_tax_paise)}
+                </div>
+                <div style={{ fontSize: 12, color: "#166534", marginTop: 4 }}>
+                  Purchase Taxable: {formatPaiseINR(monthlyGst.input_tax_credit.taxable_paise)} • Bills: {monthlyGst.purchase_bill_count}
+                </div>
+                <div style={{ fontSize: 11, color: "#166534", marginTop: 4 }}>
+                  CGST {formatPaiseINR(monthlyGst.input_tax_credit.cgst_paise)} • SGST {formatPaiseINR(monthlyGst.input_tax_credit.sgst_paise)} • IGST {formatPaiseINR(monthlyGst.input_tax_credit.igst_paise)}
+                  {monthlyGst.input_tax_credit.cess_paise > 0 ? ` • Cess ${formatPaiseINR(monthlyGst.input_tax_credit.cess_paise)}` : ""}
+                </div>
+              </div>
+
+              <div
+                style={{
+                  padding: 12,
+                  borderRadius: 8,
+                  background: monthlyGst.status === "TAX_DUE" ? "#FEF2F2" : "#F0FDFA",
+                  border: `1px solid ${monthlyGst.status === "TAX_DUE" ? "#FECACA" : "#99F6E4"}`
+                }}
+              >
+                <div style={{ fontSize: 11, fontWeight: 700, color: monthlyGst.status === "TAX_DUE" ? "#991B1B" : "#0F766E" }}>
+                  NET GST PAYABLE TO TAX DEPARTMENT
+                </div>
+                <div style={{ fontSize: 22, fontWeight: 800, color: monthlyGst.status === "TAX_DUE" ? "#B91C1C" : "#0F766E", marginTop: 4 }}>
+                  {formatPaiseINR(monthlyGst.total_net_payable_paise)}
+                </div>
+                <div style={{ fontSize: 12, marginTop: 4, color: monthlyGst.status === "TAX_DUE" ? "#991B1B" : "#0F766E" }}>
+                  {monthlyGst.status === "TAX_DUE"
+                    ? "Net tax liability due for this month's GSTR-3B filing"
+                    : monthlyGst.status === "ITC_SURPLUS"
+                      ? `Excess ITC Carry-Forward: ${formatPaiseINR(monthlyGst.itc_carry_forward_paise)}`
+                      : "Nil net GST liability for selected month"}
+                </div>
+                <div style={{ fontSize: 11, marginTop: 4, color: "var(--brand-muted)" }}>
+                  CGST {formatPaiseINR(monthlyGst.net_tax_payable.cgst_paise)} • SGST {formatPaiseINR(monthlyGst.net_tax_payable.sgst_paise)} • IGST {formatPaiseINR(monthlyGst.net_tax_payable.igst_paise)}
+                </div>
+              </div>
+            </div>
+
+            <table className="kh-table">
+              <thead>
+                <tr>
+                  <th>Monthly Slab Rate</th>
+                  <th>Output Taxable</th>
+                  <th>CGST</th>
+                  <th>SGST</th>
+                  <th>IGST</th>
+                  <th>Cess</th>
+                </tr>
+              </thead>
+              <tbody>
+                {(monthlyGst.rate_breakdown || []).map((b) => (
+                  <tr key={b.gst_rate_bps}>
+                    <td>{(b.gst_rate_bps / 100).toFixed(0)}%</td>
+                    <td>{formatPaiseINR(b.taxable_paise)}</td>
+                    <td>{formatPaiseINR(b.cgst_paise)}</td>
+                    <td>{formatPaiseINR(b.sgst_paise)}</td>
+                    <td>{formatPaiseINR(b.igst_paise)}</td>
+                    <td>{formatPaiseINR(b.cess_paise)}</td>
+                  </tr>
+                ))}
+                {(monthlyGst.rate_breakdown || []).length === 0 && (
+                  <tr>
+                    <td colSpan={6} style={{ color: "var(--brand-muted)" }}>
+                      No taxable sales recorded in {monthlyGst.month}.
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </>
+        ) : (
+          <div style={{ color: "var(--brand-muted)", fontSize: 13 }}>Loading monthly GST calculation...</div>
+        )}
       </div>
 
       <div className="kh-card">
