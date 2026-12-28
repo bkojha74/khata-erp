@@ -612,7 +612,7 @@ func (s *Service) ListShifts(ctx context.Context, status string, allScope bool) 
 	}
 	branchID := firstNonEmpty(sc.BranchID, "default")
 	cashierID := sc.ActorID
-	if allScope {
+	if allScope && (sc.HasPermission("*") || sc.HasPermission("tenant:admin:manage") || sc.HasPermission("reports:profit:read") || sc.HasPermission("sales:invoice:void")) {
 		branchID = ""
 		cashierID = ""
 	}
@@ -620,13 +620,19 @@ func (s *Service) ListShifts(ctx context.Context, status string, allScope bool) 
 }
 
 func (s *Service) CloseShift(ctx context.Context, shiftID string, countedCashPaise int64) (domain.CashShift, error) {
-	tid, err := tenant.MustTenantID(ctx)
+	sc, err := tenant.FromContext(ctx)
 	if err != nil {
 		return domain.CashShift{}, err
 	}
-	sh, err := s.repo.GetShift(ctx, tid, shiftID)
+	sh, err := s.repo.GetShift(ctx, sc.TenantID, shiftID)
 	if err != nil {
 		return domain.CashShift{}, err
+	}
+	if sh.CashierID != "" && sh.CashierID != sc.ActorID && !sc.HasPermission("*") && !sc.HasPermission("tenant:admin:manage") {
+		return domain.CashShift{}, tenant.ErrCrossBranchAccess
+	}
+	if sc.BranchID != "" && sh.BranchID != "" && sh.BranchID != "default" && !sc.HasBranchAccess(sh.BranchID) {
+		return domain.CashShift{}, tenant.ErrCrossBranchAccess
 	}
 	before := sh
 	now := time.Now().UTC()

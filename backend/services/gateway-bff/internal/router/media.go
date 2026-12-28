@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"os"
+	"strconv"
 	"strings"
 
 	"github.com/khata-erp/backend/pkg/storage"
@@ -13,20 +15,31 @@ import (
 )
 
 func resolvePublicMediaBase(r *http.Request) string {
+	if explicit := strings.TrimSpace(os.Getenv("PUBLIC_MEDIA_BASE_URL")); explicit != "" {
+		return strings.TrimRight(explicit, "/")
+	}
 	scheme := "http"
-	if proto := strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")); proto != "" {
-		scheme = strings.Split(proto, ",")[0]
-	} else if r.TLS != nil {
+	if r.TLS != nil {
 		scheme = "https"
 	}
-	host := strings.TrimSpace(r.Header.Get("X-Forwarded-Host"))
-	if host == "" {
-		host = r.Host
+	host := r.Host
+	if hops, err := strconv.Atoi(os.Getenv("TRUST_PROXY_HOPS")); err == nil && hops > 0 {
+		if proto := strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")); proto != "" {
+			p := strings.ToLower(strings.TrimSpace(strings.Split(proto, ",")[0]))
+			if p == "http" || p == "https" {
+				scheme = p
+			}
+		}
+		if fh := strings.TrimSpace(r.Header.Get("X-Forwarded-Host")); fh != "" {
+			host = strings.TrimSpace(strings.Split(fh, ",")[0])
+		}
 	}
-	if host == "" {
+	// Strip whitespace / control chars and refuse path injection in host header.
+	host = strings.TrimSpace(host)
+	if host == "" || strings.ContainsAny(host, "/\\@ \t\r\n") {
 		return "/api/v1/media"
 	}
-	return strings.TrimSpace(scheme) + "://" + host + "/api/v1/media"
+	return scheme + "://" + host + "/api/v1/media"
 }
 
 func readUploadedImagePayload(r *http.Request) ([]byte, string, string, error) {
@@ -130,6 +143,7 @@ func handleMediaServe(cfg Config) http.HandlerFunc {
 		w.Header().Set("Content-Type", ct)
 		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Content-Security-Policy", "sandbox")
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write(data)
 	}

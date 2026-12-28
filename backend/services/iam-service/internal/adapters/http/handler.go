@@ -54,6 +54,10 @@ func RegisterRoutesWithSecret(mux *http.ServeMux, svc *application.Service, tm *
 		}
 		res, err := svc.Login(r.Context(), in)
 		if err != nil {
+			if errors.Is(err, application.ErrAccountLocked) {
+				http.Error(w, `{"code":"ACCOUNT_LOCKED","message":"`+err.Error()+`"}`, http.StatusTooManyRequests)
+				return
+			}
 			http.Error(w, `{"code":"UNAUTHORIZED","message":"`+err.Error()+`"}`, http.StatusUnauthorized)
 			return
 		}
@@ -249,6 +253,11 @@ func RegisterRoutesWithSecret(mux *http.ServeMux, svc *application.Service, tm *
 	}))))
 
 	mux.Handle("GET /internal/v1/iam/users/{userID}/phone-status", withCtx(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sc, err := tenant.FromContext(r.Context())
+		if err != nil || (sc.ActorID != r.PathValue("userID") && sc.PlatformRole != "SOFTWARE_MANAGER" && !sc.HasPermission("tenant:admin:manage")) {
+			http.Error(w, `{"code":"FORBIDDEN","message":"cannot inspect another user's phone status"}`, http.StatusForbidden)
+			return
+		}
 		phone := r.URL.Query().Get("phone")
 		verified, phones, err := svc.IsUserPhoneVerified(r.Context(), r.PathValue("userID"), phone)
 		if err != nil {
@@ -263,6 +272,11 @@ func RegisterRoutesWithSecret(mux *http.ServeMux, svc *application.Service, tm *
 	})))
 
 	mux.Handle("POST /internal/v1/iam/users/{userID}/verify-phone", withCtx(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sc, err := tenant.FromContext(r.Context())
+		if err != nil || (sc.ActorID != r.PathValue("userID") && sc.PlatformRole != "SOFTWARE_MANAGER" && !sc.HasPermission("tenant:admin:manage")) {
+			http.Error(w, `{"code":"FORBIDDEN","message":"cannot modify another user's verified phone"}`, http.StatusForbidden)
+			return
+		}
 		var body struct {
 			Phone string `json:"phone"`
 		}

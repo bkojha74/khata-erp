@@ -10,8 +10,10 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/khata-erp/backend/pkg/payment"
 )
@@ -144,7 +146,7 @@ func TestPaymentProvider_CashfreeOrderVerifyAndWebhook(t *testing.T) {
 		t.Fatalf("Cashfree VerifyPayment failed: res=%+v err=%v", res, err)
 	}
 
-	ts := "1735300000000"
+	ts := strconv.FormatInt(time.Now().UTC().UnixMilli(), 10)
 	whBody := []byte(`{"type":"PAYMENT_SUCCESS_WEBHOOK","data":{"order":{"order_id":"ord_2"},"payment":{"cf_payment_id":998877,"payment_status":"SUCCESS"}}}`)
 	mac := hmac.New(sha256.New, []byte("cf_wh_1"))
 	mac.Write([]byte(ts))
@@ -245,7 +247,7 @@ func TestPaymentProvider_FailureTracebackExtraction(t *testing.T) {
 		t.Fatalf("Cashfree VerifyPayment failure extraction mismatch: %v", cfVerErr)
 	}
 
-	ts := "1735300000000"
+	ts := strconv.FormatInt(time.Now().UTC().UnixMilli(), 10)
 	whBody := []byte(`{"type":"PAYMENT_FAILED_WEBHOOK","data":{"order":{"order_id":"cf_fail_1"},"payment":{"cf_payment_id":991122,"payment_status":"FAILED","payment_group":"upi","payment_message":"Bank timeout"},"error_details":{"error_code":"ISSUER_TIMEOUT","error_reason":"bank_timeout","error_source":"bank","error_description":"UPI PSP bank timed out"}}}`)
 	mac := hmac.New(sha256.New, []byte("cf_wh"))
 	mac.Write([]byte(ts))

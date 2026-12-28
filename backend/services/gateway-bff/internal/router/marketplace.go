@@ -198,12 +198,33 @@ const (
 	phoneOTPTtl          = 5 * time.Minute
 	phoneOTPRetrySeconds = 15
 	phoneOTPMaxAttempts  = 5
+	phoneOTPMaxPerHour   = 5
 )
 
 type storedPhoneOTP struct {
 	Hash         []byte `json:"hash"`
 	AttemptsLeft int    `json:"attempts_left"`
 	SentAtUnix   int64  `json:"sent_at_unix"`
+}
+
+func isSafeReturnURL(raw string) bool {
+	s := strings.TrimSpace(raw)
+	if s == "" || strings.HasPrefix(s, "/") {
+		return true
+	}
+	u, err := url.Parse(s)
+	if err != nil {
+		return false
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme == "https" {
+		return u.Host != ""
+	}
+	if scheme == "http" {
+		h := strings.ToLower(u.Hostname())
+		return h == "localhost" || h == "127.0.0.1"
+	}
+	return false
 }
 
 func verifyCustomerBearer(r *http.Request, tm *auth.TokenManager) (auth.Claims, error) {
@@ -371,7 +392,7 @@ func handleMarketplaceSendPhoneOTP(cfg Config, tm *auth.TokenManager) http.Handl
 			return
 		}
 
-		// Check cooldown to avoid SMS flooding.
+		// Enforce 15s cooldown + hourly cap to prevent SMS flooding.
 		key := phoneOTPKey(claims.Subject, normPhone)
 		if existingRaw, gErr := cfg.CacheStore.Get(r.Context(), key); gErr == nil && len(existingRaw) > 0 {
 			var existing storedPhoneOTP
@@ -382,6 +403,18 @@ func handleMarketplaceSendPhoneOTP(cfg Config, tm *auth.TokenManager) http.Handl
 				_ = json.NewEncoder(w).Encode(map[string]any{
 					"code":    "RATE_LIMITED",
 					"message": fmt.Sprintf("Please wait %d seconds before requesting another OTP.", waitSec),
+				})
+				return
+			}
+		}
+		hrKey := "otp_hr:" + claims.Subject + ":" + normPhone
+		if cfg.CacheStore != nil {
+			if cnt, _, incrErr := cfg.CacheStore.IncrWithTTL(r.Context(), hrKey, time.Hour); incrErr == nil && cnt > phoneOTPMaxPerHour {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusTooManyRequests)
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"code":    "RATE_LIMITED",
+					"message": "Hourly OTP send limit reached for this phone number. Try again later.",
 				})
 				return
 			}
@@ -670,6 +703,10 @@ func handleMarketplacePlaceOrder(cfg Config, tm *auth.TokenManager) http.Handler
 			estTotalF, _ := ordMap["estimated_total_paise"].(float64)
 			estTotal := int64(math.Round(estTotalF))
 
+			safeRetURL := ""
+			if isSafeReturnURL(body.ReturnURL) {
+				safeRetURL = strings.TrimSpace(body.ReturnURL)
+			}
 			paySess, pErr := cfg.Payment.CreateOrder(r.Context(), payment.CreateOrderRequest{
 				OrderID:       ordID,
 				OrderNumber:   ordNo,
@@ -679,7 +716,7 @@ func handleMarketplacePlaceOrder(cfg Config, tm *auth.TokenManager) http.Handler
 				CustomerName:  strings.TrimSpace(body.CustomerName),
 				CustomerPhone: normPhone,
 				CustomerEmail: strings.TrimSpace(body.CustomerEmail),
-				ReturnURL:     strings.TrimSpace(body.ReturnURL),
+				ReturnURL:     safeRetURL,
 			})
 			if pErr != nil {
 				_, _, _ = recordOrderPaymentUpdate(r.Context(), client, salesBase, ordID, &ordCtx, cfg.InternalSecret, map[string]any{
@@ -1103,6 +1140,10 @@ func handleMarketplaceRetryPayment(cfg Config, tm *auth.TokenManager) http.Handl
 		if cfg.Payment.Name() == payment.ProviderCashfree && ord.GatewayOrderID != "" {
 			reqOrderID = fmt.Sprintf("%s-r%d", ord.OrderID, len(ord.PaymentAttempts)+2)
 		}
+		safeRetURL := ""
+		if isSafeReturnURL(body.ReturnURL) {
+			safeRetURL = strings.TrimSpace(body.ReturnURL)
+		}
 		paySess, pErr := cfg.Payment.CreateOrder(r.Context(), payment.CreateOrderRequest{
 			OrderID:       reqOrderID,
 			OrderNumber:   ord.OrderNumber,
@@ -1112,7 +1153,7 @@ func handleMarketplaceRetryPayment(cfg Config, tm *auth.TokenManager) http.Handl
 			CustomerName:  ord.CustomerName,
 			CustomerPhone: ord.CustomerPhone,
 			CustomerEmail: ord.CustomerEmail,
-			ReturnURL:     strings.TrimSpace(body.ReturnURL),
+			ReturnURL:     safeRetURL,
 		})
 		if pErr != nil {
 			_, _, _ = recordOrderPaymentUpdate(r.Context(), client, salesBase, ord.OrderID, &sc, cfg.InternalSecret, map[string]any{
@@ -1183,6 +1224,14 @@ func handlePaymentWebhook(cfg Config) http.HandlerFunc {
 		if evt.Status == "IGNORE" {
 			w.WriteHeader(http.StatusOK)
 			return
+		}
+		if cfg.CacheStore != nil && strings.TrimSpace(evt.EventID) != "" {
+			dedupKey := "pay_wh_evt:" + evt.Provider + ":" + evt.EventID
+			if existing, gErr := cfg.CacheStore.Get(r.Context(), dedupKey); gErr == nil && len(existing) > 0 {
+				w.WriteHeader(http.StatusOK)
+				return
+			}
+			_ = cfg.CacheStore.Set(r.Context(), dedupKey, []byte("1"), 24*time.Hour)
 		}
 		orderID := strings.TrimSpace(evt.OrderID)
 		if idx := strings.Index(orderID, "-r"); idx > 0 {
