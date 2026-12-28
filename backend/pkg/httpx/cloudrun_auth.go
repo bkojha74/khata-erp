@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/khata-erp/backend/pkg/telemetry"
 )
 
 const (
@@ -57,16 +59,20 @@ func (t *CloudRunTransport) RoundTrip(req *http.Request) (*http.Response, error)
 		base = http.DefaultTransport
 	}
 
-	if shouldAttachCloudRunIDToken(req) {
-		audience := req.URL.Scheme + "://" + req.URL.Host
-		if tok := t.getIDToken(req.Context(), audience); tok != "" {
-			reqCopy := req.Clone(req.Context())
-			reqCopy.Header.Set(cloudRunServerlessAuthHeader, "Bearer "+tok)
-			return base.RoundTrip(reqCopy)
+	outReq := req
+	if outReq != nil {
+		clone := outReq.Clone(outReq.Context())
+		telemetry.InjectTraceHeader(outReq.Context(), clone.Header)
+		if shouldAttachCloudRunIDToken(clone) {
+			audience := clone.URL.Scheme + "://" + clone.URL.Host
+			if tok := t.getIDToken(clone.Context(), audience); tok != "" {
+				clone.Header.Set(cloudRunServerlessAuthHeader, "Bearer "+tok)
+			}
 		}
+		outReq = clone
 	}
 
-	return base.RoundTrip(req)
+	return base.RoundTrip(outReq)
 }
 
 func shouldAttachCloudRunIDToken(req *http.Request) bool {

@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"github.com/khata-erp/backend/pkg/auth"
+	"github.com/khata-erp/backend/pkg/telemetry"
 	"github.com/khata-erp/backend/pkg/tenant"
 	"github.com/khata-erp/backend/services/tenant-service/internal/application"
 	"github.com/khata-erp/backend/services/tenant-service/internal/domain"
@@ -23,6 +24,7 @@ func RegisterRoutesWithSecret(mux *http.ServeMux, svc *application.Service, tm *
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(`{"status":"ok","service":"tenant-service"}`))
 	})
+	telemetry.RegisterProbeRoutes(mux, "tenant-service", nil)
 
 	// Public login-time workspace resolver by tenant_code or custom domain
 	mux.HandleFunc("GET /internal/v1/tenants/resolve", func(w http.ResponseWriter, r *http.Request) {

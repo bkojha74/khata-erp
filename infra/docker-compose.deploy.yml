@@ -1,9 +1,14 @@
 services:
   redis:
-    image: redis:7-alpine
+    image: redis:7.4-alpine
     pull_policy: if_not_present
     command: ["redis-server", "--appendonly", "yes"]
     restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          cpus: "0.50"
+          memory: 256M
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -16,6 +21,8 @@ services:
     environment:
       ENV: ${ENV:-production}
       PORT: "8081"
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
       JWT_SECRET: ${JWT_SECRET}
       INTERNAL_AUTH_SECRET: ${INTERNAL_AUTH_SECRET}
       HMAC_BLIND_INDEX_KEY: ${HMAC_BLIND_INDEX_KEY}
@@ -25,8 +32,11 @@ services:
       SALES_SERVICE_URL: "http://sales-service:8084"
       AUDIT_SERVICE_URL: "http://audit-service:8087"
       GCP_PROJECT_ID: ${GCP_PROJECT_ID:-}
-    ports:
-      - "8081:8081"
+    deploy:
+      resources:
+        limits:
+          cpus: "0.50"
+          memory: 256M
     restart: unless-stopped
 
   iam-service:
@@ -35,6 +45,8 @@ services:
     environment:
       ENV: ${ENV:-production}
       PORT: "8082"
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
       REQUIRE_ADMIN_MFA: ${REQUIRE_ADMIN_MFA:-false}
       JWT_SECRET: ${JWT_SECRET}
       INTERNAL_AUTH_SECRET: ${INTERNAL_AUTH_SECRET}
@@ -44,8 +56,11 @@ services:
       MONGODB_URI: ${MONGODB_URI:-}
       AUDIT_SERVICE_URL: "http://audit-service:8087"
       REDIS_ADDR: "redis:6379"
-    ports:
-      - "8082:8082"
+    deploy:
+      resources:
+        limits:
+          cpus: "0.50"
+          memory: 256M
     depends_on:
       redis:
         condition: service_healthy
@@ -58,6 +73,8 @@ services:
       ENV: ${ENV:-production}
       PORT: "8083"
       GRPC_PORT: "9083"
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
       JWT_SECRET: ${JWT_SECRET}
       INTERNAL_AUTH_SECRET: ${INTERNAL_AUTH_SECRET}
       HMAC_BLIND_INDEX_KEY: ${HMAC_BLIND_INDEX_KEY}
@@ -67,6 +84,11 @@ services:
       SALES_SERVICE_URL: "http://sales-service:8084"
       AUDIT_SERVICE_URL: "http://audit-service:8087"
       GCP_PROJECT_ID: ${GCP_PROJECT_ID:-}
+    deploy:
+      resources:
+        limits:
+          cpus: "0.50"
+          memory: 256M
     restart: unless-stopped
 
   khatabook-service:
@@ -76,6 +98,8 @@ services:
       ENV: ${ENV:-production}
       PORT: "8085"
       GRPC_PORT: "9085"
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
       JWT_SECRET: ${JWT_SECRET}
       INTERNAL_AUTH_SECRET: ${INTERNAL_AUTH_SECRET}
       HMAC_BLIND_INDEX_KEY: ${HMAC_BLIND_INDEX_KEY}
@@ -85,6 +109,11 @@ services:
       SALES_SERVICE_URL: "http://sales-service:8084"
       AUDIT_SERVICE_URL: "http://audit-service:8087"
       GCP_PROJECT_ID: ${GCP_PROJECT_ID:-}
+    deploy:
+      resources:
+        limits:
+          cpus: "0.50"
+          memory: 256M
     restart: unless-stopped
 
   sales-service:
@@ -93,6 +122,8 @@ services:
     environment:
       ENV: ${ENV:-production}
       PORT: "8084"
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
       JWT_SECRET: ${JWT_SECRET}
       INTERNAL_AUTH_SECRET: ${INTERNAL_AUTH_SECRET}
       HMAC_BLIND_INDEX_KEY: ${HMAC_BLIND_INDEX_KEY}
@@ -106,6 +137,11 @@ services:
       KHATABOOK_GRPC_ADDR: "khatabook-service:9085"
       AUDIT_SERVICE_URL: "http://audit-service:8087"
       GCP_PROJECT_ID: ${GCP_PROJECT_ID:-}
+    deploy:
+      resources:
+        limits:
+          cpus: "0.50"
+          memory: 256M
     depends_on:
       redis:
         condition: service_healthy
@@ -121,6 +157,9 @@ services:
     environment:
       ENV: ${ENV:-production}
       PORT: "8086"
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      PUBSUB_VERIFICATION_TOKEN: ${PUBSUB_VERIFICATION_TOKEN:-}
       JWT_SECRET: ${JWT_SECRET}
       INTERNAL_AUTH_SECRET: ${INTERNAL_AUTH_SECRET}
       HMAC_BLIND_INDEX_KEY: ${HMAC_BLIND_INDEX_KEY}
@@ -134,6 +173,11 @@ services:
       EOD_CRON_ENABLED: ${EOD_CRON_ENABLED:-true}
       REPORT_EXPORT_BUCKET: ${REPORT_EXPORT_BUCKET:-}
       GCP_PROJECT_ID: ${GCP_PROJECT_ID:-}
+    deploy:
+      resources:
+        limits:
+          cpus: "0.50"
+          memory: 256M
     depends_on:
       sales-service:
         condition: service_started
@@ -145,6 +189,9 @@ services:
     environment:
       ENV: ${ENV:-production}
       PORT: "8087"
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      PUBSUB_VERIFICATION_TOKEN: ${PUBSUB_VERIFICATION_TOKEN:-}
       JWT_SECRET: ${JWT_SECRET}
       INTERNAL_AUTH_SECRET: ${INTERNAL_AUTH_SECRET}
       HMAC_BLIND_INDEX_KEY: ${HMAC_BLIND_INDEX_KEY}
@@ -161,6 +208,11 @@ services:
       TWILIO_FROM_NUMBER: ${TWILIO_FROM_NUMBER:-}
       TWILIO_WHATSAPP_FROM: ${TWILIO_WHATSAPP_FROM:-}
       TWILIO_DEFAULT_COUNTRY_CODE: ${TWILIO_DEFAULT_COUNTRY_CODE:-+91}
+    deploy:
+      resources:
+        limits:
+          cpus: "0.50"
+          memory: 256M
     restart: unless-stopped
 
   web:
@@ -171,6 +223,16 @@ services:
       NEXT_PUBLIC_GATEWAY_URL: ${NEXT_PUBLIC_GATEWAY_URL:-http://localhost:8080}
     ports:
       - "3000:3000"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 512M
     depends_on:
       gateway-bff:
         condition: service_started
@@ -182,11 +244,15 @@ services:
     environment:
       ENV: ${ENV:-production}
       PORT: "8080"
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      PUBSUB_VERIFICATION_TOKEN: ${PUBSUB_VERIFICATION_TOKEN:-}
+      PUBLIC_MEDIA_BASE_URL: ${PUBLIC_MEDIA_BASE_URL:-}
       JWT_SECRET: ${JWT_SECRET}
       INTERNAL_AUTH_SECRET: ${INTERNAL_AUTH_SECRET}
       REDIS_ADDR: "redis:6379"
       TRUST_PROXY_HOPS: "1"
-      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-*}
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-http://localhost:3000}
       TENANT_SERVICE_URL: "http://tenant-service:8081"
       IAM_SERVICE_URL: "http://iam-service:8082"
       INVENTORY_SERVICE_URL: "http://inventory-service:8083"
@@ -215,6 +281,11 @@ services:
       - khata_media_data:/data/media
     ports:
       - "8080:8080"
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 512M
     depends_on:
       redis:
         condition: service_healthy

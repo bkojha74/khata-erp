@@ -113,18 +113,26 @@ jobs:
       - name: Run frontend TypeScript typecheck
         run: npm --prefix frontend run typecheck
 
-      - name: Run mobile offline queue unit tests
+      - name: Run frontend web production dependency audit
+        run: npm --prefix frontend audit --workspace=@khata/web --omit=dev --audit-level=critical
+
+      - name: Report monorepo dependency audit advisories (Expo / shared)
+        continue-on-error: true
+        run: npm --prefix frontend audit --omit=dev --audit-level=high
+
+      - name: Run mobile offline queue & shared-types unit tests
         working-directory: frontend
         run: |
           OUT=/tmp/khata-mobile-test
           ./node_modules/.bin/tsc --skipLibCheck --types node --target es2022 --module commonjs --moduleResolution node --esModuleInterop --outDir "$OUT" \
             apps/mobile/test/offlineQueue.test.ts \
+            packages/shared-types/test/index.test.ts \
             packages/api-client/src/index.ts \
             packages/shared-types/src/index.ts
           mkdir -p "$OUT/node_modules/@khata/api-client" "$OUT/node_modules/@khata/shared-types"
           cp "$OUT/packages/api-client/src/index.js" "$OUT/node_modules/@khata/api-client/index.js"
           cp "$OUT/packages/shared-types/src/index.js" "$OUT/node_modules/@khata/shared-types/index.js"
-          node --test "$OUT/apps/mobile/test/offlineQueue.test.js"
+          node --test "$OUT/apps/mobile/test/offlineQueue.test.js" "$OUT/packages/shared-types/test/index.test.js"
 
       - name: Build Next.js production web app
         run: npm --prefix frontend --workspace=@khata/web run build
@@ -137,6 +145,14 @@ jobs:
           terraform -chdir=infra/terraform fmt -check -recursive
           terraform -chdir=infra/terraform init -backend=false
           terraform -chdir=infra/terraform validate
+
+      - name: Run Trivy IaC security scan on Terraform
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: 'config'
+          scan-ref: 'infra/terraform'
+          severity: 'CRITICAL,HIGH'
+          exit-code: '0'
 
   build-and-push-release-images:
     name: Build & Push Release Image (${{ matrix.service }})

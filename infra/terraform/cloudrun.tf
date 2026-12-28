@@ -20,6 +20,9 @@ resource "google_storage_bucket" "report_exports" {
   name                        = "${var.project_id}-khata-report-exports"
   location                    = var.region
   uniform_bucket_level_access = true
+  versioning {
+    enabled = true
+  }
   encryption {
     default_kms_key_name = google_kms_crypto_key.cmek.id
   }
@@ -56,12 +59,15 @@ resource "google_storage_bucket_iam_member" "media_writer" {
 locals {
   redis_addr    = "${google_redis_instance.erp_cache[var.region].host}:${google_redis_instance.erp_cache[var.region].port}"
   redis_ca_cert = try(google_redis_instance.erp_cache[var.region].server_ca_certs[0].cert, "")
-  base_secrets = {
-    JWT_SECRET           = google_secret_manager_secret.runtime_secrets["khata-jwt-signing-key"].secret_id
-    INTERNAL_AUTH_SECRET = google_secret_manager_secret.runtime_secrets["khata-internal-auth-secret"].secret_id
-    HMAC_BLIND_INDEX_KEY = google_secret_manager_secret.runtime_secrets["khata-hmac-blind-index-key"].secret_id
-    MONGODB_URI          = google_secret_manager_secret.runtime_secrets["khata-mongodb-atlas-uri"].secret_id
-  }
+  base_secrets = merge(
+    {
+      JWT_SECRET           = google_secret_manager_secret.runtime_secrets["khata-jwt-signing-key"].secret_id
+      INTERNAL_AUTH_SECRET = google_secret_manager_secret.runtime_secrets["khata-internal-auth-secret"].secret_id
+      HMAC_BLIND_INDEX_KEY = google_secret_manager_secret.runtime_secrets["khata-hmac-blind-index-key"].secret_id
+      MONGODB_URI          = google_secret_manager_secret.runtime_secrets["khata-mongodb-atlas-uri"].secret_id
+    },
+    var.data_encryption_key_secret != "" ? { DATA_ENCRYPTION_KEY = var.data_encryption_key_secret } : {}
+  )
 }
 
 # Layer 1: Audit & Notification Service
@@ -85,6 +91,7 @@ resource "google_cloud_run_v2_service" "audit_service" {
       dynamic "env" {
         for_each = {
           ENV                         = "production"
+          LOG_LEVEL                   = var.log_level
           GCP_PROJECT_ID              = var.project_id
           DATA_ENCRYPTION_ALGORITHM   = var.data_encryption_algorithm
           AUDIT_WORM_BUCKET           = google_storage_bucket.worm_audit_archive.name
@@ -107,7 +114,8 @@ resource "google_cloud_run_v2_service" "audit_service" {
           {
             NOTIFICATION_PROVIDER_TOKEN = google_secret_manager_secret.runtime_secrets["khata-notification-provider-token"].secret_id
           },
-          var.twilio_auth_token_secret != "" ? { TWILIO_AUTH_TOKEN = var.twilio_auth_token_secret } : {}
+          var.twilio_auth_token_secret != "" ? { TWILIO_AUTH_TOKEN = var.twilio_auth_token_secret } : {},
+          var.pubsub_verification_token_secret != "" ? { PUBSUB_VERIFICATION_TOKEN = var.pubsub_verification_token_secret } : {}
         )
         content {
           name = env.key
@@ -214,7 +222,7 @@ resource "google_cloud_run_v2_service" "iam_service" {
           ENV                       = "production"
           GCP_PROJECT_ID            = var.project_id
           DATA_ENCRYPTION_ALGORITHM = var.data_encryption_algorithm
-          REQUIRE_ADMIN_MFA         = "false"
+          REQUIRE_ADMIN_MFA         = tostring(var.require_admin_mfa)
           TENANT_SERVICE_URL        = google_cloud_run_v2_service.tenant_service.uri
           AUDIT_SERVICE_URL         = google_cloud_run_v2_service.audit_service.uri
           REDIS_ADDR                = local.redis_addr
@@ -492,7 +500,10 @@ resource "google_cloud_run_v2_service" "reporting_service" {
         }
       }
       dynamic "env" {
-        for_each = local.base_secrets
+        for_each = merge(
+          local.base_secrets,
+          var.pubsub_verification_token_secret != "" ? { PUBSUB_VERIFICATION_TOKEN = var.pubsub_verification_token_secret } : {}
+        )
         content {
           name = env.key
           value_source {
@@ -556,6 +567,7 @@ resource "google_cloud_run_v2_service" "gateway_bff" {
       dynamic "env" {
         for_each = {
           ENV                   = "production"
+          LOG_LEVEL             = var.log_level
           TRUST_PROXY_HOPS      = "1"
           ALLOWED_ORIGINS       = var.allowed_origins
           REDIS_ADDR            = local.redis_addr
@@ -596,7 +608,8 @@ resource "google_cloud_run_v2_service" "gateway_bff" {
           var.razorpay_key_secret_secret != "" ? { RAZORPAY_KEY_SECRET = var.razorpay_key_secret_secret } : {},
           var.razorpay_webhook_secret_secret != "" ? { RAZORPAY_WEBHOOK_SECRET = var.razorpay_webhook_secret_secret } : {},
           var.cashfree_secret_key_secret != "" ? { CASHFREE_SECRET_KEY = var.cashfree_secret_key_secret } : {},
-          var.cashfree_webhook_secret_secret != "" ? { CASHFREE_WEBHOOK_SECRET = var.cashfree_webhook_secret_secret } : {}
+          var.cashfree_webhook_secret_secret != "" ? { CASHFREE_WEBHOOK_SECRET = var.cashfree_webhook_secret_secret } : {},
+          var.pubsub_verification_token_secret != "" ? { PUBSUB_VERIFICATION_TOKEN = var.pubsub_verification_token_secret } : {}
         )
         content {
           name = env.key
@@ -607,6 +620,21 @@ resource "google_cloud_run_v2_service" "gateway_bff" {
             }
           }
         }
+      }
+      startup_probe {
+        http_get {
+          path = "/healthz"
+          port = 8080
+        }
+        initial_delay_seconds = 3
+        period_seconds        = 5
+      }
+      liveness_probe {
+        http_get {
+          path = "/readyz"
+          port = 8080
+        }
+        period_seconds = 15
       }
       resources {
         limits = {
