@@ -7,7 +7,8 @@ import {
   hasPermission,
   normalizeAuthSession,
   normalizeTenantBranding,
-  phonesMatch
+  phonesMatch,
+  sanitizeMediaUrl
 } from "../src/index";
 
 test("shared-types formatters and GST calculator", () => {
@@ -49,4 +50,22 @@ test("shared-types formatters and GST calculator", () => {
   assert.equal(sess.branch_id, "b1");
   assert.equal(phonesMatch("+91 98765-43210", "9876543210"), true);
   assert.equal(phonesMatch("9876543210", "9123456789"), false);
+
+  assert.equal(sanitizeMediaUrl("javascript:alert(1)"), undefined);
+  assert.equal(sanitizeMediaUrl("data:text/html,<script>x</script>"), undefined);
+  assert.equal(sanitizeMediaUrl("https://cdn.example.com/shop.png"), "https://cdn.example.com/shop.png");
+  const cleanBrand = normalizeTenantBranding({
+    company_name: "Demo",
+    tenant_code: "demo",
+    branding: {
+      company_name: "Demo",
+      primary_hex: "#0F766E",
+      secondary_hex: "#1E293B",
+      accent_hex: "#F59E0B",
+      logo_light_url: "javascript:evil()",
+      shop_image_url: "/api/v1/media/shop.png"
+    }
+  });
+  assert.equal(cleanBrand.logoLightUrl, undefined);
+  assert.equal(cleanBrand.shopImageUrl, "/api/v1/media/shop.png");
 });

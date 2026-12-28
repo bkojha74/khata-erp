@@ -16,6 +16,7 @@ import {
 } from "@khata/shared-types";
 import { buildThemeTokens, toWebCssVariables } from "@khata/theme-tokens";
 import { useAuth } from "../context/AuthContext";
+import { ErrorBoundary } from "./ErrorBoundary";
 import { resolveGatewayUrl } from "../lib/gatewayUrl";
 
 interface AppShellProps {
@@ -527,22 +528,17 @@ export function ErpAppShell({
             </span>
           </div>
         </header>
-        {children}
+        <ErrorBoundary>{children}</ErrorBoundary>
 
         {auth.session?.role_name === "CASHIER" && auth.needsDailyBranchPick && auth.permittedBranches.length > 0 && (
-          <div
-            className="no-print"
-            style={{
-              position: "fixed",
-              inset: 0,
-              background: "rgba(15, 23, 42, 0.65)",
-              display: "grid",
-              placeItems: "center",
-              padding: 16,
-              zIndex: 95
-            }}
-          >
-            <div className="kh-card" style={{ width: "100%", maxWidth: 440, padding: 20, boxShadow: "0 20px 40px rgba(0,0,0,0.28)" }}>
+          <div className="no-print kh-modal-backdrop">
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label="Select Today's Store Branch"
+              className="kh-card"
+              style={{ width: "100%", maxWidth: 440, padding: 20, boxShadow: "0 20px 40px rgba(0,0,0,0.28)" }}
+            >
               <h3 style={{ marginTop: 0 }}>Select Today&apos;s Store Branch</h3>
               <p style={{ fontSize: 12, color: "var(--brand-muted)", marginTop: 0 }}>
                 Your previous branch selection expired (valid max 1 day). Pick the branch you are operating today so inventory &amp; POS bills stay scoped to your branch:
@@ -588,6 +584,9 @@ export function ErpAppShell({
             }}
           >
             <div
+              role="dialog"
+              aria-modal="true"
+              aria-label="Quick search"
               className="kh-card"
               onClick={(e) => e.stopPropagation()}
               style={{ width: "100%", maxWidth: 540, padding: 16, boxShadow: "0 20px 40px rgba(0,0,0,0.22)" }}

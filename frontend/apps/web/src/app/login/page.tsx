@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useRef, useState } from "react";
+import React, { useState } from "react";
 import { useRouter } from "next/navigation";
 import { ErpApiClient } from "@khata/api-client";
 import { generateIdempotencyKey, normalizeAuthSession, normalizeTenantBranding, type AuthSession, type Branch, type LoginResponse, type WorkspaceMembership } from "@khata/shared-types";
@@ -27,7 +27,6 @@ export default function LoginPage() {
   const [cityLabel, setCityLabel] = useState("");
   const [locBusy, setLocBusy] = useState(false);
   const [locNote, setLocNote] = useState("");
-  const autoLocAttemptedRef = useRef(false);
   const [gstin, setGstin] = useState("");
   const [gstRegime, setGstRegime] = useState("REGULAR");
   const [shopImageUrl, setShopImageUrl] = useState("");
@@ -159,25 +158,6 @@ export default function LoginPage() {
       setLocBusy(false);
     }
   }
-
-  useEffect(() => {
-    if ((mode !== "onboard" && !(mode === "register" && registerRole === "CUSTOMER")) || autoLocAttemptedRef.current || postalCode.trim() !== "") return;
-    autoLocAttemptedRef.current = true;
-    let active = true;
-    void detectIpLocation().then((loc) => {
-      if (!active || !loc) return;
-      if (loc.postalCode) setPostalCode((prev) => prev || loc.postalCode || "");
-      if (loc.stateCode) setStateCode(loc.stateCode);
-      const area = [loc.city, loc.stateName].filter(Boolean).join(", ");
-      if (area) {
-        setCityLabel(area);
-        setLocNote(`Auto-filled from location: ${area}${loc.postalCode ? ` • PIN ${loc.postalCode}` : ""}`);
-      }
-    });
-    return () => {
-      active = false;
-    };
-  }, [mode, postalCode]);
 
   async function handleOnboard(e: React.FormEvent) {
     e.preventDefault();

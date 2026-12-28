@@ -11,6 +11,7 @@ import {
   type SaleInvoice
 } from "@khata/shared-types";
 import { useAuth } from "../context/AuthContext";
+import { formatFriendlyError } from "../lib/errors";
 
 interface InvoiceSlipLookupModalProps {
   open: boolean;
@@ -30,6 +31,15 @@ export function InvoiceSlipLookupModal({ open, onClose, onSettled }: InvoiceSlip
   const [payAmountRs, setPayAmountRs] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !busy) onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, busy, onClose]);
 
   useEffect(() => {
     if (!open || !session?.access_token) return;
@@ -138,7 +148,7 @@ export function InvoiceSlipLookupModal({ open, onClose, onSettled }: InvoiceSlip
       onSettled?.(`Collected ${formatPaiseINR(amountPaise)} (${payMode}) for ${selected.invoice_number} — items released.`);
       onClose();
     } catch (error) {
-      setErr(error instanceof Error ? error.message : "Failed to record slip payment");
+      setErr(formatFriendlyError(error, "Failed to record slip payment"));
     } finally {
       setBusy(false);
     }
@@ -152,6 +162,9 @@ export function InvoiceSlipLookupModal({ open, onClose, onSettled }: InvoiceSlip
   return (
     <div
       className="no-print"
+      onClick={() => {
+        if (!busy) onClose();
+      }}
       style={{
         position: "fixed",
         inset: 0,
@@ -163,6 +176,10 @@ export function InvoiceSlipLookupModal({ open, onClose, onSettled }: InvoiceSlip
       }}
     >
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Invoice Slip Lookup and Counter Pickup"
+        onClick={(e) => e.stopPropagation()}
         className="kh-card"
         style={{ width: "100%", maxWidth: 680, maxHeight: "88vh", overflowY: "auto", padding: 20, boxShadow: "0 20px 44px rgba(0,0,0,0.28)" }}
       >
@@ -173,7 +190,7 @@ export function InvoiceSlipLookupModal({ open, onClose, onSettled }: InvoiceSlip
               Verify an online or cross-branch invoice slip, accept pending payment, and hand over items.
             </div>
           </div>
-          <button type="button" className="kh-btn kh-btn-secondary" onClick={onClose}>
+          <button type="button" aria-label="Close modal" className="kh-btn kh-btn-secondary" onClick={onClose}>
             ×
           </button>
         </div>

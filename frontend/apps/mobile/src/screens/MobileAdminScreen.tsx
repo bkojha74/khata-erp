@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
-import { ScrollView, Text, TextInput, TouchableOpacity, View } from "react-native";
+import { ActivityIndicator, Alert, ScrollView, Text, TextInput, TouchableOpacity, View } from "react-native";
 import { ErpApiClient } from "@khata/api-client";
 import {
   generateIdempotencyKey,
@@ -218,7 +218,13 @@ export function MobileAdminScreen({
   const maxUsers = tenant?.plan?.max_users ?? tenant?.quota?.max_users ?? 0;
 
   return (
-    <ScrollView style={{ flex: 1, backgroundColor: theme.surface, padding: 14 }}>
+    <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1, backgroundColor: theme.surface, padding: 14 }}>
+      {busy && (
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 8, marginBottom: 8 }}>
+          <ActivityIndicator size="small" color={theme.primary} />
+          <Text style={{ fontSize: 12, color: theme.primary, fontWeight: "600" }}>Syncing changes...</Text>
+        </View>
+      )}
       <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
         <View>
           <Text style={{ fontSize: 18, fontWeight: "700", color: theme.textPrimary }}>Store Admin</Text>
@@ -378,7 +384,20 @@ export function MobileAdminScreen({
                 <View style={{ flexDirection: "row", gap: 6 }}>
                   <TouchableOpacity
                     disabled={busy}
-                    onPress={() => void handleToggleMemberStatus(m)}
+                    onPress={() => {
+                      if (m.status === "ACTIVE") {
+                        Alert.alert(
+                          "Suspend Staff Member?",
+                          `Suspend ${m.email || m.phone || m.user_id}? Active sessions will be revoked.`,
+                          [
+                            { text: "Cancel", style: "cancel" },
+                            { text: "Suspend", style: "destructive", onPress: () => void handleToggleMemberStatus(m) }
+                          ]
+                        );
+                      } else {
+                        void handleToggleMemberStatus(m);
+                      }
+                    }}
                     style={{
                       backgroundColor: m.status === "ACTIVE" ? "#FEE2E2" : "#DCFCE7",
                       paddingHorizontal: 10,
@@ -392,16 +411,29 @@ export function MobileAdminScreen({
                   </TouchableOpacity>
                   <TouchableOpacity
                     disabled={busy}
-                    onPress={async () => {
-                      setBusy(true);
-                      try {
-                        await api.revokeUserSessions(m.user_id, generateIdempotencyKey("mrevk"));
-                        setMsg(`Revoked active sessions for ${m.email || m.user_id}.`);
-                      } catch (err) {
-                        setMsg(err instanceof Error ? err.message : "Revoke failed");
-                      } finally {
-                        setBusy(false);
-                      }
+                    onPress={() => {
+                      Alert.alert(
+                        "Revoke Active Sessions?",
+                        `Force sign-out for ${m.email || m.phone || m.user_id} across all devices?`,
+                        [
+                          { text: "Cancel", style: "cancel" },
+                          {
+                            text: "Revoke",
+                            style: "destructive",
+                            onPress: async () => {
+                              setBusy(true);
+                              try {
+                                await api.revokeUserSessions(m.user_id, generateIdempotencyKey("mrevk"));
+                                setMsg(`Revoked active sessions for ${m.email || m.user_id}.`);
+                              } catch (err) {
+                                setMsg(err instanceof Error ? err.message : "Revoke failed");
+                              } finally {
+                                setBusy(false);
+                              }
+                            }
+                          }
+                        ]
+                      );
                     }}
                     style={{ backgroundColor: "#E2E8F0", paddingHorizontal: 10, paddingVertical: 7, borderRadius: 6 }}
                   >
