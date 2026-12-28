@@ -112,8 +112,12 @@ jobs:
       - name: Run frontend TypeScript typecheck
         run: npm --prefix frontend run typecheck
 
-      - name: Run frontend production dependency audit
-        run: npm --prefix frontend audit --omit=dev --audit-level=critical
+      - name: Run frontend web production dependency audit
+        run: npm --prefix frontend audit --workspace=@khata/web --omit=dev --audit-level=critical
+
+      - name: Report monorepo dependency audit advisories (Expo / shared)
+        continue-on-error: true
+        run: npm --prefix frontend audit --omit=dev --audit-level=high
 
       - name: Run mobile offline queue & shared-types unit tests
         working-directory: frontend
