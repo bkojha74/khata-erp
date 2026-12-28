@@ -16,6 +16,7 @@ import {
   type Tenant,
   type UserMember
 } from "@khata/shared-types";
+import { ConfirmDialog } from "../../components/ConfirmDialog";
 import { ErpAppShell } from "../../components/ErpAppShell";
 import { ImageUploadField } from "../../components/ImageUploadField";
 import { MfaEnrollmentCard } from "../../components/MfaEnrollmentCard";
@@ -33,6 +34,7 @@ import {
   SummaryStrip
 } from "../../components/DashboardDetailModal";
 import { useAuth } from "../../context/AuthContext";
+import { formatFriendlyError } from "../../lib/errors";
 
 type AdminTab = "overview" | "team" | "plan" | "settings" | "security";
 type AdminPopupCard =
@@ -171,6 +173,14 @@ export default function AdminPage() {
   const [todayProfit, setTodayProfit] = useState<ProfitBreakdownReport | null>(null);
   const [lastSyncedAt, setLastSyncedAt] = useState("");
   const [loading, setLoading] = useState(false);
+  const [confirmAction, setConfirmAction] = useState<{
+    title: string;
+    message: string;
+    confirmLabel: string;
+    danger?: boolean;
+    run: () => Promise<void>;
+  } | null>(null);
+  const [confirmBusy, setConfirmBusy] = useState(false);
 
   // Team search & filter
   const [memberQuery, setMemberQuery] = useState("");
@@ -801,14 +811,27 @@ export default function AdminPage() {
                         <>
                           <button
                             className="kh-btn kh-btn-secondary"
-                            onClick={async () => {
-                              try {
-                                const next = m.status === "ACTIVE" ? "SUSPENDED" : "ACTIVE";
-                                await api.setMemberStatus(m.user_id, next, generateIdempotencyKey("mst"));
-                                setMsg(`${m.email || m.user_id} marked ${next}.`);
-                                void loadAdminData();
-                              } catch (err) {
-                                setMsg(err instanceof Error ? err.message : "Failed to update member status");
+                            onClick={() => {
+                              const next = m.status === "ACTIVE" ? "SUSPENDED" : "ACTIVE";
+                              const exec = async () => {
+                                try {
+                                  await api.setMemberStatus(m.user_id, next, generateIdempotencyKey("mst"));
+                                  setMsg(`${m.email || m.user_id} marked ${next}.`);
+                                  void loadAdminData();
+                                } catch (err) {
+                                  setMsg(formatFriendlyError(err, "Failed to update member status"));
+                                }
+                              };
+                              if (next === "SUSPENDED") {
+                                setConfirmAction({
+                                  title: "Suspend Team Member?",
+                                  message: `Suspend ${m.email || m.user_id}? Their active sessions will be terminated and workspace access blocked until reactivated.`,
+                                  confirmLabel: "Suspend Member",
+                                  danger: true,
+                                  run: exec
+                                });
+                              } else {
+                                void exec();
                               }
                             }}
                           >
@@ -817,14 +840,22 @@ export default function AdminPage() {
                           <button
                             type="button"
                             className="kh-btn kh-btn-secondary"
-                            onClick={async () => {
-                              try {
-                                await api.revokeUserSessions(m.user_id, generateIdempotencyKey("revk"));
-                                setMsg(`Revoked all active sessions for ${m.email || m.user_id}.`);
-                              } catch (err) {
-                                setMsg(err instanceof Error ? err.message : "Failed to revoke sessions");
-                              }
-                            }}
+                            onClick={() =>
+                              setConfirmAction({
+                                title: "Revoke All Active Sessions?",
+                                message: `Sign out ${m.email || m.user_id} across all web and mobile devices immediately?`,
+                                confirmLabel: "Revoke Sessions",
+                                danger: true,
+                                run: async () => {
+                                  try {
+                                    await api.revokeUserSessions(m.user_id, generateIdempotencyKey("revk"));
+                                    setMsg(`Revoked all active sessions for ${m.email || m.user_id}.`);
+                                  } catch (err) {
+                                    setMsg(formatFriendlyError(err, "Failed to revoke sessions"));
+                                  }
+                                }
+                              })
+                            }
                           >
                             Revoke Sessions
                           </button>
@@ -1617,6 +1648,26 @@ export default function AdminPage() {
           </DetailPopupModal>
         );
       })()}
+
+      <ConfirmDialog
+        open={Boolean(confirmAction)}
+        title={confirmAction?.title || "Confirm Action"}
+        message={confirmAction?.message || ""}
+        confirmLabel={confirmAction?.confirmLabel || "Confirm"}
+        danger={confirmAction?.danger}
+        busy={confirmBusy}
+        onCancel={() => setConfirmAction(null)}
+        onConfirm={async () => {
+          if (!confirmAction) return;
+          setConfirmBusy(true);
+          try {
+            await confirmAction.run();
+          } finally {
+            setConfirmBusy(false);
+            setConfirmAction(null);
+          }
+        }}
+      />
     </ErpAppShell>
   );
 }

@@ -30,10 +30,15 @@ export function InvoiceReceiptModal({
   useEffect(() => {
     if (!hasContent || typeof document === "undefined") return;
     document.body.classList.add("kh-has-print-modal");
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
     return () => {
       document.body.classList.remove("kh-has-print-modal");
+      window.removeEventListener("keydown", onKey);
     };
-  }, [hasContent]);
+  }, [hasContent, onClose]);
 
   if (!hasContent) return null;
 
@@ -61,6 +66,9 @@ export function InvoiceReceiptModal({
       }}
     >
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={`Invoice ${invoiceNumber}`}
         className="kh-card kh-print-sheet"
         onClick={(e) => e.stopPropagation()}
         style={{

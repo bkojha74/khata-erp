@@ -139,7 +139,18 @@ export default function DashboardPage() {
   return (
     <ErpAppShell todayProfitPaise={dailyProfit}>
       {/* Top 4 Selectable KPI Cards */}
-      <section className="kh-grid-4" style={{ marginBottom: 16 }}>
+      {loading && sales.length === 0 && items.length === 0 && !profit ? (
+        <section className="kh-grid-4" style={{ marginBottom: 16 }} aria-busy="true" aria-label="Loading dashboard metrics">
+          {[1, 2, 3, 4].map((idx) => (
+            <div key={idx} className="kh-card" style={{ display: "grid", gap: 10 }}>
+              <div className="kh-skeleton" style={{ width: "55%", height: 14 }} />
+              <div className="kh-skeleton" style={{ width: "70%", height: 28 }} />
+              <div className="kh-skeleton" style={{ width: "80%", height: 12 }} />
+            </div>
+          ))}
+        </section>
+      ) : (
+        <section className="kh-grid-4" style={{ marginBottom: 16 }}>
         <KpiCard
           title="Daily Sales (Net Taxable)"
           value={formatPaiseINR(dailySales)}
@@ -181,6 +192,7 @@ export default function DashboardPage() {
           onClick={() => setActivePopup("alerts")}
         />
       </section>
+      )}
 
       {/* Quick Actions & Clickable Profit Split */}
       <section className="kh-grid-2" style={{ marginBottom: 16 }}>

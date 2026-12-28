@@ -262,6 +262,9 @@ export function DetailPopupModal({
       }}
     >
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
         className="kh-card"
         onClick={(e) => e.stopPropagation()}
         style={{
@@ -280,7 +283,7 @@ export function DetailPopupModal({
             <h3 style={{ margin: 0, fontSize: 18 }}>{title}</h3>
             {subtitle && <div style={{ fontSize: 12, color: "var(--brand-muted)", marginTop: 2 }}>{subtitle}</div>}
           </div>
-          <button type="button" className="kh-btn kh-btn-secondary" onClick={onClose}>
+          <button type="button" aria-label="Close modal" className="kh-btn kh-btn-secondary" onClick={onClose}>
             ×
           </button>
         </div>

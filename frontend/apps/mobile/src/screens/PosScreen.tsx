@@ -212,7 +212,7 @@ export function PosScreen({
   }
 
   return (
-    <ScrollView style={{ flex: 1, backgroundColor: theme.surface, padding: 16 }}>
+    <ScrollView keyboardShouldPersistTaps="handled" style={{ flex: 1, backgroundColor: theme.surface, padding: 16 }}>
       <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
         <Text style={{ fontSize: 18, fontWeight: "700", color: theme.textPrimary }}>Mobile POS Billing</Text>
         {onRefresh && (
@@ -310,6 +310,11 @@ export function PosScreen({
           </TouchableOpacity>
         </View>
       ))}
+      {filtered.length > 25 && (
+        <Text style={{ fontSize: 11, color: "#64748B", marginBottom: 8, fontStyle: "italic" }}>
+          Showing top 25 of {filtered.length} matching items. Type a SKU, barcode, or name to narrow results.
+        </Text>
+      )}
 
       <View style={{ backgroundColor: "#FFF", padding: 14, borderRadius: 10, marginTop: 10, marginBottom: 24 }}>
         <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>

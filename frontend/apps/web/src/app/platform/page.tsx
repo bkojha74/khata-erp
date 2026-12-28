@@ -8,8 +8,10 @@ import {
   type PricingSlab,
   type Tenant
 } from "@khata/shared-types";
+import { ConfirmDialog } from "../../components/ConfirmDialog";
 import { ErpAppShell } from "../../components/ErpAppShell";
 import { useAuth } from "../../context/AuthContext";
+import { formatFriendlyError } from "../../lib/errors";
 
 const FALLBACK_SLABS: PricingSlab[] = [
   { tier: "STARTER", label: "Starter Retail", monthly_rate_paise: 49900, extra_branch_rate_paise: 19900, max_branches: 5, max_users: 5, max_skus: 500 },
@@ -32,6 +34,8 @@ export default function PlatformPage() {
   const [adminPhone, setAdminPhone] = useState("");
   const [adminPassword, setAdminPassword] = useState("");
   const [msg, setMsg] = useState("");
+  const [confirmTenant, setConfirmTenant] = useState<Tenant | null>(null);
+  const [suspendBusy, setSuspendBusy] = useState(false);
 
   // Platform-wide Branch Limit & Slab Config state
   const [globalMaxBranches, setGlobalMaxBranches] = useState("5");
@@ -354,9 +358,16 @@ export default function PlatformPage() {
                     type="button"
                     className="kh-btn kh-btn-secondary"
                     onClick={async () => {
-                      const next = t.status === "SUSPENDED" ? "ACTIVE" : "SUSPENDED";
-                      await api.updatePlatformTenantStatus(t.tenant_id, next, generateIdempotencyKey("pst"));
-                      void load();
+                      if (t.status !== "SUSPENDED") {
+                        setConfirmTenant(t);
+                        return;
+                      }
+                      try {
+                        await api.updatePlatformTenantStatus(t.tenant_id, "ACTIVE", generateIdempotencyKey("pst"));
+                        void load();
+                      } catch (err) {
+                        setMsg(formatFriendlyError(err, "Failed to activate tenant"));
+                      }
                     }}
                   >
                     {t.status === "SUSPENDED" ? "Activate" : "Suspend"}
@@ -568,6 +579,34 @@ export default function PlatformPage() {
           </form>
         </div>
       )}
+
+      <ConfirmDialog
+        open={Boolean(confirmTenant)}
+        title="Suspend Workspace Tenant?"
+        message={
+          confirmTenant
+            ? `Suspend "${confirmTenant.company_name}" (${confirmTenant.tenant_code})? All staff logins and POS/storefront operations for this tenant will be blocked until reactivated.`
+            : ""
+        }
+        confirmLabel="Suspend Tenant"
+        danger
+        busy={suspendBusy}
+        onCancel={() => setConfirmTenant(null)}
+        onConfirm={async () => {
+          if (!confirmTenant) return;
+          setSuspendBusy(true);
+          try {
+            await api.updatePlatformTenantStatus(confirmTenant.tenant_id, "SUSPENDED", generateIdempotencyKey("pst"));
+            setMsg(`Suspended tenant ${confirmTenant.company_name}.`);
+            void load();
+          } catch (err) {
+            setMsg(formatFriendlyError(err, "Failed to suspend tenant"));
+          } finally {
+            setSuspendBusy(false);
+            setConfirmTenant(null);
+          }
+        }}
+      />
     </ErpAppShell>
   );
 }
