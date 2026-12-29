@@ -1,9 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  buildShopReorderCart,
+  buildUpiPayUri,
   computeLinePreviewPaise,
+  encodeQrMatrix,
   formatMilliQty,
   formatPaiseINR,
+  getUiDictionary,
   hasPermission,
   normalizeAuthSession,
   normalizeTenantBranding,
@@ -54,6 +58,41 @@ test("shared-types formatters and GST calculator", () => {
   assert.equal(sanitizeMediaUrl("javascript:alert(1)"), undefined);
   assert.equal(sanitizeMediaUrl("data:text/html,<script>x</script>"), undefined);
   assert.equal(sanitizeMediaUrl("https://cdn.example.com/shop.png"), "https://cdn.example.com/shop.png");
+
+  const upiUri = buildUpiPayUri({ vpa: "shop@okicici", payeeName: "Sharma Traders", amountPaise: 49500 });
+  assert.match(upiUri, /^upi:\/\/pay\?pa=shop%40okicici/);
+  assert.match(upiUri, /am=495\.00/);
+  const qr = encodeQrMatrix(upiUri);
+  assert.equal(qr.length >= 29 && qr.length === qr[0].length, true);
+  assert.equal(qr[0][0], true); // Top-left finder corner
+  assert.equal(qr[0][6], true);
+  assert.equal(qr[6][0], true);
+
+  const hiDict = getUiDictionary("hi");
+  assert.ok(hiDict.menuLabels.pos.includes("POS"));
+  assert.equal(hiDict.glossary.length >= 4, true);
+
+  const reordered = buildShopReorderCart(
+    [
+      {
+        item_id: "i1",
+        sku: "RICE-5KG",
+        name: "Basmati Rice",
+        uom: "bag",
+        tax_category: "TAXABLE",
+        gst_rate_bps: 500,
+        tax_inclusive: true,
+        selling_price_paise: 49500,
+        current_stock_milli: 2000
+      }
+    ],
+    [
+      { item_id: "i1", sku: "RICE-5KG", qty_milli: 5000 },
+      { item_id: "missing", sku: "NONE", qty_milli: 1000 }
+    ]
+  );
+  assert.equal(reordered.length, 1);
+  assert.equal(reordered[0].qtyMilli, 2000);
   const cleanBrand = normalizeTenantBranding({
     company_name: "Demo",
     tenant_code: "demo",
