@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
-import { Alert, BackHandler, KeyboardAvoidingView, Platform, SafeAreaView, ScrollView, Text, TouchableOpacity, View } from "react-native";
+import { Alert, AppState, BackHandler, KeyboardAvoidingView, Platform, SafeAreaView, ScrollView, Text, TouchableOpacity, View } from "react-native";
 import { ErpApiClient } from "@khata/api-client";
 import {
   generateIdempotencyKey,
@@ -25,6 +25,7 @@ import { PosScreen } from "./src/screens/PosScreen";
 import { KhatabookScreen } from "./src/screens/KhatabookScreen";
 import { ConflictsScreen } from "./src/screens/ConflictsScreen";
 import { StoreOrdersScreen } from "./src/screens/StoreOrdersScreen";
+import { ReportsScreen } from "./src/screens/ReportsScreen";
 
 const DEFAULT_GATEWAY_URL = process.env.EXPO_PUBLIC_GATEWAY_URL || "http://localhost:8080";
 
@@ -142,7 +143,7 @@ export default function App() {
           void persistSession(null);
         }
       }),
-    [gatewayUrl, session, persistSession]
+    [gatewayUrl, session, activeBranchId, persistSession]
   );
 
   const refreshLocal = useCallback(async () => {
@@ -225,13 +226,14 @@ export default function App() {
       try {
         const flushed = await queue.flush(client);
         const pulled = await queue.syncCatalog(client);
-        const today = new Date().toISOString().slice(0, 10);
+        const today = getLocalDateKey();
         const monthPrefix = today.slice(0, 7);
         const canProfit = hasPermission(activeSess.permissions || [], "reports:profit:read");
-        const [brdRes, brListRes, metricRes] = await Promise.allSettled([
+        const [brdRes, brListRes, profitRes, salesRes] = await Promise.allSettled([
           client.getTenant(),
           client.listBranches(),
-          canProfit ? client.getProfitBreakdown(today) : client.listSales()
+          canProfit ? client.getProfitBreakdown(today) : Promise.resolve(null),
+          client.listSales()
         ]);
         if (brdRes.status === "fulfilled") {
           await persistBranding(normalizeTenantBranding(brdRes.value));
@@ -244,25 +246,37 @@ export default function App() {
           }
         }
         if (brListRes.status === "fulfilled" && brListRes.value.branches) {
-          setBranches(brListRes.value.branches);
-        }
-        if (metricRes.status === "fulfilled") {
-          if (canProfit) {
-            const rep = metricRes.value as { summary?: { net_profit_paise?: number } };
-            setTodayProfitPaise(rep.summary?.net_profit_paise ?? 0);
-          } else {
-            const sRes = metricRes.value as { sales?: { cashier_id?: string; status?: string; business_date?: string; created_at?: string; grand_total_paise?: number }[] };
-            const uid = activeSess.user_id;
-            const mySales = (sRes.sales || []).filter(
-              (s) => s.status !== "VOIDED" && s.status !== "FULL_RETURN" && (!uid || s.cashier_id === uid)
+          const loadedBr = brListRes.value.branches;
+          setBranches(loadedBr);
+          if (activeSess.role_name === "CASHIER" && loadedBr.length === 1) {
+            const single = loadedBr[0];
+            setActiveBranchId(single.branch_id);
+            setNeedsDailyBranchPick(false);
+            const now = Date.now();
+            const endOfDay = new Date(now);
+            endOfDay.setHours(23, 59, 59, 999);
+            await storage.setKv(
+              dailyBranchKey(activeSess),
+              JSON.stringify({ branchId: single.branch_id, dateKey: getLocalDateKey(now), expiresAt: Math.min(endOfDay.getTime(), now + MAX_BRANCH_VALIDITY_MS) })
             );
-            const todayList = mySales.filter((s) => (s.business_date || s.created_at || "").startsWith(today));
-            const monthList = mySales.filter((s) => (s.business_date || s.created_at || "").startsWith(monthPrefix));
-            setTodaySalesPaise(todayList.reduce((acc, s) => acc + (s.grand_total_paise || 0), 0));
-            setTodayOrdersCount(todayList.length);
-            setMonthSalesPaise(monthList.reduce((acc, s) => acc + (s.grand_total_paise || 0), 0));
-            setMonthOrdersCount(monthList.length);
           }
+        }
+        if (profitRes.status === "fulfilled" && profitRes.value) {
+          const rep = profitRes.value as { summary?: { net_profit_paise?: number } };
+          setTodayProfitPaise(rep.summary?.net_profit_paise ?? 0);
+        }
+        if (salesRes.status === "fulfilled") {
+          const sRes = salesRes.value as { sales?: { cashier_id?: string; status?: string; business_date?: string; created_at?: string; grand_total_paise?: number }[] };
+          const uid = activeSess.user_id;
+          const activeSales = (sRes.sales || []).filter(
+            (s) => s.status !== "VOIDED" && s.status !== "FULL_RETURN" && (canProfit || !uid || s.cashier_id === uid)
+          );
+          const todayList = activeSales.filter((s) => (s.business_date || s.created_at || "").startsWith(today));
+          const monthList = activeSales.filter((s) => (s.business_date || s.created_at || "").startsWith(monthPrefix));
+          setTodaySalesPaise(todayList.reduce((acc, s) => acc + (s.grand_total_paise || 0), 0));
+          setTodayOrdersCount(todayList.length);
+          setMonthSalesPaise(monthList.reduce((acc, s) => acc + (s.grand_total_paise || 0), 0));
+          setMonthOrdersCount(monthList.length);
         }
         if (flushed.remaining > 0) {
           setSyncStatus(`Offline mode: ${flushed.remaining} queued item(s) waiting to sync.`);
@@ -452,6 +466,26 @@ export default function App() {
     await executeSignOutReset();
   }
 
+  useEffect(() => {
+    const sub = AppState.addEventListener("change", (nextState) => {
+      if (nextState === "active" && session?.access_token && session.role_name !== "CUSTOMER") {
+        void syncWithClient(api, session);
+      }
+    });
+    return () => sub.remove();
+  }, [api, session, syncWithClient]);
+
+  useEffect(() => {
+    const sub = BackHandler.addEventListener("hardwareBackPress", () => {
+      if (tab !== "HOME") {
+        setTab("HOME");
+        return true;
+      }
+      return false;
+    });
+    return () => sub.remove();
+  }, [tab]);
+
   if (!booted) {
     return (
       <SafeAreaView style={{ flex: 1, justifyContent: "center", alignItems: "center" }}>
@@ -481,6 +515,11 @@ export default function App() {
   const canOrders = hasPermission(perms, "sales:invoice:read");
   const canKhata = hasPermission(perms, "khatabook:customer:read");
   const canStock = hasPermission(perms, "inventory:item:create") || hasPermission(perms, "inventory:stock:adjust");
+  const canReports =
+    hasPermission(perms, "reports:sales:read") ||
+    hasPermission(perms, "reports:profit:read") ||
+    hasPermission(perms, "expenses:entry:read") ||
+    hasPermission(perms, "tenant:admin:manage");
   const canAdmin = hasPermission(perms, "tenant:admin:manage");
   const activeWs = session.workspaces?.find((w) => w.tenant_id === session.tenant_id);
   const allowedBranchIds = activeWs?.branch_ids || ["*"];
@@ -496,20 +535,10 @@ export default function App() {
     ...(canOrders ? [{ key: "SALES" as const, icon: "📄", label: "Bills" }] : []),
     ...(canKhata ? [{ key: "KHATA" as const, icon: "📒", label: "Khata" }] : []),
     ...(canStock ? [{ key: "STOCK" as const, icon: "🏷", label: "Stock" }] : []),
+    ...(canReports ? [{ key: "REPORTS" as const, icon: "📊", label: "Reports" }] : []),
     ...(canAdmin ? [{ key: "ADMIN" as const, icon: "⚙", label: "Admin" }] : []),
     { key: "CONFLICTS", icon: "⚠", label: conflicts.length > 0 ? `Sync(${conflicts.length})` : "Sync" }
   ];
-
-  useEffect(() => {
-    const sub = BackHandler.addEventListener("hardwareBackPress", () => {
-      if (tab !== "HOME") {
-        setTab("HOME");
-        return true;
-      }
-      return false;
-    });
-    return () => sub.remove();
-  }, [tab]);
 
   return (
     <MobileErrorBoundary>
@@ -521,6 +550,7 @@ export default function App() {
             branding={branding}
             userRole={session.role_name}
             canSeeProfit={hasPermission(perms, "reports:profit:read")}
+            canViewReports={canReports}
             canManageOrders={canOrders}
             canManageInventory={canStock}
             canManageAdmin={canAdmin}
@@ -617,6 +647,17 @@ export default function App() {
             items={items}
             branches={branches}
             onSynced={syncNow}
+          />
+        )}
+        {tab === "REPORTS" && (
+          <ReportsScreen
+            api={api}
+            branding={branding}
+            canCloseEod={hasPermission(perms, "reports:eod:close") || canAdmin}
+            canCreateExpense={hasPermission(perms, "expenses:entry:create") || canAdmin}
+            onChanged={() => {
+              void syncNow();
+            }}
           />
         )}
         {tab === "ADMIN" && (

@@ -38,6 +38,9 @@ export function KhatabookScreen({
   const [localId, setLocalId] = useState(customers[0]?.customer_id ?? "");
   const [showCustomerModal, setShowCustomerModal] = useState(false);
   const [mode, setMode] = useState<"GOT" | "GAVE">("GOT");
+  const [payMode, setPayMode] = useState<"CASH" | "UPI" | "BANK_TRANSFER">("CASH");
+  const [searchQ, setSearchQ] = useState("");
+  const [dueOnly, setDueOnly] = useState(false);
   const [amountRs, setAmountRs] = useState("");
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
@@ -92,7 +95,7 @@ export function KhatabookScreen({
           direction: isGot ? "CREDIT" : "DEBIT",
           source_type: isGot ? "PAYMENT_GOT" : "MANUAL_GAVE",
           amount_paise: amountPaise,
-          payment_mode: isGot ? "CASH" : undefined,
+          payment_mode: isGot ? payMode : undefined,
           notes: note.trim() || (isGot ? "Mobile Payment Collection" : "Mobile Khata Udhaar")
         },
         key
@@ -165,6 +168,31 @@ export function KhatabookScreen({
             <Text style={{ color: mode === "GAVE" ? "#FFF" : "#1E293B", fontWeight: "700" }}>You Gave (+Udhaar)</Text>
           </TouchableOpacity>
         </View>
+        {selectedCustomer && mode === "GOT" && selectedCustomer.current_balance_paise > 0 && (
+          <TouchableOpacity
+            onPress={() => setAmountRs((selectedCustomer.current_balance_paise / 100).toFixed(2))}
+            style={{ backgroundColor: "#F0FDFA", borderWidth: 1, borderColor: theme.primary, padding: 8, borderRadius: 6, marginBottom: 8, alignItems: "center" }}
+          >
+            <Text style={{ color: theme.primary, fontSize: 12, fontWeight: "700" }}>
+              1-Tap Settle Full Due ({formatPaiseINR(selectedCustomer.current_balance_paise)})
+            </Text>
+          </TouchableOpacity>
+        )}
+        {mode === "GOT" && (
+          <View style={{ flexDirection: "row", gap: 6, marginBottom: 8 }}>
+            {(["CASH", "UPI", "BANK_TRANSFER"] as const).map((pm) => (
+              <TouchableOpacity
+                key={pm}
+                onPress={() => setPayMode(pm)}
+                style={{ flex: 1, paddingVertical: 6, borderRadius: 6, alignItems: "center", backgroundColor: payMode === pm ? theme.secondary : "#F1F5F9" }}
+              >
+                <Text style={{ color: payMode === pm ? "#FFF" : "#334155", fontSize: 11, fontWeight: "700" }}>
+                  {pm === "BANK_TRANSFER" ? "BANK" : pm}
+                </Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+        )}
         <TextInput
           value={amountRs}
           onChangeText={setAmountRs}
@@ -189,7 +217,28 @@ export function KhatabookScreen({
         </TouchableOpacity>
       </View>
 
-      {customers.map((c) => (
+      <View style={{ flexDirection: "row", gap: 8, marginBottom: 8 }}>
+        <TextInput
+          value={searchQ}
+          onChangeText={setSearchQ}
+          placeholder="Filter customers by name or phone..."
+          style={{ flex: 1, backgroundColor: "#FFF", borderWidth: 1, borderColor: "#E2E8F0", padding: 8, borderRadius: 6 }}
+        />
+        <TouchableOpacity
+          onPress={() => setDueOnly((v) => !v)}
+          style={{ paddingHorizontal: 10, justifyContent: "center", borderRadius: 6, backgroundColor: dueOnly ? "#DC2626" : "#E2E8F0" }}
+        >
+          <Text style={{ color: dueOnly ? "#FFF" : "#1E293B", fontSize: 11, fontWeight: "700" }}>Due &gt; 0</Text>
+        </TouchableOpacity>
+      </View>
+
+      {customers
+        .filter((c) => {
+          if (dueOnly && c.current_balance_paise <= 0) return false;
+          const q = searchQ.trim().toLowerCase();
+          return !q || c.name.toLowerCase().includes(q) || (c.phone || "").toLowerCase().includes(q);
+        })
+        .map((c) => (
         <TouchableOpacity
           key={c.customer_id}
           onPress={() => setSelectedId(c.customer_id)}

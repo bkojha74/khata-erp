@@ -86,7 +86,7 @@ export default function StoreOrdersPage() {
     }
   }
 
-  async function generateInvoice(ord: CustomerOrder) {
+  async function generateInvoice(ord: CustomerOrder, markDelivered = false) {
     setBusyId(ord.order_id);
     setMsg("");
     try {
@@ -97,12 +97,19 @@ export default function StoreOrdersPage() {
         {
           extra_discount_paise: discPaise,
           discount_notes: (discNote[ord.order_id] || "").trim() || undefined,
-          payment_mode: chosenMode
+          payment_mode: chosenMode,
+          mark_delivered: markDelivered
         },
         generateIdempotencyKey("oinv")
       );
-      setMsg(`Generated invoice ${res.invoice.invoice_number} (${formatPaiseINR(res.invoice.grand_total_paise)}) for ${ord.order_number}.`);
-      setReceiptModal({ order: res.order, invoice: res.invoice });
+      setMsg(
+        markDelivered
+          ? `Invoiced (${res.invoice.invoice_number}) & completed order ${ord.order_number} (${formatPaiseINR(res.invoice.grand_total_paise)}).`
+          : `Generated invoice ${res.invoice.invoice_number} (${formatPaiseINR(res.invoice.grand_total_paise)}) for ${ord.order_number}.`
+      );
+      if (!markDelivered) {
+        setReceiptModal({ order: res.order, invoice: res.invoice });
+      }
       window.dispatchEvent(new Event("khata:sales-updated"));
       void load();
     } catch (err) {
@@ -408,9 +415,20 @@ export default function StoreOrdersPage() {
                         </button>
                       )}
                       {!ord.invoice_id && (
-                        <button type="button" className="kh-btn" disabled={isBusy} onClick={() => void generateInvoice(ord)}>
-                          Apply Offer &amp; Generate GST Invoice
-                        </button>
+                        <>
+                          <button
+                            type="button"
+                            className="kh-btn"
+                            style={{ background: "#15803D" }}
+                            disabled={isBusy}
+                            onClick={() => void generateInvoice(ord, true)}
+                          >
+                            {isPickup ? "1-Click Invoice & Mark Picked Up" : "1-Click Invoice & Mark Delivered"}
+                          </button>
+                          <button type="button" className="kh-btn kh-btn-secondary" disabled={isBusy} onClick={() => void generateInvoice(ord, false)}>
+                            Apply Offer &amp; Generate GST Invoice
+                          </button>
+                        </>
                       )}
                       {ord.invoice_id && ord.status === "INVOICED" && (
                         <button

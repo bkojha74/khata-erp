@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { formatPaiseINR, generateIdempotencyKey, type CashShift } from "@khata/shared-types";
 import type { ErpApiClient } from "@khata/api-client";
 
@@ -16,10 +16,18 @@ export function CashShiftBar({
   onMessage: (msg: string) => void;
 }) {
   const [openingFloat, setOpeningFloat] = useState("1000");
-  const [countedCash, setCountedCash] = useState("0");
+  const [countedCash, setCountedCash] = useState("");
   const [busy, setBusy] = useState(false);
 
   const openShift = shifts.find((s) => s.status === "OPEN");
+
+  useEffect(() => {
+    if (openShift) {
+      setCountedCash(((openShift.expected_cash_paise || 0) / 100).toFixed(2));
+    } else {
+      setCountedCash("");
+    }
+  }, [openShift?.shift_id, openShift?.expected_cash_paise]);
 
   async function handleOpenShift() {
     const val = Number(openingFloat);

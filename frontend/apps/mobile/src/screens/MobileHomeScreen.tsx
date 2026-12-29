@@ -3,12 +3,13 @@ import { ScrollView, Text, TouchableOpacity, View } from "react-native";
 import { formatPaiseINR, type Branch, type TenantBranding, type WorkspaceMembership } from "@khata/shared-types";
 import { buildThemeTokens } from "@khata/theme-tokens";
 
-export type MobileTab = "HOME" | "POS" | "ORDERS" | "SALES" | "KHATA" | "STOCK" | "ADMIN" | "CONFLICTS";
+export type MobileTab = "HOME" | "POS" | "ORDERS" | "SALES" | "KHATA" | "STOCK" | "REPORTS" | "ADMIN" | "CONFLICTS";
 
 export interface MobileHomeProps {
   branding: TenantBranding;
   userRole?: string;
   canSeeProfit?: boolean;
+  canViewReports?: boolean;
   canManageOrders?: boolean;
   canManageInventory?: boolean;
   canManageAdmin?: boolean;
@@ -38,6 +39,7 @@ export function MobileHomeScreen({
   branding,
   userRole,
   canSeeProfit = true,
+  canViewReports = false,
   canManageOrders = false,
   canManageInventory = false,
   canManageAdmin = false,
@@ -155,26 +157,46 @@ export function MobileHomeScreen({
       )}
 
       {canSeeProfit ? (
-        <View style={{ backgroundColor: "#FFFFFF", padding: 16, borderRadius: 12, marginBottom: 14 }}>
-          <Text style={{ color: theme.textPrimary, fontSize: 14 }}>Today&apos;s Net Profit</Text>
-          <Text style={{ color: theme.primary, fontSize: 24, fontWeight: "700" }}>{formatPaiseINR(todayProfitPaise)}</Text>
+        <View style={{ flexDirection: "row", gap: 10, marginBottom: 14 }}>
+          <TouchableOpacity
+            onPress={() => onNavigate?.("REPORTS")}
+            style={{ flex: 1, backgroundColor: "#FFFFFF", padding: 14, borderRadius: 12 }}
+          >
+            <Text style={{ color: "#64748B", fontSize: 12, fontWeight: "600" }}>Today&apos;s Net Profit</Text>
+            <Text style={{ color: theme.primary, fontSize: 20, fontWeight: "700", marginTop: 4 }}>{formatPaiseINR(todayProfitPaise)}</Text>
+            <Text style={{ color: theme.primary, fontSize: 11, marginTop: 2 }}>Tap for GST &amp; EOD →</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            onPress={() => onNavigate?.("SALES")}
+            style={{ flex: 1, backgroundColor: "#FFFFFF", padding: 14, borderRadius: 12 }}
+          >
+            <Text style={{ color: "#64748B", fontSize: 12, fontWeight: "600" }}>Today&apos;s Sales</Text>
+            <Text style={{ color: theme.secondary, fontSize: 20, fontWeight: "700", marginTop: 4 }}>{formatPaiseINR(todaySalesPaise)}</Text>
+            <Text style={{ color: "#15803D", fontSize: 11, marginTop: 2 }}>{todayOrdersCount} invoice(s) today</Text>
+          </TouchableOpacity>
         </View>
       ) : (
         <View style={{ flexDirection: "row", gap: 10, marginBottom: 14 }}>
-          <View style={{ flex: 1, backgroundColor: "#FFFFFF", padding: 14, borderRadius: 12 }}>
+          <TouchableOpacity
+            onPress={() => onNavigate?.("SALES")}
+            style={{ flex: 1, backgroundColor: "#FFFFFF", padding: 14, borderRadius: 12 }}
+          >
             <Text style={{ color: "#64748B", fontSize: 12, fontWeight: "600" }}>My Today&apos;s Sales</Text>
             <Text style={{ color: theme.primary, fontSize: 20, fontWeight: "700", marginTop: 4 }}>
               {formatPaiseINR(todaySalesPaise)}
             </Text>
             <Text style={{ color: "#15803D", fontSize: 11, marginTop: 2 }}>{todayOrdersCount} order(s) today</Text>
-          </View>
-          <View style={{ flex: 1, backgroundColor: "#FFFFFF", padding: 14, borderRadius: 12 }}>
+          </TouchableOpacity>
+          <TouchableOpacity
+            onPress={() => onNavigate?.("SALES")}
+            style={{ flex: 1, backgroundColor: "#FFFFFF", padding: 14, borderRadius: 12 }}
+          >
             <Text style={{ color: "#64748B", fontSize: 12, fontWeight: "600" }}>This Month&apos;s Sales</Text>
             <Text style={{ color: theme.secondary, fontSize: 20, fontWeight: "700", marginTop: 4 }}>
               {formatPaiseINR(monthSalesPaise)}
             </Text>
             <Text style={{ color: "#64748B", fontSize: 11, marginTop: 2 }}>{monthOrdersCount} order(s) month</Text>
-          </View>
+          </TouchableOpacity>
         </View>
       )}
 
@@ -236,6 +258,14 @@ export function MobileHomeScreen({
               style={{ minWidth: "47%", flex: 1, backgroundColor: "#0369A1", padding: 12, borderRadius: 8, alignItems: "center" }}
             >
               <Text style={{ color: "#FFFFFF", fontWeight: "600" }}>Inventory / Stock</Text>
+            </TouchableOpacity>
+          )}
+          {canViewReports && (
+            <TouchableOpacity
+              onPress={() => onNavigate("REPORTS")}
+              style={{ minWidth: "47%", flex: 1, backgroundColor: "#047857", padding: 12, borderRadius: 8, alignItems: "center" }}
+            >
+              <Text style={{ color: "#FFFFFF", fontWeight: "600" }}>Reports, GST &amp; EOD</Text>
             </TouchableOpacity>
           )}
           {canManageAdmin && (

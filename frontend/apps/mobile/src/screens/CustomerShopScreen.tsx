@@ -344,46 +344,46 @@ export function CustomerShopScreen({
               </TouchableOpacity>
             </View>
 
-            {shops.map((shop) => {
-              const selected = selectedShop?.tenant_id === shop.tenant_id;
-              const shopImg = shop.shop_image_url || shop.logo_light_url;
-              return (
-                <TouchableOpacity
-                  key={shop.tenant_id}
-                  onPress={() => void selectShop(shop)}
-                  style={{
-                    backgroundColor: selected ? "#F0FDFA" : "#FFF",
-                    padding: 12,
-                    borderRadius: 10,
-                    borderWidth: 1.5,
-                    borderColor: selected ? "#0F766E" : "#E2E8F0",
-                    gap: 6
-                  }}
-                >
-                  {shopImg ? (
-                    <Image
-                      source={{ uri: shopImg }}
-                      style={{ width: "100%", height: 110, borderRadius: 8, backgroundColor: "#F1F5F9" }}
-                      resizeMode="cover"
-                    />
-                  ) : null}
-                  <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
-                    <Text style={{ fontSize: 16, fontWeight: "700", color: "#0F172A" }}>{shop.company_name}</Text>
-                    <Text style={{ fontSize: 11, fontWeight: "700", color: shop.locality_match === "EXACT_PIN" ? "#15803D" : "#0369A1" }}>
-                      {shop.locality_match === "EXACT_PIN"
-                        ? "In Your PIN"
-                        : shop.locality_match === "SAME_PIN_PREFIX"
-                          ? "Nearby Area"
-                          : "Open Shop"}
+            {!selectedShop &&
+              shops.map((shop) => {
+                const shopImg = shop.shop_image_url || shop.logo_light_url;
+                return (
+                  <TouchableOpacity
+                    key={shop.tenant_id}
+                    onPress={() => void selectShop(shop)}
+                    style={{
+                      backgroundColor: "#FFF",
+                      padding: 12,
+                      borderRadius: 10,
+                      borderWidth: 1.5,
+                      borderColor: "#E2E8F0",
+                      gap: 6
+                    }}
+                  >
+                    {shopImg ? (
+                      <Image
+                        source={{ uri: shopImg }}
+                        style={{ width: "100%", height: 110, borderRadius: 8, backgroundColor: "#F1F5F9" }}
+                        resizeMode="cover"
+                      />
+                    ) : null}
+                    <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
+                      <Text style={{ fontSize: 16, fontWeight: "700", color: "#0F172A" }}>{shop.company_name}</Text>
+                      <Text style={{ fontSize: 11, fontWeight: "700", color: shop.locality_match === "EXACT_PIN" ? "#15803D" : "#0369A1" }}>
+                        {shop.locality_match === "EXACT_PIN"
+                          ? "In Your PIN"
+                          : shop.locality_match === "SAME_PIN_PREFIX"
+                            ? "Nearby Area"
+                            : "Open Shop"}
+                      </Text>
+                    </View>
+                    <Text style={{ fontSize: 12, color: "#64748B", marginTop: 2 }}>
+                      {shop.address || `State ${shop.state_code}`}
+                      {shop.postal_code ? ` • PIN ${shop.postal_code}` : ""}
                     </Text>
-                  </View>
-                  <Text style={{ fontSize: 12, color: "#64748B", marginTop: 2 }}>
-                    {shop.address || `State ${shop.state_code}`}
-                    {shop.postal_code ? ` • PIN ${shop.postal_code}` : ""}
-                  </Text>
-                </TouchableOpacity>
-              );
-            })}
+                  </TouchableOpacity>
+                );
+              })}
 
             {shops.length === 0 && !busy && (
               <View style={{ backgroundColor: "#FFF", padding: 14, borderRadius: 10 }}>
@@ -395,9 +395,20 @@ export function CustomerShopScreen({
 
             {selectedShop && (
               <View style={{ backgroundColor: "#FFF", padding: 12, borderRadius: 10, gap: 10, borderWidth: 1, borderColor: "#CBD5E1" }}>
-                <Text style={{ fontSize: 16, fontWeight: "700", color: "#0F172A" }}>
-                  {selectedShop.company_name} — Available Items
-                </Text>
+                <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                  <Text style={{ fontSize: 16, fontWeight: "700", color: "#0F172A", flex: 1 }}>
+                    {selectedShop.company_name} — Available Items
+                  </Text>
+                  <TouchableOpacity
+                    onPress={() => {
+                      setSelectedShop(null);
+                      setCart([]);
+                    }}
+                    style={{ backgroundColor: "#E2E8F0", paddingHorizontal: 10, paddingVertical: 6, borderRadius: 6 }}
+                  >
+                    <Text style={{ fontSize: 11, fontWeight: "700", color: "#1E293B" }}>← All Shops</Text>
+                  </TouchableOpacity>
+                </View>
                 <TextInput
                   value={itemFilter}
                   onChangeText={setItemFilter}

@@ -393,7 +393,7 @@ export function CashierWorkspace() {
     if (!code) return;
     const localExact = items.find(
       (it) => (it.barcode || "").toLowerCase() === code.toLowerCase() || it.sku.toLowerCase() === code.toLowerCase()
-    );
+    ) ?? (filteredCatalog.length === 1 ? filteredCatalog[0] : undefined);
     if (localExact) {
       addItemToCart(localExact);
       setQuery("");
@@ -514,13 +514,16 @@ export function CashierWorkspace() {
       if (e.key === "F2") {
         e.preventDefault();
         searchRef.current?.focus();
+      } else if (e.key === "F9" && !showPayModal && cart.length > 0) {
+        e.preventDefault();
+        openCheckoutModal();
       } else if (e.key === "Escape") {
         setActivePopup(null);
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
+  }, [showPayModal, cart.length, openCheckoutModal]);
 
   // SVG chart scaling
   const svgW = 460;
@@ -757,7 +760,27 @@ export function CashierWorkspace() {
                       >
                         -
                       </button>{" "}
-                      <span style={{ padding: "0 4px", fontWeight: 600 }}>{formatMilliQty(c.qtyMilli, c.item.uom)}</span>{" "}
+                      <input
+                        type="number"
+                        step="0.001"
+                        min="0.001"
+                        aria-label={`Quantity for ${c.item.name}`}
+                        className="kh-input"
+                        style={{ width: 64, padding: "3px 6px", textAlign: "center", display: "inline-block" }}
+                        value={Number((c.qtyMilli / 1000).toFixed(3))}
+                        onChange={(e) => {
+                          const parsed = Number(e.target.value);
+                          if (!Number.isFinite(parsed) || parsed <= 0) return;
+                          const nextQty = Math.max(1, Math.round(parsed * 1000));
+                          setCart((prev) =>
+                            prev.map((row, i) =>
+                              i === idx
+                                ? { ...row, qtyMilli: nextQty, discountPaise: computeItemOfferDiscountPaise(row.item, nextQty) }
+                                : row
+                            )
+                          );
+                        }}
+                      />{" "}
                       <button
                         type="button"
                         className="kh-btn kh-btn-secondary"
@@ -1260,7 +1283,19 @@ export function CashierWorkspace() {
             <div style={{ display: "grid", gap: 10 }}>
               <div>
                 <label style={{ fontSize: 11, fontWeight: 600 }}>Customer *</label>
-                <select className="kh-select" value={payCustId} onChange={(e) => setPayCustId(e.target.value)} required>
+                <select
+                  className="kh-select"
+                  value={payCustId}
+                  onChange={(e) => {
+                    const id = e.target.value;
+                    setPayCustId(id);
+                    const found = customers.find((c) => c.customer_id === id);
+                    if (found && found.current_balance_paise > 0) {
+                      setPayAmountRs((found.current_balance_paise / 100).toFixed(2));
+                    }
+                  }}
+                  required
+                >
                   <option value="">Select customer</option>
                   {customers.map((c) => (
                     <option key={c.customer_id} value={c.customer_id}>

@@ -105,7 +105,13 @@ export default function LoginPage() {
         try {
           const brRes = await authedClient.listBranches();
           const available = filterPermittedBranches(brRes.branches || [], sess);
-          if (available.length > 0) {
+          if (available.length === 1) {
+            writeDailyBranchLock(sess, available[0]);
+            setSession({ ...sess, branch_id: available[0].branch_id });
+            router.push("/");
+            return;
+          }
+          if (available.length > 1) {
             setPendingCashierSession(sess);
             setBranchChoices(available);
             setChosenBranchId(available[0].branch_id);

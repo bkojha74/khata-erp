@@ -100,7 +100,9 @@ gcloud services enable `
   cloudkms.googleapis.com `
   secretmanager.googleapis.com `
   storage.googleapis.com `
-  cloudtrace.googleapis.com
+  cloudtrace.googleapis.com `
+  monitoring.googleapis.com `
+  artifactregistry.googleapis.com
 ```
 
 ---
@@ -114,12 +116,14 @@ gcloud services enable `
    - Defaults to `false` across all 9 Cloud Run services so `terraform destroy` can cleanly tear down staging. Set `-var='enable_deletion_protection=true'` in production.
 3. **Cloud Armor WAF Quota (`enable_cloud_armor`):**
    - Free Trial GCP projects often have `SECURITY_POLICY_CEVAL_RULES = 0`, which rejects Cloud Armor WAF/CEL rules during `apply`. `enable_cloud_armor` defaults to `false` for staging; set `-var='enable_cloud_armor=true'` once your production project has Cloud Armor quota enabled.
-4. **Admin MFA Flag (`infra/terraform/cloudrun.tf`):**
-   - `iam-service` sets `REQUIRE_ADMIN_MFA = "false"` by default for initial bootstrap.
-   - Enable `REQUIRE_ADMIN_MFA = "true"` after enrolling TOTP MFA via `/admin` → **Account TOTP 2FA Security**.
-5. **MongoDB Atlas Cluster & Network Access:**
+4. **Admin MFA Flag (`var.require_admin_mfa`):**
+   - `iam-service` reads `REQUIRE_ADMIN_MFA = tostring(var.require_admin_mfa)` (`false` default for initial bootstrap; set `-var='require_admin_mfa=true'` for production after enrolling TOTP MFA via `/admin` → **Account TOTP 2FA Security**).
+5. **Production CORS & Encryption Keys:**
+   - `var.allowed_origins` defaults to `"*"`, which is **rejected** under `ENV=production` by `TrustedCORSMiddlewareWithEnv`. Always pass explicit comma-separated origins via `-var="allowed_origins=http://$EDGE_IP"` (or `https://your-domain`).
+   - `HMAC_BLIND_INDEX_KEY` is **mandatory** in `ENV=production` (`>=32` chars). Optionally wire dedicated `DATA_ENCRYPTION_KEY`, `PUBSUB_VERIFICATION_TOKEN`, `LOG_LEVEL`, and `enable_monitoring_alerts = true` (`infra/terraform/monitoring.tf`) via `-var='data_encryption_key_secret=...'`, `-var='pubsub_verification_token_secret=...'`, `-var='enable_monitoring_alerts=true'`, and `-var='alert_notification_email=ops@...'`.
+6. **MongoDB Atlas Cluster & Network Access:**
    - Confirm your Atlas cluster is **ACTIVE** (not paused) and temporarily allow `0.0.0.0/0` under **Security → Network Access** when `atlas_psc_service_attachment = ""` (Cloud Run routes outbound traffic via VPC `ALL_TRAFFIC` + Cloud NAT).
-6. **Billing Verification Banner:**
+7. **Billing Verification Banner:**
    - If **Billing → Overview** shows *"To avoid losing access to Google Cloud services, an administrator must verify this account"*, click **Verify account** so Free Trial services are not suspended.
 
 ---
@@ -228,8 +232,9 @@ terraform "-chdir=infra/terraform" apply `
 After `apply` completes, wait **3–6 minutes** for Google Global External Application Load Balancer edge propagation, then verify:
 
 ```powershell
-# Gateway health check (expected: {"status":"ok","service":"gateway-bff"})
+# Gateway health & readiness checks (Cloud Run liveness probe monitors /readyz; startup checks /healthz)
 curl.exe -s "http://$EDGE_IP/healthz"
+curl.exe -s "http://$EDGE_IP/readyz"
 
 # Internal service routing check (expected: JSON {"code":"NOT_FOUND",...}, NOT HTML)
 curl.exe -i "http://$EDGE_IP/api/v1/tenants/resolve?code=test"
@@ -238,7 +243,7 @@ curl.exe -i "http://$EDGE_IP/api/v1/tenants/resolve?code=test"
 curl.exe -I "http://$EDGE_IP/"
 ```
 
-Then run the browser QA suite in [staging_ui_tester_guide.md](./staging_ui_tester_guide.md) against `http://$EDGE_IP` *(and on `@khata/mobile`, set **Gateway API URL** on the Sign In screen to `http://$EDGE_IP` to test mobile against GCP staging)*.
+Then run the browser QA suite in [staging_ui_tester_guide.md](./staging_ui_tester_guide.md) against `http://$EDGE_IP` *(and on `@khata/mobile`, tap the **Onboard Business** tab to set **Gateway API URL** to `http://$EDGE_IP`, then switch back to **Sign In** to test mobile against GCP staging)*.
 
 ---
 

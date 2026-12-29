@@ -97,7 +97,12 @@ export function CustomerPickerModal({
             </Text>
             <TextInput
               value={search}
-              onChangeText={setSearch}
+              onChangeText={(txt) => {
+                setSearch(txt);
+                const t = txt.trim();
+                if (/^\d{3,}$/.test(t) && !phone) setPhone(t);
+                else if (t && !/^\d+$/.test(t) && !name) setName(t);
+              }}
               placeholder="Search by customer name or phone..."
               style={{ borderWidth: 1, borderColor: "#CBD5E1", borderRadius: 8, padding: 8, marginBottom: 8 }}
             />

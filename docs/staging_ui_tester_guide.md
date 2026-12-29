@@ -1,8 +1,8 @@
 # Khata-ERP — End-to-End UI Tester Guide (Local & GCP Staging)
 
 **Target URL:**
-- **Local Development:** Web UI `http://localhost:3000` | Gateway Health `http://localhost:8080/healthz`
-- **GCP Staging:** Web UI `http://<EDGE_IP>` | Gateway Health `http://<EDGE_IP>/healthz` (expected: `{"status":"ok","service":"gateway-bff"}`)
+- **Local Development:** Web UI `http://localhost:3000` | Gateway Probes `http://localhost:8080/healthz`, `/readyz`, `/metrics`
+- **GCP Staging:** Web UI `http://<EDGE_IP>` | Gateway Probes `http://<EDGE_IP>/healthz`, `/readyz`, `/metrics` (Cloud Run liveness probe checks `/readyz`)
 
 **Audience:** QA Testers, Product Owners, Operations Reviewers
 
@@ -39,7 +39,7 @@
 3. Fill in sample test data (use a unique email/phone if re-testing):
    - **Business / Store Name:** `Anu Fashion Mart`
    - **State:** `27`
-   - **Local ZIP / PIN Code:** `400001` *(auto-filled or entered)*
+   - **Local ZIP / PIN Code:** `400001` *(entered manually, via 6-digit PIN lookup, or opt-in **Auto-Fill Location** button)*
    - **Shop / Office Photo:** *(optional upload to CDN via `/api/v1/auth/onboard-media`)*
    - **GSTIN:** *(optional, e.g. leave blank or enter valid 15-char GSTIN)*
    - **GST Regime:** `REGULAR`
@@ -76,10 +76,10 @@
 **Goal:** Verify white-label theme, multi-branch setup, and tax/inventory policies persist.
 
 1. Open **Company & Users** (`/admin`) from the sidebar.
-2. Under **White-Label Theme & Branding**, change Company Name or Primary Hex if desired and click **Save Theme**.
-3. Under **Branches**, add a second branch (e.g., Name: `Warehouse Branch`, State: `27`) and click **Add**.
+2. Open the **Business & Tax Settings** tab, expand the **White-Label Theme & Branding** collapsible card, change Company Name or Primary Hex if desired, and click **Save Theme** *(or test **Revert Theme Snapshot** if needed)*.
+3. Open the **Plan & Branches** tab, add a second branch (e.g., Name: `Warehouse Branch`, State: `27`), and click **Add Branch**.
    - Confirm the branch switcher dropdown at the top-left of the sidebar now lists both branches.
-4. Under **Tax Profile & Operational Settings**, verify GST Regime, Legal Business Name, Negative Stock policy, and Refund Precedence, then click **Save Tax & Policy Settings**.
+4. Return to **Business & Tax Settings**, expand **Tax Profile & Operational Settings**, verify GST Regime, Legal Business Name, Negative Stock policy, and Refund Precedence, then click **Save Tax & Policy Settings**.
 
 **Expected Result:**
 - Confirmation banner displays after each save.
@@ -164,7 +164,7 @@
    - **Cash:** `400` Rs
    - **Credit (Khata):** remaining balance (`650` Rs if 5% GST exclusive on `1000` = `1050` total)
    - Make sure customer `Rahul Traders` is selected for the credit portion.
-9. Click Checkout / Complete Sale.
+9. Click **Finalize & Issue GST Invoice (F9)**.
 
 **Expected Result:**
 - Toast/notice shows the created Invoice number and **Print Receipt** button works.
@@ -203,40 +203,44 @@
 
 ---
 
-### TC-09: Accountant / Admin Login — Daily Close (EOD), Profit & Exports
-**Goal:** Verify `ACCOUNTANT` / `TENANT_ADMIN` reporting, expenses, GSTR summary, EOD seal, and file exports.
+### TC-09: Accountant / Admin Login — Daily Close (EOD), Profit & Monthly GST Exports
+**Goal:** Verify `ACCOUNTANT` / `TENANT_ADMIN` reporting, expenses, GSTR-1 / GSTR-3B Monthly GST liability & ITC, EOD seal, and CSV/PDF/XLSX exports.
 
 1. Sign out and sign in as **`admin@anufashion.in`** / **`AdminPass#1`** (or `accounts@anufashion.in` for read-only verification).
 2. Open **Daily Close & Reports** (`/reports`).
-3. Verify **Profit & Cash Basis Breakdown** tabs (`payment`, `item`, `category`, `cashier`) and **GSTR-1 / 3B Rate Summary** reflect today's sales.
-4. Under **Operating Expenses**, record a test expense (e.g., `UTILITIES`, `Electricity Bill`, `200` Rs) — *(perform as `TENANT_ADMIN` since `ACCOUNTANT` is read-only)*.
-5. Click **Physical Stock Count**, review closing quantities, and click **Seal Daily EOD**.
-6. Click **Export CSV**, **Export PDF**, and **Export XLSX**.
+3. Verify **Profit & Cash Basis Breakdown** tabs (`payment`, `item`, `category`, `cashier`) and **GSTR-1 Rate Summary** reflect today's sales.
+4. Under **Monthly GST Return & Tax Payable (GSTR-3B Summary)**, pick the current month (`YYYY-MM`), verify **Output GST (Sales)** vs. **Input Tax Credit (Purchases)** and **Net GST Payable / ITC Carry-Forward**, then click **Download Monthly GST CSV**.
+5. Under **Operating Expenses**, record a test expense (e.g., `UTILITIES`, `Electricity Bill`, `200` Rs) — *(perform as `TENANT_ADMIN` since `ACCOUNTANT` is read-only)*.
+6. Click **Physical Stock Count**, review closing quantities, and click **Seal Daily EOD**.
+7. Click **EOD CSV**, **EOD PDF**, **EOD XLSX**, **GSTR CSV**, and **Profit CSV**.
 
 **Expected Result:**
 - `Closed Day EOD for YYYY-MM-DD` confirmation appears.
-- `.csv`, `.pdf`, and `.xlsx` EOD report files download cleanly.
+- Formula-safe `.csv`, `.pdf`, and `.xlsx` report files download cleanly.
 
 ---
 
-### TC-10: Verify Audit Trail & Notifications
+### TC-10: Verify Audit Trail, Payment Traceback & Notifications
 **Goal:** Confirm every sensitive action produced an unbroken hash-chained audit trail.
 
 1. Open **Audit & Traceability** (`/audit`) as `admin@anufashion.in` or `accounts@anufashion.in`.
-2. Inspect **Immutable Hash-Chain Audit Trail** — confirm entries exist for member creation, inventory updates, POS checkout, Khata entry, return, and EOD close.
-3. Click **Verify Hash Chain** and confirm integrity passes.
-4. Under **Dispatched Reminders & Notifications**, verify the Khata reminder queued in **TC-07** is listed.
+2. Inspect **Immutable Hash-Chain Audit Trail** — verify entries exist for member creation, inventory updates, POS checkout, Khata entry, return, EOD close, and any `ORDER_PAYMENT_FAILED` / `ORDER_PAYMENT_UPDATED` events (including the **Details / Failure Traceback** and **Txn / Trace** columns).
+3. Filter by `entity_type = customer_order` or click **View Audit Trace** on an order in `/orders` to verify deep-linked filtering.
+4. Click **Verify Hash Chain** and confirm integrity passes.
+5. Under **Dispatched Reminders & Notifications**, verify the Khata reminder queued in **TC-07** is listed.
 
 ---
 
-### TC-11: RBAC Negative & Suspension Tests
-**Goal:** Confirm role boundaries and token revocation actually enforce access control.
+### TC-11: RBAC Negative, Confirmation Dialog & Lockout Tests
+**Goal:** Confirm role boundaries, destructive confirmations, brute-force lockout, and token revocation enforce access control.
 
 1. **Suspended Staff Blocked:**
-   - As `admin@anufashion.in`, go to `/admin` and click **Suspend** next to `cashier@anufashion.in`.
-   - Sign out and attempt to log in as `cashier@anufashion.in` → must be rejected (`SUSPENDED` / `your workspace access is suspended; contact your Workspace Admin`).
+   - As `admin@anufashion.in`, go to `/admin` → **Team & RBAC**, click **Suspend** next to `cashier@anufashion.in`, and confirm the **`ConfirmDialog`** prompt (also verify **Revoke Sessions** requires `ConfirmDialog`).
+   - Sign out and attempt to log in as `cashier@anufashion.in` → `/login` shows `"Your workspace access is currently suspended..."` (`needs_workspace_setup` with `SUSPENDED` notice, blocking tenant workspace entry).
    - Log back in as admin and click **Activate** to restore access.
-2. **Unauthorized Route Blocked:**
+2. **Brute-Force Lockout (`429 ACCOUNT_LOCKED`):**
+   - Attempt 5 failed password logins for an account → the 6th attempt is locked for 15 minutes with `Too many failed authentication attempts; try again later`.
+3. **Unauthorized Route Blocked:**
    - Sign in as `inventory@anufashion.in` (`INVENTORY_MANAGER`) and navigate directly in the address bar to `<APP_URL>/admin`.
    - Attempting any admin fetch/mutation must fail with `403 Forbidden` from backend RBAC middleware.
 
@@ -253,13 +257,17 @@
 
 ---
 
-### TC-13: Hyperlocal Storefront (`/shop`) & Online Order Fulfillment (`/orders`)
-**Goal:** Verify a registered customer can browse PIN-matched shops, place an online/COD order, and the shop owner can discount, invoice, and deliver or fulfill pickup.
+### TC-13: Hyperlocal Storefront (`/shop`), OTP, Payment Failure Traceback & Fulfillment (`/orders`)
+**Goal:** Verify a registered customer can browse PIN-matched shops, verify their phone via OTP, place an online/COD order (including payment failure/retry tracing), and the shop owner can cancel (with `ConfirmDialog`), discount, invoice, and deliver or fulfill pickup.
 
-1. On `/login` → **Register User Only**, create a customer user (`customer@test.in`, PIN `400001`, Password `CustPass#1`).
-2. Sign in and select **Browse Nearby Shops** (`/shop`). Verify `Anu Fashion Mart` appears (`In Your PIN`).
-3. Add an item to cart, select **Doorstep Delivery** or **Pick Up at Shop**, submit order.
-4. Sign in as `admin@anufashion.in` or `cashier@anufashion.in`, open **Online Orders** (`/orders`), click **Gather Ordered Items**, apply an extra bill discount if desired, click **Apply Offer & Generate GST Invoice**, and complete delivery/pickup.
+1. On `/login` → **Register User Only** → **Customer (Shop Nearby)**, create a customer user (`customer@test.in`, PIN `400001`, Password `CustPass#1`).
+2. On `/shop`, verify `Anu Fashion Mart` appears in the responsive 3-column grid (`In Your PIN`).
+3. Add an item to cart, enter your phone number, complete first-time **Phone OTP** verification, choose **Doorstep Delivery** or **Shop Pickup**, and submit (`PAY_ONLINE` via Razorpay/Cashfree or `PAY_ON_DELIVERY`).
+   - If a test online payment fails or the checkout modal is closed early, verify **My Orders** shows the failure reason/source plus **Retry Payment** and **Verify Payment Status** buttons.
+4. Sign in as `admin@anufashion.in` or `cashier@anufashion.in`, open **Online Orders** (`/orders`):
+   - Inspect any **Payment Traceback** card (failure source, code, gateway order ID, payment ID, attempt history, and **View Audit Trace** link to `/audit`).
+   - Verify cancelling an uninvoiced order prompts with a **`ConfirmDialog`** modal.
+   - Click **Gather Ordered Items**, apply an extra bill discount if desired, click **Apply Offer & Generate GST Invoice**, and complete delivery/pickup.
 
 **Expected Result:**
 - Order generates an official GST invoice, deducts inventory, and reflects in **Sales & Returns** (`/sales`) and **Reports** (`/reports`).

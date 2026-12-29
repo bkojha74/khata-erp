@@ -13,6 +13,8 @@ export default function AuditPage() {
   const [notifNextCursor, setNotifNextCursor] = useState<string | undefined>(undefined);
   const [entityTypeFilter, setEntityTypeFilter] = useState("");
   const [txnFilter, setTxnFilter] = useState("");
+  const [debouncedTxnFilter, setDebouncedTxnFilter] = useState("");
+  const [inspectEvent, setInspectEvent] = useState<AuditEvent | null>(null);
   const [verifyMsg, setVerifyMsg] = useState("");
   const [archiveBusy, setArchiveBusy] = useState(false);
 
@@ -22,13 +24,29 @@ export default function AuditPage() {
     const et = sp.get("entity_type");
     const tx = sp.get("txn_id");
     if (et) setEntityTypeFilter(et);
-    if (tx) setTxnFilter(tx);
+    if (tx) {
+      setTxnFilter(tx);
+      setDebouncedTxnFilter(tx);
+    }
+  }, []);
+
+  useEffect(() => {
+    const t = window.setTimeout(() => setDebouncedTxnFilter(txnFilter), 300);
+    return () => window.clearTimeout(t);
+  }, [txnFilter]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setInspectEvent(null);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
   }, []);
 
   const load = useCallback(async () => {
     if (!session?.access_token) return;
     const [eRes, nRes] = await Promise.allSettled([
-      api.listAuditEvents({ entity_type: entityTypeFilter || undefined, txn_id: txnFilter || undefined, limit: 100 }),
+      api.listAuditEvents({ entity_type: entityTypeFilter || undefined, txn_id: debouncedTxnFilter || undefined, limit: 100 }),
       api.listNotifications({ limit: 100 })
     ]);
     if (eRes.status === "fulfilled") {
@@ -39,7 +57,7 @@ export default function AuditPage() {
       setNotifications(nRes.value.notifications || []);
       setNotifNextCursor(nRes.value.next_cursor);
     }
-  }, [api, session, entityTypeFilter, txnFilter]);
+  }, [api, session, entityTypeFilter, debouncedTxnFilter]);
 
   useEffect(() => {
     void load();
@@ -146,7 +164,15 @@ export default function AuditPage() {
                     {e.entity_type} / {e.entity_id}
                   </td>
                   <td style={{ fontSize: 11, maxWidth: 280, whiteSpace: "pre-wrap" }}>
-                    {detailBits.length > 0 ? detailBits.join(" • ") : `actor: ${e.actor_id}`}
+                    <div>{detailBits.length > 0 ? detailBits.join(" • ") : `actor: ${e.actor_id}`}</div>
+                    <button
+                      type="button"
+                      className="kh-btn kh-btn-secondary"
+                      style={{ marginTop: 4, padding: "2px 8px", fontSize: 10 }}
+                      onClick={() => setInspectEvent(e)}
+                    >
+                      Inspect JSON
+                    </button>
                   </td>
                   <td style={{ fontSize: 11 }}>{e.txn_id || e.trace_id}</td>
                   <td style={{ fontFamily: "monospace", fontSize: 11 }}>{e.integrity_hash.slice(0, 14)}...</td>
@@ -163,7 +189,7 @@ export default function AuditPage() {
               onClick={async () => {
                 const more = await api.listAuditEvents({
                   entity_type: entityTypeFilter || undefined,
-                  txn_id: txnFilter || undefined,
+                  txn_id: debouncedTxnFilter || undefined,
                   limit: 100,
                   cursor: eventsNextCursor
                 });
@@ -176,6 +202,45 @@ export default function AuditPage() {
           </div>
         )}
       </div>
+
+      {inspectEvent && (
+        <div className="no-print kh-modal-backdrop" onClick={() => setInspectEvent(null)}>
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Audit Event Payload Inspector"
+            className="kh-card"
+            onClick={(e) => e.stopPropagation()}
+            style={{ width: "100%", maxWidth: 640, maxHeight: "86vh", overflowY: "auto", padding: 20 }}
+          >
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
+              <h3 style={{ margin: 0 }}>{inspectEvent.action} — {inspectEvent.entity_type}</h3>
+              <button type="button" className="kh-btn kh-btn-secondary" onClick={() => setInspectEvent(null)}>
+                Close
+              </button>
+            </div>
+            <div style={{ fontSize: 12, color: "var(--brand-muted)", marginBottom: 10 }}>
+              Txn: <code>{inspectEvent.txn_id || "—"}</code> • Trace: <code>{inspectEvent.trace_id || "—"}</code> • Actor: <code>{inspectEvent.actor_id}</code>
+            </div>
+            <div style={{ display: "grid", gap: 10 }}>
+              <div>
+                <strong style={{ fontSize: 12 }}>After State / Failure Traceback</strong>
+                <pre style={{ margin: "4px 0 0", padding: 10, borderRadius: 8, background: "#0F172A", color: "#F8FAFC", fontSize: 11, overflowX: "auto" }}>
+                  {JSON.stringify(inspectEvent.after_state || {}, null, 2)}
+                </pre>
+              </div>
+              {Boolean(inspectEvent.before_state) && (
+                <div>
+                  <strong style={{ fontSize: 12 }}>Before State</strong>
+                  <pre style={{ margin: "4px 0 0", padding: 10, borderRadius: 8, background: "#F8FAFC", fontSize: 11, overflowX: "auto", border: "1px solid var(--brand-border)" }}>
+                    {JSON.stringify(inspectEvent.before_state, null, 2)}
+                  </pre>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       <div className="kh-card">
         <h3 style={{ marginTop: 0 }}>Dispatched Reminders &amp; Notifications ({notifications.length})</h3>

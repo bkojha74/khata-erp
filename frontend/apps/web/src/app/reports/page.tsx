@@ -17,10 +17,15 @@ import {
 import { ErpAppShell } from "../../components/ErpAppShell";
 import { downloadBlob, useAuth } from "../../context/AuthContext";
 
+function getLocalDateStr() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
 export default function ReportsPage() {
   const { api, session } = useAuth();
-  const [date, setDate] = useState(() => new Date().toISOString().slice(0, 10));
-  const [month, setMonth] = useState(() => new Date().toISOString().slice(0, 7));
+  const [date, setDate] = useState(() => getLocalDateStr());
+  const [month, setMonth] = useState(() => getLocalDateStr().slice(0, 7));
   const [expenses, setExpenses] = useState<Expense[]>([]);
   const [expensesNextCursor, setExpensesNextCursor] = useState<string | undefined>(undefined);
   const [gstr, setGstr] = useState<GSTRSummary | null>(null);
@@ -85,6 +90,41 @@ export default function ReportsPage() {
     }
   }
 
+  async function sealDailyEod(downloadPdfAfter = false) {
+    try {
+      const inventory_snapshot: InventoryEODLine[] = items.map((it) => {
+        const physicalMilli = Math.round(Number(closingQtyByItem[it.item_id] ?? it.current_stock_milli / 1000) * 1000);
+        return {
+          item_id: it.item_id,
+          sku: it.sku,
+          name: it.name,
+          opening_milli: it.current_stock_milli,
+          purchased_in_milli: 0,
+          sold_out_milli: 0,
+          adjusted_milli: physicalMilli - it.current_stock_milli,
+          closing_milli: physicalMilli,
+          closing_value_paise: Math.round((physicalMilli * it.wac_cost_paise) / 1000)
+        };
+      });
+      await api.closeDayEod(
+        {
+          business_date: date,
+          damage_write_off_paise: Math.round(Number(damageWriteOffRs || 0) * 100),
+          inventory_snapshot
+        },
+        generateIdempotencyKey("eod")
+      );
+      setMsg(`Closed Day EOD for ${date} (${inventory_snapshot.length} SKUs snapshotted)`);
+      setShowEodStock(false);
+      await load();
+      if (downloadPdfAfter) {
+        await handleExport("pdf");
+      }
+    } catch (err) {
+      setMsg(err instanceof Error ? err.message : "Close EOD failed");
+    }
+  }
+
   return (
     <ErpAppShell>
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 16, flexWrap: "wrap", gap: 10 }}>
@@ -93,51 +133,38 @@ export default function ReportsPage() {
           <button type="button" className="kh-btn kh-btn-secondary" onClick={() => setShowEodStock((v) => !v)}>
             {showEodStock ? "Hide Physical Stock Count" : `Physical Stock Count (${items.length})`}
           </button>
-          <button
-            className="kh-btn"
-            onClick={async () => {
-              try {
-                const inventory_snapshot: InventoryEODLine[] = items.map((it) => {
-                  const physicalMilli = Math.round(Number(closingQtyByItem[it.item_id] ?? it.current_stock_milli / 1000) * 1000);
-                  return {
-                    item_id: it.item_id,
-                    sku: it.sku,
-                    name: it.name,
-                    opening_milli: it.current_stock_milli,
-                    purchased_in_milli: 0,
-                    sold_out_milli: 0,
-                    adjusted_milli: physicalMilli - it.current_stock_milli,
-                    closing_milli: physicalMilli,
-                    closing_value_paise: Math.round((physicalMilli * it.wac_cost_paise) / 1000)
-                  };
-                });
-                await api.closeDayEod(
-                  {
-                    business_date: date,
-                    damage_write_off_paise: Math.round(Number(damageWriteOffRs || 0) * 100),
-                    inventory_snapshot
-                  },
-                  generateIdempotencyKey("eod")
-                );
-                setMsg(`Closed Day EOD for ${date} (${inventory_snapshot.length} SKUs snapshotted)`);
-                setShowEodStock(false);
-                void load();
-              } catch (err) {
-                setMsg(err instanceof Error ? err.message : "Close EOD failed");
-              }
-            }}
-          >
+          <button type="button" className="kh-btn" onClick={() => void sealDailyEod(false)}>
             Seal Daily EOD
           </button>
+          {!eodSnapshot && (
+            <button type="button" className="kh-btn" style={{ background: "#0369A1" }} onClick={() => void sealDailyEod(true)}>
+              1-Click Seal &amp; PDF
+            </button>
+          )}
         </div>
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-          <button className="kh-btn kh-btn-secondary" onClick={() => void handleExport("csv")}>
+          <button
+            className="kh-btn kh-btn-secondary"
+            disabled={!eodSnapshot}
+            title={eodSnapshot ? "Export sealed EOD CSV" : "Seal Daily EOD first to unlock EOD CSV"}
+            onClick={() => void handleExport("csv")}
+          >
             EOD CSV
           </button>
-          <button className="kh-btn kh-btn-secondary" onClick={() => void handleExport("pdf")}>
+          <button
+            className="kh-btn kh-btn-secondary"
+            disabled={!eodSnapshot}
+            title={eodSnapshot ? "Export sealed EOD PDF" : "Seal Daily EOD first to unlock EOD PDF"}
+            onClick={() => void handleExport("pdf")}
+          >
             EOD PDF
           </button>
-          <button className="kh-btn kh-btn-secondary" onClick={() => void handleExport("xlsx")}>
+          <button
+            className="kh-btn kh-btn-secondary"
+            disabled={!eodSnapshot}
+            title={eodSnapshot ? "Export sealed EOD XLSX" : "Seal Daily EOD first to unlock EOD XLSX"}
+            onClick={() => void handleExport("xlsx")}
+          >
             EOD XLSX
           </button>
           <button
@@ -536,7 +563,16 @@ export default function ReportsPage() {
             }
           }}
         >
-          <input className="kh-input" value={cat} onChange={(e) => setCat(e.target.value)} placeholder="Category" />
+          <input className="kh-input" list="expense-cats" value={cat} onChange={(e) => setCat(e.target.value)} placeholder="Category" />
+          <datalist id="expense-cats">
+            <option value="UTILITIES" />
+            <option value="RENT" />
+            <option value="WAGES" />
+            <option value="TRANSPORT" />
+            <option value="PACKAGING" />
+            <option value="TEA_SNACKS" />
+            <option value="MISC" />
+          </datalist>
           <input className="kh-input" value={desc} onChange={(e) => setDesc(e.target.value)} placeholder="Description" required />
           <input className="kh-input" type="number" step="0.01" min="0.01" value={amountRs} onChange={(e) => setAmountRs(e.target.value)} placeholder="Amount Rs" required />
           <select className="kh-select" value={expenseMode} onChange={(e) => setExpenseMode(e.target.value as "CASH_DRAWER" | "PETTY_CASH" | "BANK_UPI")}>

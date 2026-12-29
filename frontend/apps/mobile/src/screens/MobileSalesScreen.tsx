@@ -1,5 +1,5 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
-import { ScrollView, Text, TextInput, TouchableOpacity, View } from "react-native";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Alert, ScrollView, Text, TextInput, TouchableOpacity, View } from "react-native";
 import { ErpApiClient } from "@khata/api-client";
 import {
   formatMilliQty,
@@ -25,11 +25,12 @@ export function MobileSalesScreen({
   onChanged?: () => void;
 }) {
   const theme = buildThemeTokens(branding);
+  const scrollRef = useRef<ScrollView>(null);
   const [sales, setSales] = useState<SaleInvoice[]>([]);
   const [shifts, setShifts] = useState<CashShift[]>([]);
   const [searchQ, setSearchQ] = useState("");
   const [openingFloatRs, setOpeningFloatRs] = useState("1000");
-  const [countedCashRs, setCountedCashRs] = useState("0");
+  const [countedCashRs, setCountedCashRs] = useState("");
   const [retInv, setRetInv] = useState<SaleInvoice | null>(null);
   const [retType, setRetType] = useState<"PARTIAL_RETURN" | "FULL_RETURN" | "VOID">("FULL_RETURN");
   const [refundMode, setRefundMode] = useState<"CASH" | "DIGITAL" | "STORE_CREDIT">("CASH");
@@ -60,6 +61,14 @@ export function MobileSalesScreen({
   }, [load]);
 
   const openShift = shifts.find((s) => s.status === "OPEN");
+
+  useEffect(() => {
+    if (openShift) {
+      setCountedCashRs(((openShift.expected_cash_paise || 0) / 100).toFixed(2));
+    } else {
+      setCountedCashRs("");
+    }
+  }, [openShift?.shift_id, openShift?.expected_cash_paise]);
 
   async function handleOpenShift() {
     const val = Number(openingFloatRs);
@@ -109,6 +118,7 @@ export function MobileSalesScreen({
       init[l.item_id] = String(l.qty_milli / 1000);
     }
     setRetQtyByItem(init);
+    scrollRef.current?.scrollTo({ y: 0, animated: true });
   }
 
   async function submitReturn() {
@@ -155,7 +165,7 @@ export function MobileSalesScreen({
   }, [sales, searchQ]);
 
   return (
-    <ScrollView style={{ flex: 1, backgroundColor: theme.surface, padding: 14 }}>
+    <ScrollView ref={scrollRef} style={{ flex: 1, backgroundColor: theme.surface, padding: 14 }}>
       <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
         <Text style={{ fontSize: 18, fontWeight: "700", color: theme.textPrimary }}>Sales &amp; Cash Shifts</Text>
         <TouchableOpacity onPress={() => void load()} style={{ backgroundColor: "#E2E8F0", paddingHorizontal: 10, paddingVertical: 6, borderRadius: 6 }}>
@@ -191,7 +201,16 @@ export function MobileSalesScreen({
                 />
                 <TouchableOpacity
                   disabled={busy}
-                  onPress={() => void handleCloseShift()}
+                  onPress={() =>
+                    Alert.alert(
+                      "Close Cash Shift",
+                      `Close shift with counted cash ₹${countedCashRs || "0"} (Expected ${formatPaiseINR(openShift.expected_cash_paise)})?`,
+                      [
+                        { text: "Cancel", style: "cancel" },
+                        { text: "Close Shift", onPress: () => void handleCloseShift() }
+                      ]
+                    )
+                  }
                   style={{ backgroundColor: "#1E293B", paddingHorizontal: 14, borderRadius: 6, justifyContent: "center" }}
                 >
                   <Text style={{ color: "#FFF", fontWeight: "700", fontSize: 12 }}>Close Shift</Text>
@@ -279,7 +298,12 @@ export function MobileSalesScreen({
           )}
           <TouchableOpacity
             disabled={busy}
-            onPress={() => void submitReturn()}
+            onPress={() =>
+              Alert.alert(`Confirm ${retType}`, `Process ${retType} for invoice ${retInv.invoice_number}?`, [
+                { text: "Cancel", style: "cancel" },
+                { text: "Confirm", style: "destructive", onPress: () => void submitReturn() }
+              ])
+            }
             style={{ backgroundColor: "#DC2626", padding: 10, borderRadius: 8, alignItems: "center" }}
           >
             <Text style={{ color: "#FFF", fontWeight: "700" }}>Confirm {retType}</Text>

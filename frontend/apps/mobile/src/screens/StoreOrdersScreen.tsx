@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from "react";
-import { ScrollView, Text, TextInput, TouchableOpacity, View } from "react-native";
+import { Alert, ScrollView, Text, TextInput, TouchableOpacity, View } from "react-native";
 import { ErpApiClient } from "@khata/api-client";
 import {
   formatMilliQty,
@@ -23,6 +23,8 @@ export function StoreOrdersScreen({
   const [orders, setOrders] = useState<CustomerOrder[]>([]);
   const [extraDiscRs, setExtraDiscRs] = useState<Record<string, string>>({});
   const [discNotes, setDiscNotes] = useState<Record<string, string>>({});
+  const [filterMode, setFilterMode] = useState<"ACTIVE" | "ALL" | "DONE">("ACTIVE");
+  const [showOfferFor, setShowOfferFor] = useState<Record<string, boolean>>({});
   const [busyId, setBusyId] = useState("");
   const [msg, setMsg] = useState("");
 
@@ -53,7 +55,7 @@ export function StoreOrdersScreen({
     }
   }
 
-  async function generateInvoice(ord: CustomerOrder) {
+  async function generateInvoice(ord: CustomerOrder, markDelivered = false) {
     setBusyId(ord.order_id);
     setMsg("");
     try {
@@ -63,11 +65,16 @@ export function StoreOrdersScreen({
         {
           extra_discount_paise: discPaise,
           discount_notes: (discNotes[ord.order_id] || "").trim() || undefined,
-          payment_mode: ord.payment_method === "PAY_ONLINE" ? "DIGITAL" : "CASH"
+          payment_mode: ord.payment_method === "PAY_ONLINE" ? "DIGITAL" : "CASH",
+          mark_delivered: markDelivered
         },
         generateIdempotencyKey("moinv")
       );
-      setMsg(`Invoiced ${ord.order_number} → ${res.invoice.invoice_number} (${formatPaiseINR(res.invoice.grand_total_paise)})`);
+      setMsg(
+        markDelivered
+          ? `Completed ${ord.order_number} → ${res.invoice.invoice_number} (${formatPaiseINR(res.invoice.grand_total_paise)})`
+          : `Invoiced ${ord.order_number} → ${res.invoice.invoice_number} (${formatPaiseINR(res.invoice.grand_total_paise)})`
+      );
       onOrderInvoiced?.();
       void load();
     } catch (err) {
@@ -77,9 +84,16 @@ export function StoreOrdersScreen({
     }
   }
 
+  const visibleOrders = orders.filter((ord) => {
+    const isDone = ord.status === "DELIVERED" || ord.status === "PICKED_UP" || ord.status === "CANCELLED";
+    if (filterMode === "ACTIVE") return !isDone;
+    if (filterMode === "DONE") return isDone;
+    return true;
+  });
+
   return (
     <ScrollView style={{ flex: 1, backgroundColor: theme.surface, padding: 14 }}>
-      <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
+      <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
         <Text style={{ fontSize: 18, fontWeight: "700", color: theme.textPrimary }}>Online Customer Orders</Text>
         <TouchableOpacity
           onPress={() => void load()}
@@ -89,21 +103,41 @@ export function StoreOrdersScreen({
         </TouchableOpacity>
       </View>
 
+      <View style={{ flexDirection: "row", gap: 6, marginBottom: 10 }}>
+        {(["ACTIVE", "DONE", "ALL"] as const).map((m) => (
+          <TouchableOpacity
+            key={m}
+            onPress={() => setFilterMode(m)}
+            style={{
+              flex: 1,
+              paddingVertical: 7,
+              borderRadius: 6,
+              alignItems: "center",
+              backgroundColor: filterMode === m ? theme.primary : "#E2E8F0"
+            }}
+          >
+            <Text style={{ color: filterMode === m ? "#FFF" : "#1E293B", fontWeight: "700", fontSize: 12 }}>
+              {m === "ACTIVE" ? "Active Queue" : m === "DONE" ? "Completed" : `All (${orders.length})`}
+            </Text>
+          </TouchableOpacity>
+        ))}
+      </View>
+
       {msg ? (
         <View style={{ backgroundColor: "#F0FDF4", borderWidth: 1, borderColor: "#BBF7D0", padding: 10, borderRadius: 8, marginBottom: 12 }}>
           <Text style={{ color: "#166534", fontSize: 12, fontWeight: "600" }}>{msg}</Text>
         </View>
       ) : null}
 
-      {orders.length === 0 ? (
+      {visibleOrders.length === 0 ? (
         <View style={{ backgroundColor: "#FFF", padding: 14, borderRadius: 10 }}>
           <Text style={{ color: "#64748B", fontSize: 13 }}>
-            No customer online orders yet. When local customers order from your shop, fulfill and invoice them here.
+            No orders in this queue.
           </Text>
         </View>
       ) : (
         <View style={{ gap: 12, paddingBottom: 24 }}>
-          {orders.map((ord) => {
+          {visibleOrders.map((ord) => {
             const isPickup = ord.fulfillment_type === "PICKUP";
             const isDone = ord.status === "DELIVERED" || ord.status === "PICKED_UP" || ord.status === "CANCELLED";
             const isBusy = busyId === ord.order_id;
@@ -137,7 +171,7 @@ export function StoreOrdersScreen({
 
                 {!isDone && (
                   <View style={{ gap: 8, paddingTop: 6, borderTopWidth: 1, borderTopColor: "#F1F5F9" }}>
-                    {!ord.invoice_id && (
+                    {!ord.invoice_id && showOfferFor[ord.order_id] && (
                       <View style={{ flexDirection: "row", gap: 8 }}>
                         <TextInput
                           value={extraDiscRs[ord.order_id] ?? "0"}
@@ -156,23 +190,45 @@ export function StoreOrdersScreen({
                     )}
 
                     <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-                      {ord.status === "PLACED" && (
-                        <TouchableOpacity
-                          disabled={isBusy}
-                          onPress={() => void changeStatus(ord, "PACKING")}
-                          style={{ backgroundColor: "#E2E8F0", paddingHorizontal: 10, paddingVertical: 8, borderRadius: 6 }}
-                        >
-                          <Text style={{ fontWeight: "700", fontSize: 12 }}>Gather Items</Text>
-                        </TouchableOpacity>
-                      )}
                       {!ord.invoice_id && (
-                        <TouchableOpacity
-                          disabled={isBusy}
-                          onPress={() => void generateInvoice(ord)}
-                          style={{ backgroundColor: theme.primary, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 6 }}
-                        >
-                          <Text style={{ color: "#FFF", fontWeight: "700", fontSize: 12 }}>Apply Offer &amp; Invoice</Text>
-                        </TouchableOpacity>
+                        <>
+                          <TouchableOpacity
+                            disabled={isBusy}
+                            onPress={() => void generateInvoice(ord, true)}
+                            style={{ backgroundColor: "#15803D", paddingHorizontal: 12, paddingVertical: 8, borderRadius: 6 }}
+                          >
+                            <Text style={{ color: "#FFF", fontWeight: "700", fontSize: 12 }}>
+                              {isPickup ? "1-Tap Invoice & Picked Up" : "1-Tap Invoice & Delivered"}
+                            </Text>
+                          </TouchableOpacity>
+                          <TouchableOpacity
+                            disabled={isBusy}
+                            onPress={() => void generateInvoice(ord, false)}
+                            style={{ backgroundColor: theme.primary, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 6 }}
+                          >
+                            <Text style={{ color: "#FFF", fontWeight: "700", fontSize: 12 }}>Invoice Only</Text>
+                          </TouchableOpacity>
+                          <TouchableOpacity
+                            onPress={() => setShowOfferFor((p) => ({ ...p, [ord.order_id]: !p[ord.order_id] }))}
+                            style={{ backgroundColor: "#F1F5F9", paddingHorizontal: 10, paddingVertical: 8, borderRadius: 6 }}
+                          >
+                            <Text style={{ fontWeight: "700", fontSize: 12, color: "#334155" }}>
+                              {showOfferFor[ord.order_id] ? "Hide Offer" : "+ Offer"}
+                            </Text>
+                          </TouchableOpacity>
+                          <TouchableOpacity
+                            disabled={isBusy}
+                            onPress={() =>
+                              Alert.alert("Cancel Order", `Cancel ${ord.order_number}?`, [
+                                { text: "Keep", style: "cancel" },
+                                { text: "Cancel Order", style: "destructive", onPress: () => void changeStatus(ord, "CANCELLED") }
+                              ])
+                            }
+                            style={{ backgroundColor: "#FEE2E2", paddingHorizontal: 10, paddingVertical: 8, borderRadius: 6 }}
+                          >
+                            <Text style={{ color: "#B91C1C", fontWeight: "700", fontSize: 12 }}>Cancel</Text>
+                          </TouchableOpacity>
+                        </>
                       )}
                       {ord.invoice_id && ord.status === "INVOICED" && (
                         <TouchableOpacity

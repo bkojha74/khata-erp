@@ -11,6 +11,7 @@ export interface AuthScreenProps {
 
 export function AuthScreen({ initialGatewayUrl, onAuthenticated }: AuthScreenProps) {
   const [mode, setMode] = useState<"login" | "onboard">("login");
+  const [showServerUrl, setShowServerUrl] = useState(false);
   const [gatewayUrl, setGatewayUrl] = useState(initialGatewayUrl);
   const [tenantCode, setTenantCode] = useState("");
   const [identifier, setIdentifier] = useState("");
@@ -197,6 +198,20 @@ export function AuthScreen({ initialGatewayUrl, onAuthenticated }: AuthScreenPro
                 onChangeText={setMfaCode}
                 keyboardType="numeric"
                 placeholder="TOTP MFA Code (6 digits)"
+                style={{ borderWidth: 1, borderColor: "#CBD5E1", borderRadius: 6, padding: 9 }}
+              />
+            )}
+            <TouchableOpacity onPress={() => setShowServerUrl((v) => !v)} style={{ alignSelf: "flex-end" }}>
+              <Text style={{ fontSize: 11, fontWeight: "700", color: "#64748B" }}>
+                {showServerUrl ? "Hide Server URL" : "Configure Server URL"}
+              </Text>
+            </TouchableOpacity>
+            {showServerUrl && (
+              <TextInput
+                value={gatewayUrl}
+                onChangeText={setGatewayUrl}
+                autoCapitalize="none"
+                placeholder="http://10.0.2.2:8080"
                 style={{ borderWidth: 1, borderColor: "#CBD5E1", borderRadius: 6, padding: 9 }}
               />
             )}

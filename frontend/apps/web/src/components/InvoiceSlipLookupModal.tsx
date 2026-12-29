@@ -197,6 +197,7 @@ export function InvoiceSlipLookupModal({ open, onClose, onSettled }: InvoiceSlip
 
         <input
           className="kh-input"
+          autoFocus
           placeholder="Enter Invoice # (e.g. INV/26-27/000001), Offline Ref, Customer Name or Phone..."
           value={query}
           onChange={(e) => setQuery(e.target.value)}

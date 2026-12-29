@@ -14,6 +14,7 @@ import { downloadBlob, useAuth } from "../../context/AuthContext";
 export default function KhatabookPage() {
   const { api, session } = useAuth();
   const [customers, setCustomers] = useState<Customer[]>([]);
+  const [customerSearch, setCustomerSearch] = useState("");
   const [customersNextCursor, setCustomersNextCursor] = useState<string | undefined>(undefined);
   const [selected, setSelected] = useState<Customer | null>(null);
   const [entries, setEntries] = useState<KhataEntry[]>([]);
@@ -77,6 +78,16 @@ export default function KhatabookPage() {
   useEffect(() => {
     void loadCustomers();
   }, [loadCustomers]);
+
+  useEffect(() => {
+    if (customers.length === 0 || selected) return;
+    const requestedId =
+      typeof window !== "undefined" ? new URLSearchParams(window.location.search).get("customer_id") : null;
+    const target = (requestedId && customers.find((c) => c.customer_id === requestedId)) || customers[0];
+    if (target) {
+      void loadLedger(target);
+    }
+  }, [customers, selected, loadLedger]);
 
   async function handleCreateCustomer(e: React.FormEvent) {
     e.preventDefault();
@@ -200,6 +211,14 @@ export default function KhatabookPage() {
             </button>
           </form>
 
+          <input
+            className="kh-input"
+            placeholder="Search customer by name or phone..."
+            value={customerSearch}
+            onChange={(e) => setCustomerSearch(e.target.value)}
+            style={{ marginBottom: 10 }}
+          />
+
           <table className="kh-table">
             <thead>
               <tr>
@@ -209,7 +228,13 @@ export default function KhatabookPage() {
               </tr>
             </thead>
             <tbody>
-              {customers.map((c) => (
+              {customers
+                .filter((c) => {
+                  const s = customerSearch.trim().toLowerCase();
+                  if (!s) return true;
+                  return c.name.toLowerCase().includes(s) || c.phone.toLowerCase().includes(s);
+                })
+                .map((c) => (
                 <tr key={c.customer_id} style={{ cursor: "pointer" }} onClick={() => void loadLedger(c)}>
                   <td>
                     <div style={{ fontWeight: 600 }}>{c.name}</div>
@@ -367,6 +392,16 @@ export default function KhatabookPage() {
                   </select>
                 )}
                 <input className="kh-input" placeholder="Amount Rs" value={amountRs} onChange={(e) => setAmountRs(e.target.value)} required />
+                {selected.current_balance_paise > 0 && entryType === "PAYMENT_IN" && (
+                  <button
+                    type="button"
+                    className="kh-btn kh-btn-secondary"
+                    title="Auto-fill full outstanding customer balance"
+                    onClick={() => setAmountRs((selected.current_balance_paise / 100).toFixed(2))}
+                  >
+                    Settle Full ({formatPaiseINR(selected.current_balance_paise)})
+                  </button>
+                )}
                 <input className="kh-input" placeholder="Note" value={note} onChange={(e) => setNote(e.target.value)} />
                 <button className="kh-btn" type="submit">
                   Post

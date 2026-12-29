@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   formatMilliQty,
   formatPaiseINR,
@@ -29,6 +29,7 @@ export default function SalesPage() {
   const [searchQ, setSearchQ] = useState("");
   const [dateFilter, setDateFilter] = useState("");
   const [statusFilter, setStatusFilter] = useState("ALL");
+  const returnFormRef = useRef<HTMLFormElement>(null);
   const [statusMsg, setStatusMsg] = useState("");
 
   const load = useCallback(async () => {
@@ -60,11 +61,17 @@ export default function SalesPage() {
   function openReturnPanel(inv: SaleInvoice) {
     setSelectedInvoice(inv);
     setReturnType("PARTIAL_RETURN");
+    if (!approvedBy && session?.user_id) {
+      setApprovedBy(session.user_id);
+    }
     const init: Record<string, string> = {};
     for (const l of inv.lines) {
       init[l.item_id] = String(l.qty_milli / 1000);
     }
     setReturnQtyByItem(init);
+    setTimeout(() => {
+      returnFormRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    }, 30);
   }
 
   async function handleReturnOrVoid(e: React.FormEvent) {
@@ -222,7 +229,7 @@ export default function SalesPage() {
       </div>
 
       {selectedInvoice && (
-        <form onSubmit={handleReturnOrVoid} className="kh-card" style={{ marginBottom: 16 }}>
+        <form ref={returnFormRef} onSubmit={handleReturnOrVoid} className="kh-card" style={{ marginBottom: 16 }}>
           <h4 style={{ marginTop: 0 }}>Process Return / Void — {selectedInvoice.invoice_number}</h4>
           <div className="kh-form-row" style={{ gap: 10, marginBottom: 10 }}>
             <select

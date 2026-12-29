@@ -33,8 +33,14 @@ function Test-TcpPort([string]$HostName, [int]$Port) {
 }
 
 function Test-DockerImageExists([string]$ImageRef) {
-  docker image inspect $ImageRef *> $null
-  return ($LASTEXITCODE -eq 0)
+  $prevPref = $ErrorActionPreference
+  $ErrorActionPreference = "SilentlyContinue"
+  try {
+    docker image inspect $ImageRef *> $null
+    return ($LASTEXITCODE -eq 0)
+  } finally {
+    $ErrorActionPreference = $prevPref
+  }
 }
 
 function Ensure-ContainerOrCompose([string]$ServiceName, [string]$ComposeFile, [string]$ProfileArg, [string]$MatchPattern) {
@@ -158,11 +164,24 @@ if ($BuildLocal) {
 } else {
   Write-Host "[PULL] Missing ${webImg} locally - pulling from registry..."
   docker pull $webImg
+  if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+}
+
+$redisImg = "redis:7.4-alpine"
+if (Test-DockerImageExists $redisImg) {
+  Write-Host "[OK] Image ${redisImg} already present locally - reusing."
+} else {
+  Write-Host "[PULL] Missing ${redisImg} locally - pulling from registry..."
+  docker pull $redisImg
+  if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
 
 Write-Host "[UP] Starting/updating compose stack with --pull never..."
 if ($BuildLocal) {
+  Write-Host "[CLEAN] Removing existing service containers to prevent recreate name conflicts..."
+  docker compose -f $deployCompose --env-file $envFile rm -f -s
   docker compose -f $deployCompose --env-file $envFile up -d --pull never --force-recreate
 } else {
   docker compose -f $deployCompose --env-file $envFile up -d --pull never
 }
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
