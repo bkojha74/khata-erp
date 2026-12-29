@@ -94,6 +94,7 @@ export function QuickCustomerModal({ open, onClose, onCreated }: QuickCustomerMo
             <label style={{ fontSize: 11, fontWeight: 600 }}>Customer Name *</label>
             <input
               className="kh-input"
+              autoFocus
               placeholder="e.g. Ramesh Traders / Anita"
               value={name}
               onChange={(e) => setName(e.target.value)}

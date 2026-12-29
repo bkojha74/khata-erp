@@ -56,6 +56,7 @@ export function MobileInventoryScreen({
   const [editImageUrl, setEditImageUrl] = useState("");
   const [editActive, setEditActive] = useState(true);
   const [search, setSearch] = useState("");
+  const [lowStockOnly, setLowStockOnly] = useState(false);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState("");
 
@@ -183,6 +184,7 @@ export function MobileInventoryScreen({
   }
 
   const filtered = items.filter((it) => {
+    if (lowStockOnly && it.current_stock_milli > it.reorder_level_milli) return false;
     const q = search.trim().toLowerCase();
     return !q || it.name.toLowerCase().includes(q) || it.sku.toLowerCase().includes(q);
   });
@@ -208,12 +210,23 @@ export function MobileInventoryScreen({
       {showAdd && (
         <View style={{ backgroundColor: "#FFF", padding: 12, borderRadius: 10, gap: 8, marginBottom: 12, borderWidth: 1, borderColor: "#CBD5E1" }}>
           <Text style={{ fontWeight: "700", fontSize: 14 }}>New Inventory Item</Text>
-          <TextInput
-            value={sku}
-            onChangeText={setSku}
-            placeholder="SKU * (e.g. SUGAR-1KG)"
-            style={{ borderWidth: 1, borderColor: "#CBD5E1", borderRadius: 6, padding: 8 }}
-          />
+          <View style={{ flexDirection: "row", gap: 6, alignItems: "center" }}>
+            <TextInput
+              value={sku}
+              onChangeText={setSku}
+              placeholder="SKU * (e.g. SUGAR-1KG)"
+              style={{ flex: 1, borderWidth: 1, borderColor: "#CBD5E1", borderRadius: 6, padding: 8 }}
+            />
+            <TouchableOpacity
+              onPress={() => {
+                const slug = (name.trim() || "SKU").toUpperCase().replace(/[^A-Z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 12);
+                setSku(`${slug || "ITM"}-${String(Date.now()).slice(-4)}`);
+              }}
+              style={{ backgroundColor: "#E2E8F0", paddingHorizontal: 10, paddingVertical: 9, borderRadius: 6 }}
+            >
+              <Text style={{ fontSize: 11, fontWeight: "700", color: "#1E293B" }}>Auto SKU</Text>
+            </TouchableOpacity>
+          </View>
           <TextInput
             value={name}
             onChangeText={setName}
@@ -256,13 +269,32 @@ export function MobileInventoryScreen({
               placeholder="Cost (INR)"
               style={{ flex: 1, borderWidth: 1, borderColor: "#CBD5E1", borderRadius: 6, padding: 8 }}
             />
-            <TextInput
-              value={gstBps}
-              onChangeText={setGstBps}
-              keyboardType="numeric"
-              placeholder="GST bps (500=5%)"
-              style={{ flex: 1, borderWidth: 1, borderColor: "#CBD5E1", borderRadius: 6, padding: 8 }}
-            />
+            <View style={{ flex: 1 }}>
+              <TextInput
+                value={gstBps}
+                onChangeText={setGstBps}
+                keyboardType="numeric"
+                placeholder="GST bps"
+                style={{ borderWidth: 1, borderColor: "#CBD5E1", borderRadius: 6, padding: 8 }}
+              />
+            </View>
+          </View>
+          <View style={{ flexDirection: "row", gap: 6 }}>
+            {[
+              { label: "0% GST", val: "0" },
+              { label: "5%", val: "500" },
+              { label: "12%", val: "1200" },
+              { label: "18%", val: "1800" },
+              { label: "28%", val: "2800" }
+            ].map((s) => (
+              <TouchableOpacity
+                key={s.val}
+                onPress={() => setGstBps(s.val)}
+                style={{ flex: 1, paddingVertical: 5, borderRadius: 6, alignItems: "center", backgroundColor: gstBps === s.val ? theme.primary : "#F1F5F9" }}
+              >
+                <Text style={{ fontSize: 11, fontWeight: "700", color: gstBps === s.val ? "#FFF" : "#334155" }}>{s.label}</Text>
+              </TouchableOpacity>
+            ))}
           </View>
           <View style={{ flexDirection: "row", gap: 8 }}>
             <TextInput
@@ -295,12 +327,20 @@ export function MobileInventoryScreen({
         </View>
       )}
 
-      <TextInput
-        value={search}
-        onChangeText={setSearch}
-        placeholder="Search SKU or item name..."
-        style={{ backgroundColor: "#FFF", padding: 10, borderRadius: 8, borderWidth: 1, borderColor: "#E2E8F0", marginBottom: 10 }}
-      />
+      <View style={{ flexDirection: "row", gap: 8, marginBottom: 10 }}>
+        <TextInput
+          value={search}
+          onChangeText={setSearch}
+          placeholder="Search SKU or item name..."
+          style={{ flex: 1, backgroundColor: "#FFF", padding: 10, borderRadius: 8, borderWidth: 1, borderColor: "#E2E8F0" }}
+        />
+        <TouchableOpacity
+          onPress={() => setLowStockOnly((v) => !v)}
+          style={{ paddingHorizontal: 10, justifyContent: "center", borderRadius: 8, backgroundColor: lowStockOnly ? "#D97706" : "#E2E8F0" }}
+        >
+          <Text style={{ fontSize: 11, fontWeight: "700", color: lowStockOnly ? "#FFF" : "#1E293B" }}>Low Stock</Text>
+        </TouchableOpacity>
+      </View>
 
       <View style={{ gap: 8, paddingBottom: 24 }}>
         {filtered.map((it) => {
@@ -336,27 +376,34 @@ export function MobileInventoryScreen({
                   {offer ? <Text style={{ fontSize: 11, color: "#B45309" }}>{offer}</Text> : null}
                 </View>
               </View>
-              <View style={{ flexDirection: "row", gap: 6 }}>
+              <View style={{ flexDirection: "row", gap: 5 }}>
                 <TouchableOpacity
                   disabled={busy}
                   onPress={() => openEditModal(it)}
-                  style={{ backgroundColor: "#E2E8F0", paddingHorizontal: 10, paddingVertical: 6, borderRadius: 6 }}
+                  style={{ backgroundColor: "#E2E8F0", paddingHorizontal: 8, paddingVertical: 6, borderRadius: 6 }}
                 >
-                  <Text style={{ color: "#1E293B", fontWeight: "700" }}>Edit</Text>
+                  <Text style={{ color: "#1E293B", fontWeight: "700", fontSize: 12 }}>Edit</Text>
                 </TouchableOpacity>
                 <TouchableOpacity
                   disabled={busy}
                   onPress={() => void quickAdjust(it, -1000)}
-                  style={{ backgroundColor: "#FEE2E2", paddingHorizontal: 10, paddingVertical: 6, borderRadius: 6 }}
+                  style={{ backgroundColor: "#FEE2E2", paddingHorizontal: 8, paddingVertical: 6, borderRadius: 6 }}
                 >
-                  <Text style={{ color: "#991B1B", fontWeight: "700" }}>-1</Text>
+                  <Text style={{ color: "#991B1B", fontWeight: "700", fontSize: 12 }}>-1</Text>
                 </TouchableOpacity>
                 <TouchableOpacity
                   disabled={busy}
                   onPress={() => void quickAdjust(it, 1000)}
-                  style={{ backgroundColor: "#DCFCE7", paddingHorizontal: 10, paddingVertical: 6, borderRadius: 6 }}
+                  style={{ backgroundColor: "#DCFCE7", paddingHorizontal: 8, paddingVertical: 6, borderRadius: 6 }}
                 >
-                  <Text style={{ color: "#166534", fontWeight: "700" }}>+1</Text>
+                  <Text style={{ color: "#166534", fontWeight: "700", fontSize: 12 }}>+1</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  disabled={busy}
+                  onPress={() => void quickAdjust(it, 10000)}
+                  style={{ backgroundColor: "#DBEAFE", paddingHorizontal: 8, paddingVertical: 6, borderRadius: 6 }}
+                >
+                  <Text style={{ color: "#1D4ED8", fontWeight: "700", fontSize: 12 }}>+10</Text>
                 </TouchableOpacity>
               </View>
             </View>

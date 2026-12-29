@@ -216,7 +216,7 @@ export default function PosPage() {
     if (!code) return;
     const localExact = items.find(
       (it) => (it.barcode || "").toLowerCase() === code.toLowerCase() || it.sku.toLowerCase() === code.toLowerCase()
-    );
+    ) ?? (filteredItems.length === 1 ? filteredItems[0] : undefined);
     if (localExact) {
       addItemToCart(localExact);
       setQuery("");
@@ -357,8 +357,9 @@ export default function PosPage() {
           </div>
           <input
             ref={searchRef}
+            autoFocus
             className="kh-input"
-            placeholder="Scan barcode or type SKU / name (Enter to scan)..."
+            placeholder="Scan barcode or type SKU / name (Enter to add)..."
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => {
@@ -468,8 +469,9 @@ export default function PosPage() {
                         </div>
                       )}
                     </td>
-                    <td>
+                    <td style={{ whiteSpace: "nowrap" }}>
                       <button
+                        type="button"
                         className="kh-btn kh-btn-secondary"
                         onClick={() =>
                           setCart((prev) =>
@@ -487,8 +489,29 @@ export default function PosPage() {
                       >
                         -
                       </button>{" "}
-                      {formatMilliQty(c.qtyMilli)}{" "}
+                      <input
+                        type="number"
+                        step="0.001"
+                        min="0.001"
+                        aria-label={`Quantity for ${c.item.name}`}
+                        className="kh-input"
+                        style={{ width: 64, padding: "4px 6px", textAlign: "center", display: "inline-block" }}
+                        value={Number((c.qtyMilli / 1000).toFixed(3))}
+                        onChange={(e) => {
+                          const parsed = Number(e.target.value);
+                          if (!Number.isFinite(parsed) || parsed <= 0) return;
+                          const nextQty = Math.max(1, Math.round(parsed * 1000));
+                          setCart((prev) =>
+                            prev.map((row, i) =>
+                              i === idx
+                                ? { ...row, qtyMilli: nextQty, discountPaise: computeItemOfferDiscountPaise(row.item, nextQty) }
+                                : row
+                            )
+                          );
+                        }}
+                      />{" "}
                       <button
+                        type="button"
                         className="kh-btn kh-btn-secondary"
                         onClick={() =>
                           setCart((prev) =>

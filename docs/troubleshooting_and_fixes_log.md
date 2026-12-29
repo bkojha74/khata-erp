@@ -17,7 +17,7 @@
 ### 1.2 Port `:8080` already in use / `ECONNRESET`
 - **Symptom:** `listen tcp :8080: bind: Only one usage of each socket address ... is normally permitted.` or `ECONNRESET` in Postman/Bruno when services aren't listening.
 - **Cause:** A stale `gateway-bff` process or container was already bound to `:8080`, or no process was running on `:8080` when testing.
-- **Fix:** Stop existing `go run` / Docker containers bound to `:8080`–`:8082` before starting either native `go run` services or Docker Compose containers.
+- **Fix:** Stop existing `go run` / Docker containers bound to `:8080` (`gateway-bff`) or `:8081`–`:8087` when running locally before starting either native `go run` services or Docker Compose containers *(note: `docker-compose.deploy.yml` exposes only `:8080` and `:3000` to the host)*.
 
 ### 1.3 `go.work` module resolution in services & Docker builds
 - **Symptom:** Multi-module imports of `github.com/khata-erp/backend/pkg` failed when modules resolved outside `go.work` or inside Docker multi-stage builds.
@@ -49,8 +49,8 @@
   - Updated both CI workflows to loop into each module directory and run `(cd "$mod" && govulncheck ./...)`.
   - Upgraded dependencies in `pkg/go.mod` and synced all modules (`go work sync` + `go mod tidy`):
     - `google.golang.org/grpc` → `v1.83.2`
-    - `golang.org/x/net` → `v0.60.0`
-    - `golang.org/x/text` → `v0.42.0`
+    - `golang.org/x/net` → `v0.64.0`
+    - `golang.org/x/text` → `v0.44.0`
     - `github.com/klauspost/compress` → `v1.20.2`
 
 ### 2.5 Go `1.26`/`1.27` toolchain & `golangci-lint` v2 `staticcheck` findings
@@ -58,12 +58,15 @@
   - `SA1019` (`ReverseProxy.Director` deprecated since Go 1.26) in [gateway.go](file:///d:/fromC/workarea/personal/After-equifax/khata-erp/backend/services/gateway-bff/internal/router/gateway.go).
   - `QF1012` (`Use fmt.Fprintf(...) instead of WriteString(fmt.Sprintf(...))`) in [redis.go](file:///d:/fromC/workarea/personal/After-equifax/khata-erp/backend/pkg/cache/redis.go).
 - **Fix:**
-  - Updated `GO_VERSION` to `'1.27'` in [feature-cicd.yml](file:///d:/fromC/workarea/personal/After-equifax/khata-erp/.github/workflows/feature-cicd.yml), [release-cicd.yml](file:///d:/fromC/workarea/personal/After-equifax/khata-erp/.github/workflows/release-cicd.yml), and [Dockerfile](file:///d:/fromC/workarea/personal/After-equifax/khata-erp/backend/Dockerfile).
+  - Updated `GO_VERSION` to `'1.27.5'` in [feature-cicd.yml](file:///d:/fromC/workarea/personal/After-equifax/khata-erp/.github/workflows/feature-cicd.yml), [release-cicd.yml](file:///d:/fromC/workarea/personal/After-equifax/khata-erp/.github/workflows/release-cicd.yml), and [Dockerfile](file:///d:/fromC/workarea/personal/After-equifax/khata-erp/backend/Dockerfile).
   - Migrated [backend/.golangci.yml](file:///d:/fromC/workarea/personal/After-equifax/khata-erp/backend/.golangci.yml) to v2 (`version: "2"`) with `golangci/golangci-lint-action@v9` (`version: v2.15`).
   - Migrated `gateway.go` from `ReverseProxy.Director` to `ReverseProxy.Rewrite` (`pr.SetURL(u)`, `pr.SetXForwarded()`).
   - Updated `redis.go` to `_, _ = fmt.Fprintf(&sb, ...)` (satisfies both `QF1012` and `errcheck`).
 
-### 2.6 Docker Hub login & invalid Docker tag (`github.ref_slug`)
+### 2.7 Trivy action tag migration & Expo transitive advisories (`npm audit`)
+- **Symptom 1:** `aquasecurity/trivy-action@0.29.0` failed with `unable to find version '0.29.0'` because Aqua Security rotated all official tags to **`v`-prefixed** post-incident releases (`v0.35.0` / `v0.36.0`).
+- **Symptom 2:** Workspace-wide `npm audit --omit=dev` failed on 23 transitive advisories inside `expo@52.0.49` (`tar`, `uuid`, `xcode`) requiring a breaking upgrade to `expo@58.1.5`.
+- **Fix:** Updated Trivy to `aquasecurity/trivy-action@v0.36.0`, kept blocking `--audit-level=critical` scoped to `--workspace=@khata/web --omit=dev`, and reported full-monorepo Expo advisories via a separate `continue-on-error: true` step in both [feature-cicd.yml](file:///d:/fromC/workarea/personal/After-equifax/khata-erp/.github/workflows/feature-cicd.yml) and [release-cicd.yml](file:///d:/fromC/workarea/personal/After-equifax/khata-erp/.github/workflows/release-cicd.yml).
 - **Symptom 1:** `Log in to Docker Hub` failed with `Username and password required`.
   - **Fix:** Added `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` in GitHub Repo Secrets, removed SSH deploy from `feature-cicd.yml`, and gated `deploy-production` + `release-e2e-verification` in `release-cicd.yml` with `if: startsWith(github.ref, 'refs/tags/v')` so `main` merges push `:main`/`:latest` images to Docker Hub for local testing while release tags deploy to GCP.
 - **Symptom 2:** `invalid tag "***/khata-erp-gateway-bff:": invalid reference format`.
@@ -104,8 +107,12 @@
     ```
   - Confirm `"msg":"using mongodb repository"` in `docker compose -f infra/docker-compose.deploy.yml logs --tail=20 iam-service tenant-service`.
 
+### 3.5 Startup fails fast in `docker-compose.deploy.yml` (`ErrMissingProdSecret` / CORS blocked)
+- **Cause:** `docker-compose.deploy.yml` defaults `ENV=production`, so `auth.LoadRuntimeSecrets()` enforces non-default `>=32`-char `JWT_SECRET`, `INTERNAL_AUTH_SECRET`, and `HMAC_BLIND_INDEX_KEY`, and `TrustedCORSMiddlewareWithEnv` rejects `*` / empty `ALLOWED_ORIGINS` in production.
+- **Fix:** Generate 32+ character secrets in `.env` (`openssl rand -hex 32`) and set explicit comma-separated `ALLOWED_ORIGINS` (e.g. `http://localhost:3000`).
+
 ---
 
-## 4. Planned GCP / Terraform Reminders (Upcoming)
-- Revisit [main.tf](file:///d:/fromC/workarea/personal/After-equifax/khata-erp/infra/terraform/main.tf) architecture choice: GCE VM (SSH `docker compose pull` on `v*.*.*` tags + optional Watchtower) vs. Google Cloud Run.
-- Configure `DEPLOY_HOST`, `DEPLOY_USER`, `DEPLOY_SSH_KEY`, `DEPLOY_JWT_SECRET`, `DEPLOY_INTERNAL_AUTH_SECRET`, and `DEPLOY_MONGODB_URI` (MongoDB Atlas over GCP Private Service Connect / VPC peering) in GitHub Secrets before cutting a production `v*.*.*` release tag.
+## 4. Production Deployment & Release Secrets Checklist
+- **Cloud Run & Monitoring Terraform ([infra/terraform/](file:///d:/fromC/workarea/personal/After-equifax/khata-erp/infra/terraform/)):** `main.tf`, `cloudrun.tf`, `load_balancer.tf`, `pubsub_and_psc.tf`, and `monitoring.tf` target Cloud Run + External HTTPS LB + Cloud Monitoring.
+- **Docker VM Release Pipeline (`v*.*.*` in [release-cicd.yml](file:///d:/fromC/workarea/personal/After-equifax/khata-erp/.github/workflows/release-cicd.yml)):** Before cutting a release tag, configure `DEPLOY_HOST`, `DEPLOY_USER`, `DEPLOY_SSH_KEY`, `DEPLOY_JWT_SECRET`, `DEPLOY_INTERNAL_AUTH_SECRET`, `DEPLOY_HMAC_BLIND_INDEX_KEY` (optional), `DEPLOY_DATA_ENCRYPTION_KEY` (optional), `DEPLOY_MONGODB_URI`, plus `ALLOWED_ORIGINS` (must be an explicit domain—not `*`—in `ENV=production`) and `DATA_ENCRYPTION_ALGORITHM` in GitHub Secrets/Variables.

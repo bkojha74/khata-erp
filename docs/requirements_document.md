@@ -37,8 +37,8 @@ flowchart TD
     P --> T1["Client A: Sharma Traders (tenant_id: 01J...A1)"]
     P --> T2["Client B: Sharma Traders (tenant_id: 01J...B2)"]
     T1 --> A1["Tenant Admin (Rebranding, User Onboarding, Roles)"]
-    A1 --> B1["Branch / Store 1 (Default in V1)"]
-    A1 --> B2["Branch / Store N (V2 Expansion)"]
+    A1 --> B1["Branch / Store 1 (Default Branch + Manager)"]
+    A1 --> B2["Branch / Store N (Multi-Branch Quota & Isolation)"]
     B1 --> U1["Inventory Manager"]
     B1 --> U2["Cashier / Sales Operator"]
     B1 --> U3["Accountant / Auditor"]
@@ -67,11 +67,11 @@ The navigation adapts dynamically to the user's granted permissions so users onl
 | Menu Group | Sub-Menus / Views | Primary Purpose |
 | :--- | :--- | :--- |
 | **1. Home / Dashboard** | Today's Pulse, Quick Actions | Live sales total, cash vs. credit split, today's profit, low-stock alerts, receivables summary, 1-click "New Sale" & "Add Khata Entry"; Cashier-scoped Dashboard (`CashierWorkspace`). |
-| **2. Point of Sale & Sales** | Quick Sale (POS), Online Orders (`/orders`), Cash Shifts, Sales History, Returns & Credit Notes | Cross-branch barcode/search checkout, Invoice/Slip lookup for pickup orders, storefront order gathering/discounting/invoicing, cash/UPI/credit split, shift float & drawer close, partial/full return/void workflow. |
+| **2. Point of Sale & Sales** | Quick Sale (POS), Online Orders (`/orders`), Cash Shifts, Sales History, Returns & Credit Notes | Cross-branch barcode/search checkout, Invoice/Slip lookup for pickup orders, storefront order gathering/discounting/invoicing, Razorpay/Cashfree failure traceback & retry, cash/UPI/credit split, shift float & drawer close, partial/full return/void workflow. |
 | **3. Khatabook (Ledgers)** | Customer Directory, Customer Ledger, Due Reminders, Settlements | Running credit/debit balances ("You Gave" / "You Got"), customer profile edits, `CASH`/`UPI`/`BANK_TRANSFER` payment receipts, PDF/WhatsApp statements, FIFO aging & credit limits. |
 | **4. Inventory & Purchases** | Item Catalog, Stock Movements, Purchase Bills (Stock-In), Suppliers & Settlements | Branch-isolated SKU master (barcode, cess, item image CDN), immutable movement history, multi-line purchase bills (WAC), supplier payable balances & settlements. |
-| **5. Daily Close & Reports** | Sealed EOD Viewer, EOD Closing Wizard, Daily Sales/Profit/Expenses, GST Summary | Reconcile physical cash & closing stock, record `CASH_DRAWER`/`PETTY_CASH`/`BANK_UPI` expenses, inspect sealed EOD snapshots, export EOD PDF/CSV/XLSX + GSTR/Profit CSVs. |
-| **6. Audit & Traceability** | Transaction Explorer, Offline Conflict Queue, Activity Audit Log, WORM Archive | Filter by `entity_type` / `Txn ID`, trigger GCS WORM archival, resolve quarantined offline conflicts, inspect notification receipts & messages. |
+| **5. Daily Close & Reports** | Sealed EOD Viewer, EOD Closing Wizard, Daily Sales/Profit/Expenses, GST Summary | Reconcile physical cash & closing stock, record `CASH_DRAWER`/`PETTY_CASH`/`BANK_UPI` expenses, inspect sealed EOD snapshots, compute Monthly GST Liability & ITC (GSTR-3B), export EOD PDF/CSV/XLSX + GSTR/Monthly GST/Profit formula-safe CSVs. |
+| **6. Audit & Traceability** | Transaction Explorer, Offline Conflict Queue, Activity Audit Log, WORM Archive | Filter by `entity_type` (`customer_order`, etc.) / `Txn ID`, inspect `Details / Failure Traceback` (`after_state`), trigger GCS WORM archival, resolve quarantined offline conflicts, inspect notification receipts & messages. |
 | **7. Administration & Settings** | Users & Roles, Company Branding, Tax & Invoice Settings, Branches, Counter Settings (`/settings`) | Multi-branch creation & branch managers (enforcing platform limits), `TENANT_ADMIN` owner-only creation guard, immediate session revocation, white-labeling + revert snapshot, per-device counter preferences & Cashier 1-day branch lock. |
 | **8. Platform Console & Storefront** | Client Directory (`/platform`) & Nearby Shops (`/shop`) | SaaS Platform Console (`SOFTWARE_MANAGER` tier/slab quotas & consent impersonation) and Customer Hyperlocal Storefront (`/shop` PIN discovery & order tracking). |
 
@@ -115,7 +115,10 @@ Permissions follow the format `<module>:<resource>:<action>` (e.g., `inventory:i
   * Support tenant `gst_regime`: `REGULAR` (CGST+SGST intra-state, IGST inter-state), `COMPOSITION` (tax-exempt retail billing with statutory composition footer), and `UNREGISTERED`.
   * For walk-in B2C sales without a customer state, default `place_of_supply_state` to the selling branch's `state_code`.
   * Pre-tax trade discounts reduce gross line amount before tax extraction on tax-inclusive MRP items.
-  * Capture B2B (`customer_gstin` present) vs. B2C metadata and HSN codes for GSTR-1 / GSTR-3B summary exports.
+  * Capture B2B (`customer_gstin` present) vs. B2C metadata and `gst_rate_bps` / HSN codes for GSTR-1 & Monthly GSTR-3B tax summaries.
+* **FR-SAL-07 (Hyperlocal Marketplace, Phone OTP & Payment Failure Traceback):**
+  * Customers discover nearby shops by locality ZIP/PIN (`/shop`), verify phone numbers via OTP before initial checkout, and place online (`PAY_ONLINE` via configurable Razorpay/Cashfree) or `PAY_ON_DELIVERY` orders for `DELIVERY` or `PICKUP`.
+  * Failed online payments record structured diagnostics via `POST /api/v1/marketplace/payments/failure` onto the order's `PaymentAttempt` history (gateway, provider order/payment IDs, error code, reason, step, source) and emit an `after_state` audit log entry visible in `/orders` and `/audit` (`Details / Failure Traceback`). Customers can re-initiate checkout via `POST /api/v1/marketplace/orders/{orderID}/retry-payment`.
 
 ### 4.3 Individual Customer Ledger — Khatabook (`KHA`)
 * **FR-KHA-01 (Customer Profiles):** Manage customer records with Name, Phone, Address, GSTIN/State Code (optional), Opening Balance, Credit Limit, and Preferred Reminder Channel.
@@ -141,9 +144,9 @@ Permissions follow the format `<module>:<resource>:<action>` (e.g., `inventory:i
 * **FR-RPT-01 (EOD Inventory & Financial Snapshot):** Automated scheduled cutoff (configurable per tenant timezone, e.g., 23:59) plus manual "Close Day" wizard generating an immutable `daily_eod_snapshots` record per branch:
   * **Consistency Guarantee:** Before sealing the snapshot for `business_date`, the EOD job verifies zero `PENDING` transactional outbox events remain prior to the cutoff watermark and reconciles directly against finalized invoices, returns, stock movements, expenses, and closed cash shifts.
   * `Opening Stock` + `Stock In (Purchases/Returns/Pos Adj)` - `Stock Out (Sales/Neg Adj/Damage)` = `Expected Closing Stock` (plus optional `Physical Count` & `Variance`), valued at WAC cost and retail price.
-* **FR-RPT-02 (Daily Sales & GST Summary Report):** Total invoices, gross/net taxable sales, discounts, round-off, CGST/SGST/IGST/Cess collected, returns/voids, breakdown by payment method (Cash, Card/UPI, Credit to Khata), top-selling SKUs, cashier-wise totals, and GSTR-1 B2B/B2C/HSN export tables.
+* **FR-RPT-02 (Daily Sales & GST Summary / Monthly GSTR-3B Report):** Total invoices, gross/net taxable sales, discounts, round-off, CGST/SGST/IGST/Cess collected, returns/voids, breakdown by payment method (Cash, Card/UPI, Credit to Khata), top-selling SKUs, cashier-wise totals, slab-wise (`gst_rate_bps`) GSTR-1 B2B/B2C summary tables (`ComputeGSTRSummary`), and Monthly GST Liability & ITC / GSTR-3B summary (`ComputeMonthlyGSTReport` via `/api/v1/reports/gstr/monthly` & `/export.csv`) calculating Net GST Payable (`Output Tax - Eligible Input Tax Credit` from purchase bills).
 * **FR-RPT-03 (Daily Profit Report):** Taxable Revenue, COGS, Gross Profit, Margin %, Stock shrinkage impact, Operating Expenses, and Net Profit with day-over-day comparison.
-* **FR-RPT-04 (Export & Sharing):** All reports exportable in **Branded PDF**, **CSV**, and **Excel (XLSX)** formats, stored securely in Cloud Storage with short-lived signed download URLs.
+* **FR-RPT-04 (Export & Sharing):** EOD reports are exportable in **Branded PDF**, **CSV**, and **Excel (XLSX)** formats, while GSTR-1, Monthly GST, and Daily Profit reports export as formula-safe CSV (`csvSafe`). When GCS reporting archival is enabled, exports return an `X-Archive-URI` (`gs://...`) header for WORM/archival retrieval.
 
 ---
 
@@ -160,23 +163,23 @@ Permissions follow the format `<module>:<resource>:<action>` (e.g., `inventory:i
   * Stored in an **append-only collection** with no update/delete permissions for application service accounts, hash-chained per tenant (`prev_audit_hash`) to detect record deletion as well as tampering, and archived periodically to **GCP Cloud Storage with Object Lock (WORM)**.
 
 ### 5.2 Security & Data Protection
-* **Authentication:** OAuth2 / OIDC compliant JWT access tokens (15-min TTL) + opaque rotating refresh tokens (bound to device fingerprint); Argon2id password hashing; explicit workspace setup states (`NO_WORKSPACE`, `PENDING_APPROVAL`, `SUSPENDED`); mandatory TOTP MFA enforcement support for Software Managers and Tenant Admins.
-* **Immediate Revocation & Zero-Trust Authorization:** API Gateway validates token signature *and* checks a low-latency **Revocation & Tenant Status Cache** (invalidated via Pub/Sub on logout, role change, user deactivation, or tenant suspension); every microservice independently enforces RBAC + `tenant_id` (and authorized `branch_ids`) from verified `SecurityContext`—never trusting client-supplied role/tenant fields.
+* **Authentication:** OAuth2 / OIDC compliant JWT access tokens (`15m` TTL for ERP staff; `24h` / `86400s` TTL for customer storefront accounts) + opaque rotating refresh tokens enforcing `TokenVersion` checks (bound to device fingerprint); Argon2id password hashing; 5 consecutive failed logins trigger a 15-minute `429 ACCOUNT_LOCKED` lockout; explicit workspace setup states (`NO_WORKSPACE`, `PENDING_APPROVAL`, `SUSPENDED`); mandatory TOTP MFA enforcement support for Software Managers and Tenant Admins.
+* **Immediate Revocation & Zero-Trust Authorization:** API Gateway validates token signature *and* checks a low-latency **Revocation & Tenant Status Cache** (fail-closed Redis startup in `ENV=production`, invalidated via `RevokeUserSessions`, `SetMemberStatus("SUSPENDED")`, logout, or role change); every microservice independently enforces RBAC + `tenant_id` (and authorized `branch_ids`) + strict HMAC signatures on `/internal/v1/*` and `PUBSUB_VERIFICATION_TOKEN` on Pub/Sub push endpoints—never trusting client-supplied role/tenant fields.
 * **Encryption & Searchable PII:**
   * **In Transit:** TLS 1.3 externally; authenticated service-to-service TLS / IAM OIDC (Cloud Run) or mTLS (Service Mesh).
-  * **At Rest:** MongoDB Atlas AES-256 encryption + **GCP Cloud KMS Customer-Managed Encryption Keys (CMEK)**; MongoDB Client-Side Field Level Encryption (CSFLE) using **deterministic encryption** for exact-match/unique PII (`email`, `phone`, `gstin`) paired with HMAC blind-index tokens for partial search, and **randomized encryption** for non-indexed secrets (`mfa_secret`).
+  * **At Rest:** Application-layer PII encryption via `auth.DataCipher` (`AES-256-GCM`, `CHACHA20-POLY1305`, or `XCHACHA20-POLY1305`) paired with MongoDB Atlas AES-256 / CMEK / CSFLE support and mandatory `HMAC_BLIND_INDEX_KEY` blind-index hashing in production (`ENV=production`).
   * **Network Isolation:** MongoDB Atlas connected strictly via **GCP Private Service Connect (PSC)**—zero public internet exposure for the database.
-* **Application Security & Privacy Compliance:** Input validation, strict NoSQL injection prevention (typed Go structs, parameterized BSON filters), rate limiting & WAF via **Google Cloud Armor**, secrets in **GCP Secret Manager**, and DPDP-compliant encrypted export / retention policies separating statutory 7-year financial records from erasable marketing metadata.
+* **Application Security & Privacy Compliance:** Input validation, strict NoSQL injection prevention (typed Go structs, parameterized BSON filters), strict production `ALLOWED_ORIGINS` CORS enforcement, formula-safe CSV escaping (`csvSafe`), Next.js CSP security headers, optional WAF/rate limiting via **Google Cloud Armor** (`enable_cloud_armor` defaults to `false`), secrets in **GCP Secret Manager**, and DPDP-compliant encrypted export / retention policies separating statutory 7-year financial records from erasable marketing metadata.
 
 ### 5.3 Telemetry, Observability & Maintainability
-* **OpenTelemetry (OTel) Standard:** All Go services, Web, and Mobile emit standardized traces, metrics, and logs.
-* **Three Pillars on GCP:**
-  1. **Distributed Tracing:** Cloud Trace—trace a single checkout from Mobile -> Gateway BFF -> Sales -> Inventory/Khatabook -> MongoDB Atlas.
-  2. **Structured Logging:** JSON logs routed to Cloud Logging with automatic `trace_id`, `tenant_id`, and `txn_id` correlation (PII automatically masked/redacted).
-  3. **Metrics & Alerting:** Cloud Monitoring (RED metrics + business metrics: EOD job success, Saga recovery rate, offline conflict rate, failed idempotent retries, DB lock contention) with SLO burn-rate alerts.
+* **OpenTelemetry (OTel) Standard:** All Go services, Web, and Mobile emit standardized traces, metrics, and logs, propagating W3C `traceparent` headers across service boundaries.
+* **Three Pillars on GCP & Self-Hosted:**
+  1. **Distributed Tracing:** Cloud Trace / OTLP tracing—trace a single checkout from Mobile/Web -> Gateway BFF -> Sales -> Inventory/Khatabook -> MongoDB Atlas.
+  2. **Structured Logging:** JSON logs with configurable `LOG_LEVEL` and automatic `trace_id`, `tenant_id`, and `txn_id` correlation (PII automatically masked/redacted).
+  3. **Health, Metrics & Alerting:** Standard `/readyz` dependency readiness probes, `/metrics` Prometheus exposition endpoints, and GCP Cloud Monitoring dashboards & alerts (`infra/terraform/monitoring.tf`: RED metrics + business/health alerts).
 * **Code Quality & Maintainability:**
   * Go services follow **Hexagonal (Ports & Adapters) Architecture**: pure domain logic (`internal/domain`) has zero framework/DB dependencies.
-  * Automated CI/CD gates: `golangci-lint`, unit + integration tests (Testcontainers for MongoDB), vulnerability scanning (`govulncheck`, container image scanning), and contract tests.
+  * Automated CI/CD gates: `gofmt`, `go vet`, `golangci-lint`, Go & Node unit tests, `govulncheck`, `next build`, Trivy container/IaC scanning (`aquasecurity/trivy-action@v0.36.0`), and `@khata/web`-scoped `npm audit`.
 
 ### 5.4 Extensibility ("Future Features Implemented Easily")
 * **Transactional Outbox + Event-Driven Backbone:** Core services write domain events (`SaleCompleted`, `SaleReturned`, `PurchaseRecorded`, `StockAdjusted`, `CustomerPaymentReceived`, `ExpenseRecorded`, `DayClosed`) to a local MongoDB `outbox_events` collection inside the same ACID transaction, published reliably to **GCP Pub/Sub**.
@@ -192,7 +195,7 @@ Permissions follow the format `<module>:<resource>:<action>` (e.g., `inventory:i
 ## 6. Reference System Architecture (Go + MongoDB Atlas + GCP)
 
 ### 6.1 Microservices Topology
-* **V1 Deployment Model:** Deploy the 8 Hexagonal Go services on **Google Cloud Run** inside a private VPC (using Cloud Run IAM service-to-service auth + Serverless VPC Access -> Atlas PSC) to keep baseline SMB SaaS infrastructure cost lean, with zero code changes required to move to GKE Autopilot + Cloud Service Mesh at scale.
+* **V1 Deployment Model:** Deploy the 8 Hexagonal Go services plus `khata-web-frontend` (9 Cloud Run services total) on **Google Cloud Run** inside a private VPC (using Cloud Run IAM service-to-service auth + Serverless VPC Access -> Atlas PSC) to keep baseline SMB SaaS infrastructure cost lean, with zero code changes required to move to GKE Autopilot + Cloud Service Mesh at scale.
 
 ```mermaid
 flowchart TB

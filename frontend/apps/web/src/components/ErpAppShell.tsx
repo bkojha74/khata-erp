@@ -629,7 +629,7 @@ export function ErpAppShell({
                         style={{ textAlign: "left", display: "flex", justifyContent: "space-between" }}
                         onClick={() => {
                           setSearchOpen(false);
-                          router.push("/inventory");
+                          router.push(`/inventory?q=${encodeURIComponent(it.sku || it.name)}`);
                         }}
                       >
                         <span>{it.name} ({it.sku})</span>
@@ -651,7 +651,7 @@ export function ErpAppShell({
                         style={{ textAlign: "left", display: "flex", justifyContent: "space-between" }}
                         onClick={() => {
                           setSearchOpen(false);
-                          router.push("/khatabook");
+                          router.push(`/khatabook?customer_id=${encodeURIComponent(c.customer_id)}`);
                         }}
                       >
                         <span>{c.name} ({c.phone})</span>

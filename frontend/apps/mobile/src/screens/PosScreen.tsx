@@ -129,7 +129,9 @@ export function PosScreen({
   function handleBarcodeExactMatch() {
     const trimmed = query.trim().toLowerCase();
     if (!trimmed) return;
-    const exact = items.find((it) => (it.barcode || "").toLowerCase() === trimmed || it.sku.toLowerCase() === trimmed);
+    const exact =
+      items.find((it) => (it.barcode || "").toLowerCase() === trimmed || it.sku.toLowerCase() === trimmed) ??
+      (filtered.length === 1 ? filtered[0] : undefined);
     if (exact) {
       addOrIncrement(exact);
       setQuery("");
@@ -203,6 +205,7 @@ export function PosScreen({
         creditPaise
       });
       setCart([]);
+      setSelectedCustomerId("");
       setStatus(`Saved receipt ${offlineRef} (${formatPaiseINR(totals.grand)})`);
     } catch (err) {
       setStatus(err instanceof Error ? err.message : "Failed to save sale");
@@ -235,6 +238,65 @@ export function PosScreen({
         placeholder="Scan barcode or search SKU / item..."
         style={{ backgroundColor: "#FFF", padding: 10, borderRadius: 8, borderWidth: 1, borderColor: "#E2E8F0", marginBottom: 10 }}
       />
+
+      {cart.length > 0 && (
+        <View style={{ backgroundColor: "#F0FDFA", borderWidth: 1.5, borderColor: theme.primary, padding: 10, borderRadius: 10, marginBottom: 10, gap: 8 }}>
+          <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
+            <Text style={{ fontWeight: "800", fontSize: 13, color: "#0F172A" }}>
+              Cart: {cart.length} item(s) • {formatPaiseINR(totals.grand)}
+            </Text>
+            <TouchableOpacity
+              onPress={() => setShowCustomerModal(true)}
+              style={{ backgroundColor: "#FFF", paddingHorizontal: 8, paddingVertical: 4, borderRadius: 6, borderWidth: 1, borderColor: "#CBD5E1" }}
+            >
+              <Text style={{ fontSize: 11, fontWeight: "700", color: theme.primary }}>
+                {selectedCustomer ? selectedCustomer.name : "Walk-in / Pick Customer"}
+              </Text>
+            </TouchableOpacity>
+          </View>
+          <View style={{ flexDirection: "row", gap: 6 }}>
+            <TouchableOpacity
+              disabled={busy}
+              onPress={() => {
+                setCashRs((totals.grand / 100).toFixed(2));
+                setDigitalRs("0");
+                setCreditRs("0");
+                void submitSale();
+              }}
+              style={{ flex: 1, backgroundColor: theme.primary, paddingVertical: 8, borderRadius: 6, alignItems: "center" }}
+            >
+              <Text style={{ color: "#FFF", fontSize: 12, fontWeight: "700" }}>{busy ? "Saving..." : "Quick Cash Bill"}</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              disabled={busy}
+              onPress={() => {
+                setCashRs("0");
+                setDigitalRs((totals.grand / 100).toFixed(2));
+                setCreditRs("0");
+              }}
+              style={{ backgroundColor: "#E2E8F0", paddingHorizontal: 10, paddingVertical: 8, borderRadius: 6, justifyContent: "center" }}
+            >
+              <Text style={{ fontSize: 11, fontWeight: "700", color: "#1E293B" }}>UPI</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              disabled={busy}
+              onPress={() => {
+                if (!selectedCustomerId) {
+                  setShowCustomerModal(true);
+                  setStatus("Pick or add a customer for Khata Credit.");
+                  return;
+                }
+                setCashRs("0");
+                setDigitalRs("0");
+                setCreditRs((totals.grand / 100).toFixed(2));
+              }}
+              style={{ backgroundColor: "#FEF3C7", paddingHorizontal: 10, paddingVertical: 8, borderRadius: 6, justifyContent: "center" }}
+            >
+              <Text style={{ fontSize: 11, fontWeight: "700", color: "#92400E" }}>Khata</Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+      )}
 
       {status ? <Text style={{ color: theme.primary, marginBottom: 10, fontWeight: "600" }}>{status}</Text> : null}
 
@@ -375,12 +437,23 @@ export function PosScreen({
         {cart.map((c) => (
           <View key={c.item.item_id} style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", paddingVertical: 6, borderBottomWidth: 1, borderColor: "#F1F5F9" }}>
             <Text style={{ flex: 1, fontSize: 13 }}>{c.item.name}</Text>
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-              <TouchableOpacity onPress={() => updateQty(c.item.item_id, -1000)} style={{ backgroundColor: "#E2E8F0", paddingHorizontal: 8, paddingVertical: 2, borderRadius: 4 }}>
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+              <TouchableOpacity onPress={() => updateQty(c.item.item_id, -1000)} style={{ backgroundColor: "#E2E8F0", paddingHorizontal: 8, paddingVertical: 3, borderRadius: 4 }}>
                 <Text style={{ fontWeight: "700" }}>-</Text>
               </TouchableOpacity>
-              <Text style={{ fontSize: 12 }}>{formatMilliQty(c.qtyMilli, c.item.uom)}</Text>
-              <TouchableOpacity onPress={() => updateQty(c.item.item_id, 1000)} style={{ backgroundColor: "#E2E8F0", paddingHorizontal: 8, paddingVertical: 2, borderRadius: 4 }}>
+              <TextInput
+                keyboardType="numeric"
+                value={String(Number((c.qtyMilli / 1000).toFixed(3)))}
+                onChangeText={(txt) => {
+                  const v = Number(txt);
+                  if (!Number.isFinite(v) || v <= 0) return;
+                  const targetMilli = Math.max(1, Math.round(v * 1000));
+                  setCart((prev) => prev.map((r) => (r.item.item_id === c.item.item_id ? { ...r, qtyMilli: targetMilli } : r)));
+                }}
+                style={{ width: 48, borderWidth: 1, borderColor: "#CBD5E1", borderRadius: 4, paddingVertical: 2, textAlign: "center", fontSize: 12 }}
+              />
+              <Text style={{ fontSize: 11, color: "#64748B" }}>{c.item.uom || "pcs"}</Text>
+              <TouchableOpacity onPress={() => updateQty(c.item.item_id, 1000)} style={{ backgroundColor: "#E2E8F0", paddingHorizontal: 8, paddingVertical: 3, borderRadius: 4 }}>
                 <Text style={{ fontWeight: "700" }}>+</Text>
               </TouchableOpacity>
             </View>
@@ -414,6 +487,11 @@ export function PosScreen({
           </TouchableOpacity>
           <TouchableOpacity
             onPress={() => {
+              if (!selectedCustomerId) {
+                setShowCustomerModal(true);
+                setStatus("Select or add a customer when using Khata Credit.");
+                return;
+              }
               setCashRs("0");
               setDigitalRs("0");
               setCreditRs((totals.grand / 100).toFixed(2));

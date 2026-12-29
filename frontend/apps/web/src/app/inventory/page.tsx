@@ -90,7 +90,7 @@ export default function InventoryPage() {
   const [supInvNo, setSupInvNo] = useState("");
   const [purPaymentMode, setPurPaymentMode] = useState<"CREDIT_PAYABLE" | "CASH" | "BANK_UPI">("CREDIT_PAYABLE");
   const [purLines, setPurLines] = useState<{ item_id: string; qty: string; unitCostRs: string }[]>([
-    { item_id: "", qty: "10", unitCostRs: "80" }
+    { item_id: "", qty: "1", unitCostRs: "" }
   ]);
   const [payingSup, setPayingSup] = useState<Supplier | null>(null);
   const [payAmtRs, setPayAmtRs] = useState("");
@@ -131,10 +131,18 @@ export default function InventoryPage() {
   }, [api, session, q]);
 
   useEffect(() => {
+    if (typeof window !== "undefined") {
+      const sp = new URLSearchParams(window.location.search);
+      const qParam = sp.get("q");
+      if (qParam) setQ(qParam);
+    }
+  }, []);
+
+  useEffect(() => {
     setItems([]);
     setPurchases([]);
     setAdjItemId("");
-    setPurLines([{ item_id: "", qty: "10", unitCostRs: "80" }]);
+    setPurLines([{ item_id: "", qty: "1", unitCostRs: "" }]);
     void load();
   }, [load, activeBranchId]);
 
@@ -800,11 +808,13 @@ export default function InventoryPage() {
               return;
             }
             try {
+              const nowD = new Date();
+              const localDate = `${nowD.getFullYear()}-${String(nowD.getMonth() + 1).padStart(2, "0")}-${String(nowD.getDate()).padStart(2, "0")}`;
               const bill = await api.createPurchase(
                 {
                   supplier_id: supId,
                   supplier_invoice_no: supInvNo.trim(),
-                  business_date: new Date().toISOString().slice(0, 10),
+                  business_date: localDate,
                   buyer_state_code: activeBranch?.state_code || "27",
                   payment_mode: purPaymentMode,
                   lines: parsedLines
@@ -812,7 +822,7 @@ export default function InventoryPage() {
                 generateIdempotencyKey("pur")
               );
               setSupInvNo("");
-              setPurLines([{ item_id: "", qty: "10", unitCostRs: "80" }]);
+              setPurLines([{ item_id: "", qty: "1", unitCostRs: "" }]);
               setMsg(`Recorded Purchase Bill ${bill.doc_number} (${parsedLines.length} lines)`);
               void load();
             } catch (err) {
@@ -861,9 +871,17 @@ export default function InventoryPage() {
                     <select
                       className="kh-select"
                       value={ln.item_id}
-                      onChange={(e) =>
-                        setPurLines((prev) => prev.map((row, i) => (i === idx ? { ...row, item_id: e.target.value } : row)))
-                      }
+                      onChange={(e) => {
+                        const nextItemId = e.target.value;
+                        const picked = itemById.get(nextItemId);
+                        const defaultCost =
+                          picked && picked.wac_cost_paise > 0 ? (picked.wac_cost_paise / 100).toFixed(2) : "";
+                        setPurLines((prev) =>
+                          prev.map((row, i) =>
+                            i === idx ? { ...row, item_id: nextItemId, unitCostRs: defaultCost } : row
+                          )
+                        );
+                      }}
                       required
                     >
                       <option value="">Select Item</option>
