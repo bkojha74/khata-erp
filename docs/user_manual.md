@@ -228,6 +228,7 @@ go test -count=1 ./pkg/... ./services/gateway-bff/... ./services/tenant-service/
 ## 6. Deploying to GCP
 
 - **Cloud Run + Memorystore Redis + Global Load Balancer (Terraform Staging & Prod):** Follow [gcp_staging_setup_guide.md](./gcp_staging_setup_guide.md) for project setup, Secret Manager, Artifact Registry image mirroring, `terraform apply`, Cloud Monitoring alerts, cost monitoring, and `terraform destroy`.
+- **Single-VM Docker Compose + GitHub Release CI/CD Runbook:** Follow [gcp_vm_deployment_guide.md](./gcp_vm_deployment_guide.md) for VM creation, firewall rules, SSH key setup, GitHub Secrets/Variables, live troubleshooting, and `$0/mo` shutdown.
 - **UI End-to-End Test Playbook (Local & GCP):** Follow [staging_ui_tester_guide.md](./staging_ui_tester_guide.md).
 - **Automated Docker VM Release Pipeline (`v*.*.*`):** Releases triggered on version tags (`v*.*.*` via [release-cicd.yml](../.github/workflows/release-cicd.yml)) run:
 1. `release-quality-gate` (`gofmt`, `go vet`, `golangci-lint`, `govulncheck`, `go test -race`) & `frontend-and-infra-release-gate` (`typecheck`, web `npm audit`, JS unit tests, `next build`, `terraform validate`, and `aquasecurity/trivy-action@v0.36.0`)
