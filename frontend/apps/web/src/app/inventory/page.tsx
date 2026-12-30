@@ -14,6 +14,7 @@ import {
 import { ErpAppShell } from "../../components/ErpAppShell";
 import { ImageUploadField } from "../../components/ImageUploadField";
 import { useAuth } from "../../context/AuthContext";
+import { importItemsBatch, parseSkuCsv, SAMPLE_STORE_ITEMS, SKU_CSV_TEMPLATE } from "../../lib/catalogImport";
 
 const UOM_OPTIONS = ["pcs", "bag", "kg", "gm", "ltr", "ml", "box", "pack", "dozen", "meter"];
 
@@ -25,6 +26,7 @@ export default function InventoryPage() {
   const [purchases, setPurchases] = useState<PurchaseBill[]>([]);
   const [purchasesNextCursor, setPurchasesNextCursor] = useState<string | undefined>(undefined);
   const [q, setQ] = useState("");
+  const [bulkBusy, setBulkBusy] = useState(false);
   const [msg, setMsg] = useState("");
 
   // Add item form
@@ -258,8 +260,72 @@ export default function InventoryPage() {
           <strong>Active Branch Inventory:</strong>{" "}
           {activeBranch ? `${activeBranch.name} (State ${activeBranch.state_code})` : activeBranchId}
         </div>
-        <div style={{ fontSize: 12, color: "var(--brand-muted)" }}>
-          SKUs and purchase bills shown below are isolated to this branch.
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+          <button
+            type="button"
+            className="kh-btn kh-btn-secondary"
+            disabled={bulkBusy}
+            onClick={() => {
+              const blob = new Blob([SKU_CSV_TEMPLATE], { type: "text/csv;charset=utf-8;" });
+              const url = URL.createObjectURL(blob);
+              const a = document.createElement("a");
+              a.href = url;
+              a.download = "khata-erp-sku-template.csv";
+              a.click();
+              URL.revokeObjectURL(url);
+            }}
+          >
+            CSV Template
+          </button>
+          <label className="kh-btn kh-btn-secondary" style={{ cursor: bulkBusy ? "wait" : "pointer", display: "inline-flex", alignItems: "center" }}>
+            {bulkBusy ? "Importing..." : "Bulk Import CSV"}
+            <input
+              type="file"
+              accept=".csv,text/csv"
+              disabled={bulkBusy}
+              style={{ display: "none" }}
+              onChange={async (e) => {
+                const file = e.target.files?.[0];
+                e.target.value = "";
+                if (!file) return;
+                setBulkBusy(true);
+                try {
+                  const text = await file.text();
+                  const { items: parsed, skipped } = parseSkuCsv(text);
+                  if (parsed.length === 0) {
+                    setMsg(skipped[0] || "No valid SKU rows found in CSV.");
+                    return;
+                  }
+                  const res = await importItemsBatch(api, parsed);
+                  setMsg(
+                    `Imported ${res.created} SKU(s) from CSV${res.failed ? ` (${res.failed} duplicate/failed)` : ""}${skipped.length ? ` • ${skipped.length} invalid row(s) skipped` : ""}.`
+                  );
+                  void load();
+                } finally {
+                  setBulkBusy(false);
+                }
+              }}
+            />
+          </label>
+          <button
+            type="button"
+            className="kh-btn"
+            disabled={bulkBusy}
+            onClick={async () => {
+              setBulkBusy(true);
+              try {
+                const res = await importItemsBatch(api, SAMPLE_STORE_ITEMS);
+                setMsg(
+                  `Loaded ${res.created} sample retail SKU(s)${res.failed ? ` (${res.failed} already existed)` : ""}. Ready for POS billing!`
+                );
+                void load();
+              } finally {
+                setBulkBusy(false);
+              }
+            }}
+          >
+            {bulkBusy ? "Loading..." : "Load 8 Sample Store Items"}
+          </button>
         </div>
       </div>
       {msg && <div className="kh-card" style={{ marginBottom: 14 }}>{msg}</div>}

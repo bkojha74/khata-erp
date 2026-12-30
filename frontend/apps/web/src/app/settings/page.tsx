@@ -125,6 +125,46 @@ export default function SettingsPage() {
               />
               Use compact thermal receipt formatting when printing
             </label>
+            <label style={{ display: "flex", gap: 8, alignItems: "center" }}>
+              <input
+                type="checkbox"
+                checked={prefs.autoPrintReceipt}
+                onChange={(e) => savePrefs({ ...prefs, autoPrintReceipt: e.target.checked })}
+              />
+              Auto-open print dialog immediately after finalizing POS invoice
+            </label>
+            <div>
+              <label style={{ display: "block", fontSize: 11, fontWeight: 600, marginBottom: 4 }}>
+                Counter UPI ID for Dynamic Payment QR (optional)
+              </label>
+              <input
+                className="kh-input"
+                placeholder="e.g. yourshop@okicici or 9876543210@ybl"
+                value={prefs.upiVpa}
+                onChange={(e) => savePrefs({ ...prefs, upiVpa: e.target.value })}
+              />
+            </div>
+            <div>
+              <label style={{ display: "block", fontSize: 11, fontWeight: 600, marginBottom: 4 }}>
+                Interface Language (Navigation &amp; Quick Help)
+              </label>
+              <select
+                className="kh-select"
+                value={prefs.uiLocale}
+                onChange={(e) => savePrefs({ ...prefs, uiLocale: e.target.value === "hi" ? "hi" : "en" })}
+              >
+                <option value="en">English (Default)</option>
+                <option value="hi">हिन्दी / Hinglish Labels</option>
+              </select>
+            </div>
+            <label style={{ display: "flex", gap: 8, alignItems: "center" }}>
+              <input
+                type="checkbox"
+                checked={prefs.practiceModeBanner}
+                onChange={(e) => savePrefs({ ...prefs, practiceModeBanner: e.target.checked })}
+              />
+              Show Staff Practice / Training Mode banner on this counter
+            </label>
           </div>
         </div>
       </div>

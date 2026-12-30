@@ -1066,3 +1066,26 @@ export function phonesMatch(a?: string | null, b?: string | null): boolean {
   }
   return false;
 }
+
+export { buildUpiPayUri, encodeQrMatrix } from "./qr";
+export { getUiDictionary, type LocaleDictionary, type UiLocale } from "./i18n";
+
+/** Matches historical order lines against live in-stock storefront items for 1-tap reorder. */
+export function buildShopReorderCart(
+  liveItems: PublicShopItem[],
+  orderLines: Pick<CustomerOrderLine, "item_id" | "sku" | "qty_milli">[]
+): { item: PublicShopItem; qtyMilli: number; discountPaise: number }[] {
+  const nextCart: { item: PublicShopItem; qtyMilli: number; discountPaise: number }[] = [];
+  for (const ln of orderLines) {
+    const match = liveItems.find((it) => it.item_id === ln.item_id || it.sku === ln.sku);
+    if (match && match.current_stock_milli > 0) {
+      const qtyMilli = Math.min(ln.qty_milli, match.current_stock_milli);
+      nextCart.push({
+        item: match,
+        qtyMilli,
+        discountPaise: computeItemOfferDiscountPaise(match, qtyMilli)
+      });
+    }
+  }
+  return nextCart;
+}

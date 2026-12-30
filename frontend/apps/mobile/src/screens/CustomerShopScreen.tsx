@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { ActivityIndicator, Image, KeyboardAvoidingView, Platform, ScrollView, Text, TextInput, TouchableOpacity, View } from "react-native";
 import { ErpApiClient } from "@khata/api-client";
 import {
+  buildShopReorderCart,
   computeCartTotalsPaise,
   computeItemOfferDiscountPaise,
   formatItemOfferLabel,
@@ -110,6 +111,44 @@ export function CustomerShopScreen({
         // ignore if offline
       });
   }, [loadOrders, api]);
+
+  async function handleReorder(ord: CustomerOrder) {
+    setBusy(true);
+    setStatusMsg("");
+    try {
+      const res = await api.listShopItems(ord.tenant_code);
+      const live = res.items || [];
+      const existingShop =
+        shops.find((s) => s.tenant_code === ord.tenant_code || s.tenant_id === ord.tenant_id) ||
+        ({
+          tenant_id: ord.tenant_id,
+          tenant_code: ord.tenant_code,
+          company_name: ord.company_name,
+          state_code: "27",
+          branches: ord.branch_id ? [{ branch_id: ord.branch_id, name: "Main Branch", state_code: "27" }] : []
+        } as PublicShopSummary);
+      const nextCart = buildShopReorderCart(live, ord.lines);
+      setSelectedShop(existingShop);
+      setShopItems(live);
+      setCart(nextCart);
+      if (ord.delivery_address && ord.fulfillment_type === "DELIVERY") {
+        setFulfillmentType("DELIVERY");
+        setDeliveryAddress(ord.delivery_address);
+      } else if (ord.fulfillment_type === "PICKUP") {
+        setFulfillmentType("PICKUP");
+      }
+      setTab("SHOPS");
+      setStatusMsg(
+        nextCart.length > 0
+          ? `Loaded ${nextCart.length} item(s) from ${ord.order_number} into your cart.`
+          : `Opened ${ord.company_name}, but items from ${ord.order_number} are out of stock.`
+      );
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? err.message : "Could not load shop items for reorder");
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function selectShop(shop: PublicShopSummary) {
     setSelectedShop(shop);
@@ -690,6 +729,13 @@ export function CustomerShopScreen({
                   <Text style={{ fontSize: 15, fontWeight: "800", marginTop: 4 }}>
                     Total: {formatPaiseINR(ord.final_total_paise || ord.estimated_total_paise)}
                   </Text>
+                  <TouchableOpacity
+                    disabled={busy}
+                    onPress={() => void handleReorder(ord)}
+                    style={{ marginTop: 8, backgroundColor: "#F0FDFA", borderWidth: 1, borderColor: "#0F766E", padding: 7, borderRadius: 6, alignItems: "center" }}
+                  >
+                    <Text style={{ color: "#0F766E", fontWeight: "700", fontSize: 12 }}>1-Tap Reorder Same Items</Text>
+                  </TouchableOpacity>
                   {ord.payment_status === "PAYMENT_FAILED" && (
                     <View style={{ marginTop: 8, backgroundColor: "#FEF2F2", borderWidth: 1, borderColor: "#FECACA", padding: 8, borderRadius: 6, gap: 3 }}>
                       <Text style={{ color: "#991B1B", fontWeight: "700", fontSize: 12 }}>

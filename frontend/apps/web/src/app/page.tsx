@@ -28,6 +28,7 @@ import {
 } from "../components/DashboardDetailModal";
 import { ErpAppShell } from "../components/ErpAppShell";
 import { useAuth } from "../context/AuthContext";
+import { importItemsBatch, SAMPLE_STORE_ITEMS } from "../lib/catalogImport";
 
 type DashboardPopupTab =
   | "daily_sales"
@@ -51,12 +52,24 @@ export default function DashboardPage() {
   const [purchases, setPurchases] = useState<PurchaseBill[]>([]);
   const [conflicts, setConflicts] = useState<OfflineConflict[]>([]);
   const [loading, setLoading] = useState(false);
+  const [sampleBusy, setSampleBusy] = useState(false);
+  const [guideDismissed, setGuideDismissed] = useState(false);
   const [activePopup, setActivePopup] = useState<DashboardPopupTab | null>(null);
+
+  useEffect(() => {
+    if (!session?.tenant_id || typeof window === "undefined") return;
+    try {
+      setGuideDismissed(window.localStorage.getItem(`khata_onboarding_dismissed_${session.tenant_id}`) === "1");
+    } catch {
+      // ignore storage errors
+    }
+  }, [session?.tenant_id]);
 
   const loadDashboard = useCallback(async () => {
     if (!session?.access_token || isCashier || isCustomer) return;
     setLoading(true);
-    const today = new Date().toISOString().slice(0, 10);
+    const dNow = new Date();
+    const today = `${dNow.getFullYear()}-${String(dNow.getMonth() + 1).padStart(2, "0")}-${String(dNow.getDate()).padStart(2, "0")}`;
     try {
       const [pRes, saRes, cuRes, itRes, puRes, cfRes] = await Promise.allSettled([
         api.getProfitBreakdown(today),
@@ -137,8 +150,101 @@ export default function DashboardPage() {
   const shownLowStock = metrics.lowStockSkus.length;
   const conflictsCount = metrics.openConflicts.length;
 
+  const showOnboardingGuide =
+    !loading && !guideDismissed && (items.length === 0 || customers.length === 0 || sales.length === 0);
+
   return (
     <ErpAppShell todayProfitPaise={dailyProfit}>
+      {showOnboardingGuide && (
+        <section
+          className="kh-card"
+          style={{ marginBottom: 16, background: "#F0FDFA", borderColor: "#5EEAD4" }}
+          aria-label="Quick Start Store Setup Checklist"
+        >
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap", marginBottom: 10 }}>
+            <div>
+              <strong style={{ fontSize: 15, color: "var(--brand-primary)" }}>Quick Start Guide — 3 Steps to Go Live</strong>
+              <div style={{ fontSize: 12, color: "var(--brand-muted)" }}>
+                Complete these essentials once to unlock live billing, Khatabook tracking, and daily GST profits.
+              </div>
+            </div>
+            <button
+              type="button"
+              className="kh-btn kh-btn-secondary"
+              style={{ padding: "4px 10px", fontSize: 11 }}
+              onClick={() => {
+                setGuideDismissed(true);
+                if (session?.tenant_id) {
+                  try {
+                    window.localStorage.setItem(`khata_onboarding_dismissed_${session.tenant_id}`, "1");
+                  } catch {
+                    // ignore
+                  }
+                }
+              }}
+            >
+              Dismiss Guide
+            </button>
+          </div>
+          <div className="kh-grid-3" style={{ gap: 10 }}>
+            <div className="kh-card" style={{ padding: 12, background: "#FFFFFF" }}>
+              <div style={{ fontWeight: 700, fontSize: 13, marginBottom: 4 }}>
+                {items.length > 0 ? "✅" : "1️⃣"} Add or Import SKUs ({items.length})
+              </div>
+              <div style={{ fontSize: 12, color: "var(--brand-muted)", marginBottom: 8 }}>
+                Upload a CSV or load 8 starter retail items in 1 click.
+              </div>
+              <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                <Link href="/inventory" className="kh-btn kh-btn-secondary" style={{ textDecoration: "none", fontSize: 12, padding: "5px 10px" }}>
+                  Open Inventory
+                </Link>
+                {items.length === 0 && (
+                  <button
+                    type="button"
+                    className="kh-btn"
+                    style={{ fontSize: 12, padding: "5px 10px" }}
+                    disabled={sampleBusy}
+                    onClick={async () => {
+                      setSampleBusy(true);
+                      try {
+                        await importItemsBatch(api, SAMPLE_STORE_ITEMS);
+                        await loadDashboard();
+                      } finally {
+                        setSampleBusy(false);
+                      }
+                    }}
+                  >
+                    {sampleBusy ? "Loading..." : "Load Sample Items"}
+                  </button>
+                )}
+              </div>
+            </div>
+            <div className="kh-card" style={{ padding: 12, background: "#FFFFFF" }}>
+              <div style={{ fontWeight: 700, fontSize: 13, marginBottom: 4 }}>
+                {customers.length > 0 ? "✅" : "2️⃣"} Add First Khata Customer ({customers.length})
+              </div>
+              <div style={{ fontSize: 12, color: "var(--brand-muted)", marginBottom: 8 }}>
+                Track Udhaar credit limits &amp; send WhatsApp payment reminders.
+              </div>
+              <Link href="/khatabook" className="kh-btn kh-btn-secondary" style={{ textDecoration: "none", fontSize: 12, padding: "5px 10px" }}>
+                Add Customer →
+              </Link>
+            </div>
+            <div className="kh-card" style={{ padding: 12, background: "#FFFFFF" }}>
+              <div style={{ fontWeight: 700, fontSize: 13, marginBottom: 4 }}>
+                {sales.length > 0 ? "✅" : "3️⃣"} Issue First GST Bill ({sales.length})
+              </div>
+              <div style={{ fontSize: 12, color: "var(--brand-muted)", marginBottom: 8 }}>
+                Press F2 to scan &amp; F9 to finalize Cash/UPI/Khata invoices.
+              </div>
+              <Link href="/sales/pos" className="kh-btn" style={{ textDecoration: "none", fontSize: 12, padding: "5px 10px" }}>
+                Open POS Terminal →
+              </Link>
+            </div>
+          </div>
+        </section>
+      )}
+
       {/* Top 4 Selectable KPI Cards */}
       {loading && sales.length === 0 && items.length === 0 && !profit ? (
         <section className="kh-grid-4" style={{ marginBottom: 16 }} aria-busy="true" aria-label="Loading dashboard metrics">

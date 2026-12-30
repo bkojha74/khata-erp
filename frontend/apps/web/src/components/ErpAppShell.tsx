@@ -6,16 +6,19 @@ import { usePathname, useRouter } from "next/navigation";
 import {
   WORLD_STANDARD_MENU,
   decodeJwtClaims,
+  getUiDictionary,
   hasPermission,
   formatPaiseINR,
   type AuthSession,
   type Customer,
   type InventoryItem,
   type NotificationReceipt,
-  type TenantBranding
+  type TenantBranding,
+  type UiLocale
 } from "@khata/shared-types";
 import { buildThemeTokens, toWebCssVariables } from "@khata/theme-tokens";
 import { useAuth } from "../context/AuthContext";
+import { readCounterPrefs, writeCounterPrefs } from "../lib/counterPrefs";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { resolveGatewayUrl } from "../lib/gatewayUrl";
 
@@ -47,6 +50,21 @@ export function ErpAppShell({
   const [quickItems, setQuickItems] = useState<InventoryItem[]>([]);
   const [quickCustomers, setQuickCustomers] = useState<Customer[]>([]);
   const [navOpen, setNavOpen] = useState(false);
+  const [eodOpenNudge, setEodOpenNudge] = useState(false);
+  const [helpOpen, setHelpOpen] = useState(false);
+  const [uiLocale, setUiLocale] = useState<UiLocale>("en");
+  const [practiceBanner, setPracticeBanner] = useState(false);
+
+  useEffect(() => {
+    const syncPrefs = () => {
+      const p = readCounterPrefs();
+      setUiLocale(p.uiLocale);
+      setPracticeBanner(p.practiceModeBanner);
+    };
+    syncPrefs();
+    window.addEventListener("khata:prefs-updated", syncPrefs);
+    return () => window.removeEventListener("khata:prefs-updated", syncPrefs);
+  }, []);
 
   const branding = propBranding ?? auth.branding;
   const userPermissions = propPerms ?? auth.session?.permissions ?? ["*"];
@@ -58,6 +76,7 @@ export function ErpAppShell({
         auth.session?.role_name === "PLATFORM_MANAGER"
     );
   const canSeeProfit = hasPermission(userPermissions, "reports:profit:read");
+  const canCloseEod = hasPermission(userPermissions, "reports:eod:close") || hasPermission(userPermissions, "reports:sales:read");
 
   useEffect(() => {
     if (auth.authReady && !auth.session?.access_token) {
@@ -101,9 +120,21 @@ export function ErpAppShell({
       }
     };
     refreshHeaderMetric();
+    if (canCloseEod && auth.session?.role_name !== "CUSTOMER") {
+      const d = new Date();
+      const localToday = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+      if (d.getHours() >= 19) {
+        void auth.api
+          .getEodSnapshot(localToday)
+          .then(() => setEodOpenNudge(false))
+          .catch(() => setEodOpenNudge(true));
+      } else {
+        setEodOpenNudge(false);
+      }
+    }
     window.addEventListener("khata:sales-updated", refreshHeaderMetric);
     return () => window.removeEventListener("khata:sales-updated", refreshHeaderMetric);
-  }, [todayProfitPaise, canSeeProfit, auth.session, auth.api]);
+  }, [todayProfitPaise, canSeeProfit, canCloseEod, auth.session, auth.api]);
 
   useEffect(() => {
     if (!auth.session?.access_token) return;
@@ -130,6 +161,7 @@ export function ErpAppShell({
         setSearchOpen(false);
         setNavOpen(false);
         setNotifOpen(false);
+        setHelpOpen(false);
       }
     };
     window.addEventListener("keydown", onKey);
@@ -322,6 +354,7 @@ export function ErpAppShell({
         <nav style={{ display: "flex", flexDirection: "column", gap: 6, flex: 1 }}>
           {visibleMenu.map((m) => {
             const active = pathname === m.route;
+            const localizedLabel = getUiDictionary(uiLocale).menuLabels[m.id] || m.label;
             return (
               <Link
                 key={m.id}
@@ -336,7 +369,7 @@ export function ErpAppShell({
                   fontSize: 14
                 }}
               >
-                {m.label}
+                {localizedLabel}
               </Link>
             );
           })}
@@ -418,6 +451,22 @@ export function ErpAppShell({
             </div>
           </div>
           <div className="kh-header-actions" style={{ position: "relative" }}>
+            {eodOpenNudge && pathname !== "/reports" && (
+              <Link
+                href="/reports"
+                className="kh-badge"
+                style={{
+                  background: "#FEF3C7",
+                  color: "#92400E",
+                  border: "1px solid #F59E0B",
+                  textDecoration: "none",
+                  fontWeight: 700,
+                  padding: "5px 10px"
+                }}
+              >
+                Close Today&apos;s EOD →
+              </Link>
+            )}
             <button type="button" className="kh-btn kh-btn-secondary" onClick={() => setSearchOpen(true)}>
               Quick Search (Ctrl+K)
             </button>
@@ -518,6 +567,28 @@ export function ErpAppShell({
                 )}
               </div>
             )}
+            <button
+              type="button"
+              className="kh-btn kh-btn-secondary"
+              title="Switch English / Hindi-Hinglish labels"
+              style={{ padding: "7px 10px", fontSize: 12 }}
+              onClick={() => {
+                const cur = readCounterPrefs();
+                const nextLocale: UiLocale = cur.uiLocale === "hi" ? "en" : "hi";
+                writeCounterPrefs({ ...cur, uiLocale: nextLocale });
+              }}
+            >
+              {uiLocale === "hi" ? "EN" : "हिं / EN"}
+            </button>
+            <button
+              type="button"
+              className="kh-btn kh-btn-secondary"
+              title="Quick Help & Keyboard Shortcuts"
+              style={{ padding: "7px 10px", fontSize: 12, fontWeight: 700 }}
+              onClick={() => setHelpOpen(true)}
+            >
+              ? Help
+            </button>
             <Link href="/settings" className="kh-btn kh-btn-secondary" title="Account & Counter Settings" style={{ textDecoration: "none", padding: "7px 11px" }}>
               ⚙
             </Link>
@@ -528,7 +599,75 @@ export function ErpAppShell({
             </span>
           </div>
         </header>
+        {practiceBanner && (
+          <div
+            className="kh-card no-print"
+            style={{
+              marginBottom: 12,
+              background: "#FFFBEB",
+              borderColor: "#F59E0B",
+              padding: "8px 14px",
+              display: "flex",
+              justifyContent: "space-between",
+              alignItems: "center",
+              gap: 10,
+              flexWrap: "wrap",
+              fontSize: 12
+            }}
+          >
+            <span>
+              <strong style={{ color: "#92400E" }}>TRAINING / PRACTICE COUNTER BANNER:</strong> Verify bills carefully before finalizing or switch off this indicator under Settings.
+            </span>
+            <Link href="/settings" style={{ color: "#B45309", fontWeight: 700 }}>
+              Settings →
+            </Link>
+          </div>
+        )}
         <ErrorBoundary>{children}</ErrorBoundary>
+
+        {helpOpen && (
+          <div className="no-print kh-modal-backdrop" onClick={() => setHelpOpen(false)}>
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label={getUiDictionary(uiLocale).helpTitle}
+              className="kh-card"
+              onClick={(e) => e.stopPropagation()}
+              style={{ width: "100%", maxWidth: 520, maxHeight: "88vh", overflowY: "auto", padding: 20 }}
+            >
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
+                <h3 style={{ margin: 0 }}>{getUiDictionary(uiLocale).helpTitle}</h3>
+                <button type="button" className="kh-btn kh-btn-secondary" onClick={() => setHelpOpen(false)}>
+                  Close
+                </button>
+              </div>
+              <div style={{ marginBottom: 14 }}>
+                <div style={{ fontSize: 12, fontWeight: 700, color: "var(--brand-primary)", marginBottom: 6 }}>
+                  {getUiDictionary(uiLocale).shortcutsTitle}
+                </div>
+                <div style={{ display: "grid", gap: 6, fontSize: 13 }}>
+                  <div><span className="kh-badge">Ctrl + K</span> Jump to any page, SKU, or Khata customer</div>
+                  <div><span className="kh-badge">F2</span> Focus Barcode / SKU search in POS</div>
+                  <div><span className="kh-badge">F9</span> Finalize &amp; Issue GST Invoice in POS</div>
+                  <div><span className="kh-badge">Esc</span> Close any active modal or search popup</div>
+                </div>
+              </div>
+              <div>
+                <div style={{ fontSize: 12, fontWeight: 700, color: "var(--brand-primary)", marginBottom: 6 }}>
+                  {getUiDictionary(uiLocale).glossaryTitle}
+                </div>
+                <div style={{ display: "grid", gap: 8 }}>
+                  {getUiDictionary(uiLocale).glossary.map((g) => (
+                    <div key={g.term} style={{ padding: 10, borderRadius: 8, background: "var(--brand-surface)", border: "1px solid var(--brand-border)" }}>
+                      <div style={{ fontWeight: 700, fontSize: 13 }}>{g.term}</div>
+                      <div style={{ fontSize: 12, color: "var(--brand-muted)", marginTop: 2 }}>{g.explanation}</div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
 
         {auth.session?.role_name === "CASHIER" && auth.needsDailyBranchPick && auth.permittedBranches.length > 0 && (
           <div className="no-print kh-modal-backdrop">
