@@ -21,6 +21,7 @@ import { InvoiceReceiptModal } from "./InvoiceReceiptModal";
 import { InvoiceSlipLookupModal } from "./InvoiceSlipLookupModal";
 import { PosCatalogShelf } from "./PosCatalogShelf";
 import { QuickCustomerModal } from "./QuickCustomerModal";
+import { UpiQrCard } from "./UpiQrCard";
 import { useAuth } from "../context/AuthContext";
 import { readCounterPrefs } from "../lib/counterPrefs";
 
@@ -696,6 +697,25 @@ export function CashierWorkspace() {
           </div>
 
           {/* Available Stock Counter Shelf */}
+          {items.some((i) => i.active !== false && i.current_stock_milli > 0) && (
+            <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+              <span style={{ fontSize: 11, fontWeight: 700, color: "var(--brand-muted)" }}>Quick Tap:</span>
+              {items
+                .filter((i) => i.active !== false && i.current_stock_milli > 0)
+                .slice(0, 6)
+                .map((it) => (
+                  <button
+                    key={`cw-pin-${it.item_id}`}
+                    type="button"
+                    className="kh-btn kh-btn-secondary"
+                    style={{ padding: "4px 9px", fontSize: 11 }}
+                    onClick={() => addItemToCart(it)}
+                  >
+                    + {it.name} ({formatPaiseINR(it.selling_price_paise)})
+                  </button>
+                ))}
+            </div>
+          )}
           <PosCatalogShelf
             items={filteredCatalog}
             branches={branches}
@@ -1234,6 +1254,15 @@ export function CashierWorkspace() {
               Enforce customer credit limit
             </label>
 
+            {Math.round(Math.max(0, Number(upiRs || 0)) * 100) > 0 && readCounterPrefs().upiVpa && (
+              <UpiQrCard
+                vpa={readCounterPrefs().upiVpa}
+                payeeName={branding.companyName}
+                amountPaise={Math.round(Math.max(0, Number(upiRs || 0)) * 100)}
+                note="Counter UPI Payment"
+              />
+            )}
+
             <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
               <button type="button" className="kh-btn kh-btn-secondary" onClick={() => setShowPayModal(false)}>
                 Cancel
@@ -1251,6 +1280,7 @@ export function CashierWorkspace() {
           invoice={lastReceipt}
           branding={branding}
           taxProfile={taxProfile}
+          customerPhone={customers.find((c) => c.customer_id === lastReceipt.customer_id)?.phone}
           onClose={() => setShowReceipt(false)}
         />
       )}

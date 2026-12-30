@@ -16,6 +16,7 @@ import {
 } from "@khata/shared-types";
 import { buildThemeTokens } from "@khata/theme-tokens";
 import { CustomerPickerModal, type CreateCustomerInput } from "../components/CustomerPickerModal";
+import { BarcodeScanModal } from "../components/BarcodeScanModal";
 import { shareReceipt, shareReceiptViaWhatsApp, type MobileReceiptSummary } from "../native/nativeIntegrations";
 
 export interface PosScreenProps {
@@ -50,6 +51,7 @@ export function PosScreen({
   const [cart, setCart] = useState<{ item: InventoryItem; qtyMilli: number }[]>([]);
   const [localCustomerId, setLocalCustomerId] = useState("");
   const [showCustomerModal, setShowCustomerModal] = useState(false);
+  const [showScanner, setShowScanner] = useState(false);
   const [cashRs, setCashRs] = useState("0");
   const [digitalRs, setDigitalRs] = useState("0");
   const [creditRs, setCreditRs] = useState("0");
@@ -231,13 +233,48 @@ export function PosScreen({
         )}
       </View>
 
-      <TextInput
-        value={query}
-        onChangeText={setQuery}
-        onSubmitEditing={handleBarcodeExactMatch}
-        placeholder="Scan barcode or search SKU / item..."
-        style={{ backgroundColor: "#FFF", padding: 10, borderRadius: 8, borderWidth: 1, borderColor: "#E2E8F0", marginBottom: 10 }}
-      />
+      <View style={{ flexDirection: "row", gap: 8, marginBottom: 10 }}>
+        <TextInput
+          value={query}
+          onChangeText={setQuery}
+          onSubmitEditing={handleBarcodeExactMatch}
+          placeholder="Scan barcode or search SKU / item..."
+          style={{ flex: 1, backgroundColor: "#FFF", padding: 10, borderRadius: 8, borderWidth: 1, borderColor: "#E2E8F0" }}
+        />
+        <TouchableOpacity
+          onPress={() => setShowScanner(true)}
+          style={{ backgroundColor: "#0F766E", paddingHorizontal: 12, borderRadius: 8, justifyContent: "center" }}
+        >
+          <Text style={{ color: "#FFF", fontWeight: "700", fontSize: 12 }}>📷 Scan</Text>
+        </TouchableOpacity>
+      </View>
+
+      {!query.trim() && items.some((i) => i.active !== false && i.current_stock_milli > 0) && (
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 10 }}>
+          {items
+            .filter((i) => i.active !== false && i.current_stock_milli > 0)
+            .slice(0, 6)
+            .map((it) => (
+              <TouchableOpacity
+                key={`mpin-${it.item_id}`}
+                onPress={() => addOrIncrement(it)}
+                style={{
+                  backgroundColor: "#FFF",
+                  borderWidth: 1,
+                  borderColor: "#CBD5E1",
+                  paddingHorizontal: 10,
+                  paddingVertical: 6,
+                  borderRadius: 8,
+                  marginRight: 6
+                }}
+              >
+                <Text style={{ fontSize: 11, fontWeight: "700", color: theme.textPrimary }}>
+                  + {it.name} ({formatPaiseINR(it.selling_price_paise)})
+                </Text>
+              </TouchableOpacity>
+            ))}
+        </ScrollView>
+      )}
 
       {cart.length > 0 && (
         <View style={{ backgroundColor: "#F0FDFA", borderWidth: 1.5, borderColor: theme.primary, padding: 10, borderRadius: 10, marginBottom: 10, gap: 8 }}>
@@ -421,7 +458,23 @@ export function PosScreen({
               </TouchableOpacity>
             );
           })}
-        </ScrollView>
+          <BarcodeScanModal
+        visible={showScanner}
+        onClose={() => setShowScanner(false)}
+        onScanned={(code) => {
+          const lc = code.toLowerCase();
+          const hit = items.find(
+            (it) => (it.barcode || "").toLowerCase() === lc || it.sku.toLowerCase() === lc
+          );
+          if (hit) {
+            addOrIncrement(hit);
+            setStatus(`Scanned ${hit.name}`);
+          } else {
+            setQuery(code);
+          }
+        }}
+      />
+    </ScrollView>
         {selectedCustomer && (
           <View style={{ backgroundColor: "#F8FAFC", borderRadius: 6, padding: 8, marginBottom: 8, borderWidth: 1, borderColor: "#E2E8F0" }}>
             <Text style={{ fontSize: 12, fontWeight: "600", color: "#0F172A" }}>
@@ -546,6 +599,22 @@ export function PosScreen({
               }
             : undefined
         }
+      />
+      <BarcodeScanModal
+        visible={showScanner}
+        onClose={() => setShowScanner(false)}
+        onScanned={(code) => {
+          const lc = code.toLowerCase();
+          const hit = items.find(
+            (it) => (it.barcode || "").toLowerCase() === lc || it.sku.toLowerCase() === lc
+          );
+          if (hit) {
+            addOrIncrement(hit);
+            setStatus(`Scanned ${hit.name}`);
+          } else {
+            setQuery(code);
+          }
+        }}
       />
     </ScrollView>
   );

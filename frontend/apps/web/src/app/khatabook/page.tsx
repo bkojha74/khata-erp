@@ -15,6 +15,7 @@ export default function KhatabookPage() {
   const { api, session } = useAuth();
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [customerSearch, setCustomerSearch] = useState("");
+  const [dueFilter, setDueFilter] = useState<"ALL" | "DUE" | "AT_LIMIT">("ALL");
   const [customersNextCursor, setCustomersNextCursor] = useState<string | undefined>(undefined);
   const [selected, setSelected] = useState<Customer | null>(null);
   const [entries, setEntries] = useState<KhataEntry[]>([]);
@@ -211,13 +212,33 @@ export default function KhatabookPage() {
             </button>
           </form>
 
-          <input
-            className="kh-input"
-            placeholder="Search customer by name or phone..."
-            value={customerSearch}
-            onChange={(e) => setCustomerSearch(e.target.value)}
-            style={{ marginBottom: 10 }}
-          />
+          <div style={{ display: "flex", gap: 6, marginBottom: 10, flexWrap: "wrap" }}>
+            <input
+              className="kh-input"
+              style={{ flex: 1, minWidth: 160 }}
+              placeholder="Search customer by name or phone..."
+              value={customerSearch}
+              onChange={(e) => setCustomerSearch(e.target.value)}
+            />
+            {[
+              { id: "ALL" as const, label: `All (${customers.length})` },
+              { id: "DUE" as const, label: `With Due (${customers.filter((c) => c.current_balance_paise > 0).length})` },
+              {
+                id: "AT_LIMIT" as const,
+                label: `At / Over Limit (${customers.filter((c) => c.credit_limit_paise > 0 && c.current_balance_paise >= c.credit_limit_paise).length})`
+              }
+            ].map((f) => (
+              <button
+                key={f.id}
+                type="button"
+                className={`kh-btn ${dueFilter === f.id ? "" : "kh-btn-secondary"}`}
+                style={{ padding: "5px 10px", fontSize: 11 }}
+                onClick={() => setDueFilter(f.id)}
+              >
+                {f.label}
+              </button>
+            ))}
+          </div>
 
           <table className="kh-table">
             <thead>
@@ -230,6 +251,8 @@ export default function KhatabookPage() {
             <tbody>
               {customers
                 .filter((c) => {
+                  if (dueFilter === "DUE" && c.current_balance_paise <= 0) return false;
+                  if (dueFilter === "AT_LIMIT" && !(c.credit_limit_paise > 0 && c.current_balance_paise >= c.credit_limit_paise)) return false;
                   const s = customerSearch.trim().toLowerCase();
                   if (!s) return true;
                   return c.name.toLowerCase().includes(s) || c.phone.toLowerCase().includes(s);

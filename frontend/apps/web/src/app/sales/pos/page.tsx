@@ -19,6 +19,7 @@ import { InvoiceReceiptModal } from "../../../components/InvoiceReceiptModal";
 import { InvoiceSlipLookupModal } from "../../../components/InvoiceSlipLookupModal";
 import { PosCatalogShelf } from "../../../components/PosCatalogShelf";
 import { QuickCustomerModal } from "../../../components/QuickCustomerModal";
+import { UpiQrCard } from "../../../components/UpiQrCard";
 import { useAuth } from "../../../context/AuthContext";
 import { readCounterPrefs } from "../../../lib/counterPrefs";
 
@@ -368,8 +369,27 @@ export default function PosPage() {
                 void handleBarcodeLookup();
               }
             }}
-            style={{ marginBottom: 12 }}
+            style={{ marginBottom: 10 }}
           />
+          {items.some((i) => i.active !== false && i.current_stock_milli > 0) && (
+            <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center", marginBottom: 10 }}>
+              <span style={{ fontSize: 11, fontWeight: 700, color: "var(--brand-muted)" }}>Quick Tap:</span>
+              {items
+                .filter((i) => i.active !== false && i.current_stock_milli > 0)
+                .slice(0, 6)
+                .map((it) => (
+                  <button
+                    key={`pin-${it.item_id}`}
+                    type="button"
+                    className="kh-btn kh-btn-secondary"
+                    style={{ padding: "4px 9px", fontSize: 11 }}
+                    onClick={() => addItemToCart(it)}
+                  >
+                    + {it.name} ({formatPaiseINR(it.selling_price_paise)})
+                  </button>
+                ))}
+            </div>
+          )}
           <PosCatalogShelf
             items={filteredItems}
             branches={branches}
@@ -638,6 +658,15 @@ export default function PosPage() {
               Enforce customer credit limit
             </label>
 
+            {digitalPaise > 0 && readCounterPrefs().upiVpa && (
+              <UpiQrCard
+                vpa={readCounterPrefs().upiVpa}
+                payeeName={branding.companyName}
+                amountPaise={digitalPaise}
+                note="POS Counter UPI"
+              />
+            )}
+
             <button className="kh-btn" style={{ width: "100%" }} disabled={cart.length === 0} onClick={() => void handleCheckout()}>
               Finalize &amp; Issue GST Invoice (F9)
             </button>
@@ -800,6 +829,7 @@ export default function PosPage() {
           invoice={lastReceipt}
           branding={branding}
           taxProfile={taxProfile}
+          customerPhone={customers.find((c) => c.customer_id === lastReceipt.customer_id)?.phone}
           onClose={() => setShowReceipt(false)}
         />
       )}

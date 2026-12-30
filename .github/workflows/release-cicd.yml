@@ -130,8 +130,8 @@ jobs:
             packages/api-client/src/index.ts \
             packages/shared-types/src/index.ts
           mkdir -p "$OUT/node_modules/@khata/api-client" "$OUT/node_modules/@khata/shared-types"
-          cp "$OUT/packages/api-client/src/index.js" "$OUT/node_modules/@khata/api-client/index.js"
-          cp "$OUT/packages/shared-types/src/index.js" "$OUT/node_modules/@khata/shared-types/index.js"
+          cp -r "$OUT/packages/api-client/src/." "$OUT/node_modules/@khata/api-client/"
+          cp -r "$OUT/packages/shared-types/src/." "$OUT/node_modules/@khata/shared-types/"
           node --test "$OUT/apps/mobile/test/offlineQueue.test.js" "$OUT/packages/shared-types/test/index.test.js"
 
       - name: Build Next.js production web app

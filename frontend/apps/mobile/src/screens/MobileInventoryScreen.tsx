@@ -13,6 +13,7 @@ import {
 } from "@khata/shared-types";
 import { buildThemeTokens } from "@khata/theme-tokens";
 import { MobileImagePickerField } from "../components/MobileImagePickerField";
+import { BarcodeScanModal } from "../components/BarcodeScanModal";
 
 export function MobileInventoryScreen({
   api,
@@ -56,6 +57,7 @@ export function MobileInventoryScreen({
   const [editImageUrl, setEditImageUrl] = useState("");
   const [editActive, setEditActive] = useState(true);
   const [search, setSearch] = useState("");
+  const [scanTarget, setScanTarget] = useState<"search" | "add_barcode" | null>(null);
   const [lowStockOnly, setLowStockOnly] = useState(false);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState("");
@@ -233,12 +235,20 @@ export function MobileInventoryScreen({
             placeholder="Item Name *"
             style={{ borderWidth: 1, borderColor: "#CBD5E1", borderRadius: 6, padding: 8 }}
           />
-          <TextInput
-            value={barcode}
-            onChangeText={setBarcode}
-            placeholder="Barcode / EAN (optional)"
-            style={{ borderWidth: 1, borderColor: "#CBD5E1", borderRadius: 6, padding: 8 }}
-          />
+          <View style={{ flexDirection: "row", gap: 6, alignItems: "center" }}>
+            <TextInput
+              value={barcode}
+              onChangeText={setBarcode}
+              placeholder="Barcode / EAN (optional)"
+              style={{ flex: 1, borderWidth: 1, borderColor: "#CBD5E1", borderRadius: 6, padding: 8 }}
+            />
+            <TouchableOpacity
+              onPress={() => setScanTarget("add_barcode")}
+              style={{ backgroundColor: "#0F766E", paddingHorizontal: 10, paddingVertical: 9, borderRadius: 6 }}
+            >
+              <Text style={{ fontSize: 11, fontWeight: "700", color: "#FFF" }}>📷 Scan</Text>
+            </TouchableOpacity>
+          </View>
           <View style={{ flexDirection: "row", gap: 8 }}>
             <TextInput
               value={uom}
@@ -335,12 +345,27 @@ export function MobileInventoryScreen({
           style={{ flex: 1, backgroundColor: "#FFF", padding: 10, borderRadius: 8, borderWidth: 1, borderColor: "#E2E8F0" }}
         />
         <TouchableOpacity
+          onPress={() => setScanTarget("search")}
+          style={{ paddingHorizontal: 10, justifyContent: "center", borderRadius: 8, backgroundColor: "#0F766E" }}
+        >
+          <Text style={{ fontSize: 11, fontWeight: "700", color: "#FFF" }}>📷</Text>
+        </TouchableOpacity>
+        <TouchableOpacity
           onPress={() => setLowStockOnly((v) => !v)}
           style={{ paddingHorizontal: 10, justifyContent: "center", borderRadius: 8, backgroundColor: lowStockOnly ? "#D97706" : "#E2E8F0" }}
         >
           <Text style={{ fontSize: 11, fontWeight: "700", color: lowStockOnly ? "#FFF" : "#1E293B" }}>Low Stock</Text>
         </TouchableOpacity>
       </View>
+
+      <BarcodeScanModal
+        visible={scanTarget !== null}
+        onClose={() => setScanTarget(null)}
+        onScanned={(code) => {
+          if (scanTarget === "add_barcode") setBarcode(code);
+          else setSearch(code);
+        }}
+      />
 
       <View style={{ gap: 8, paddingBottom: 24 }}>
         {filtered.map((it) => {

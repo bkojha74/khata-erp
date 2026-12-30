@@ -36,3 +36,5 @@ build/
 Thumbs.db
 .idea/
 .vscode/
+
+main.go

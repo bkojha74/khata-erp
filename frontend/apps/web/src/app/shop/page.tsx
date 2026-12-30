@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
+  buildShopReorderCart,
   computeCartTotalsPaise,
   computeItemOfferDiscountPaise,
   formatItemOfferLabel,
@@ -87,6 +88,7 @@ export default function CustomerShopPage() {
   const [customerName, setCustomerName] = useState("");
   const [customerPhone, setCustomerPhone] = useState("");
   const [deliveryAddress, setDeliveryAddress] = useState("");
+  const [savedAddresses, setSavedAddresses] = useState<string[]>([]);
   const [verifiedPhones, setVerifiedPhones] = useState<string[]>([]);
   const [otpPanelOpen, setOtpPanelOpen] = useState(false);
   const [otpInput, setOtpInput] = useState("");
@@ -112,6 +114,17 @@ export default function CustomerShopPage() {
     }
     if ((session.user_address || session.user_city) && !deliveryAddress) {
       setDeliveryAddress(session.user_address || [session.user_city, session.user_postal_code].filter(Boolean).join(", "));
+    }
+    if (session.user_id && typeof window !== "undefined") {
+      try {
+        const raw = window.localStorage.getItem(`khata_saved_addresses_${session.user_id}`);
+        if (raw) {
+          const parsed = JSON.parse(raw) as string[];
+          if (Array.isArray(parsed)) setSavedAddresses(parsed.filter(Boolean).slice(0, 4));
+        }
+      } catch {
+        // ignore storage errors
+      }
     }
   }, [session, postalFilter, customerName, customerPhone, deliveryAddress]);
 
@@ -152,6 +165,41 @@ export default function CustomerShopPage() {
         // fallback to manual mode if config endpoint unreachable
       });
   }, [authReady, session, loadShops, loadOrders, api]);
+
+  async function handleReorder(ord: CustomerOrder) {
+    setMsg("");
+    try {
+      const res = await api.listShopItems(ord.tenant_code);
+      const live = res.items || [];
+      const existingShop =
+        shops.find((s) => s.tenant_code === ord.tenant_code || s.tenant_id === ord.tenant_id) ||
+        ({
+          tenant_id: ord.tenant_id,
+          tenant_code: ord.tenant_code,
+          company_name: ord.company_name,
+          state_code: "27",
+          branches: ord.branch_id ? [{ branch_id: ord.branch_id, name: "Main Branch", state_code: "27" }] : []
+        } as PublicShopSummary);
+      const nextCart = buildShopReorderCart(live, ord.lines);
+      setSelectedShop(existingShop);
+      setShopItems(live);
+      setCart(nextCart);
+      if (ord.delivery_address && ord.fulfillment_type === "DELIVERY") {
+        setFulfillmentType("DELIVERY");
+        setDeliveryAddress(ord.delivery_address);
+      } else if (ord.fulfillment_type === "PICKUP") {
+        setFulfillmentType("PICKUP");
+      }
+      setTab("browse");
+      setMsg(
+        nextCart.length > 0
+          ? `Loaded ${nextCart.length} item(s) from ${ord.order_number} into your cart — tap Place Order to repeat.`
+          : `Shop ${ord.company_name} opened, but items from ${ord.order_number} are currently out of stock.`
+      );
+    } catch (err) {
+      setMsg(err instanceof Error ? err.message : "Could not load shop items for reorder");
+    }
+  }
 
   async function selectShop(shop: PublicShopSummary) {
     setSelectedShop(shop);
@@ -435,6 +483,18 @@ export default function CustomerShopPage() {
     if (fulfillmentType === "DELIVERY" && !deliveryAddress.trim()) {
       setMsg("Please enter a doorstep delivery address.");
       return;
+    }
+    if (fulfillmentType === "DELIVERY" && deliveryAddress.trim() && session?.user_id && typeof window !== "undefined") {
+      const addr = deliveryAddress.trim();
+      setSavedAddresses((prev) => {
+        const next = [addr, ...prev.filter((a) => a !== addr)].slice(0, 4);
+        try {
+          window.localStorage.setItem(`khata_saved_addresses_${session.user_id}`, JSON.stringify(next));
+        } catch {
+          // ignore
+        }
+        return next;
+      });
     }
     setPlacing(true);
     setMsg("");
@@ -941,6 +1001,21 @@ export default function CustomerShopPage() {
                   {fulfillmentType === "DELIVERY" && (
                     <div>
                       <label style={{ fontSize: 11, fontWeight: 600 }}>Doorstep Delivery Address *</label>
+                      {savedAddresses.length > 0 && (
+                        <div style={{ display: "flex", gap: 6, flexWrap: "wrap", margin: "4px 0 6px" }}>
+                          {savedAddresses.map((addr) => (
+                            <button
+                              key={addr}
+                              type="button"
+                              className={`kh-btn ${deliveryAddress === addr ? "" : "kh-btn-secondary"}`}
+                              style={{ padding: "3px 8px", fontSize: 11 }}
+                              onClick={() => setDeliveryAddress(addr)}
+                            >
+                              📍 {addr.length > 36 ? `${addr.slice(0, 36)}…` : addr}
+                            </button>
+                          ))}
+                        </div>
+                      )}
                       <input
                         className="kh-input"
                         placeholder="House / Flat, Street, Landmark"
@@ -1130,13 +1205,21 @@ export default function CustomerShopPage() {
                       </div>
 
                       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", fontSize: 13, flexWrap: "wrap", gap: 8 }}>
-                        <div>
+                        <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
                           {(ord.extra_discount_paise || 0) > 0 && (
-                            <span style={{ color: "#15803D", fontWeight: 700, marginRight: 10 }}>
+                            <span style={{ color: "#15803D", fontWeight: 700, marginRight: 4 }}>
                               Shop Offer Discount: -{formatPaiseINR(ord.extra_discount_paise || 0)}
                               {ord.discount_notes ? ` (${ord.discount_notes})` : ""}
                             </span>
                           )}
+                          <button
+                            type="button"
+                            className="kh-btn kh-btn-secondary"
+                            style={{ padding: "4px 10px", fontSize: 12 }}
+                            onClick={() => void handleReorder(ord)}
+                          >
+                            1-Tap Reorder
+                          </button>
                         </div>
                         <div style={{ fontSize: 16, fontWeight: 800 }}>
                           Final Total: {formatPaiseINR(ord.final_total_paise || ord.estimated_total_paise)}
