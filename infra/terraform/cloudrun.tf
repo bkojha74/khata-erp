@@ -3,6 +3,21 @@ resource "google_service_account" "erp_runtime" {
   display_name = "Khata ERP Cloud Run Microservices Runtime"
 }
 
+resource "google_service_account" "web_frontend" {
+  account_id   = "khata-web-frontend"
+  display_name = "Khata ERP Next.js Web Frontend (Least Privilege)"
+}
+
+resource "google_project_iam_member" "web_frontend_roles" {
+  for_each = toset([
+    "roles/cloudtrace.agent",
+    "roles/logging.logWriter"
+  ])
+  project = var.project_id
+  role    = each.value
+  member  = "serviceAccount:${google_service_account.web_frontend.email}"
+}
+
 resource "google_project_iam_member" "erp_runtime_roles" {
   for_each = toset([
     "roles/secretmanager.secretAccessor",
@@ -662,7 +677,7 @@ resource "google_cloud_run_v2_service" "web_frontend" {
   deletion_protection = var.enable_deletion_protection
 
   template {
-    service_account = google_service_account.erp_runtime.email
+    service_account = google_service_account.web_frontend.email
     containers {
       image = "${var.container_registry}/khata-erp-web:${var.image_tag}"
       ports {

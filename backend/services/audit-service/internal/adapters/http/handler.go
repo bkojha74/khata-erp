@@ -9,6 +9,7 @@ import (
 	"github.com/khata-erp/backend/pkg/audit"
 	"github.com/khata-erp/backend/pkg/auth"
 	"github.com/khata-erp/backend/pkg/db"
+	"github.com/khata-erp/backend/pkg/httpx"
 	"github.com/khata-erp/backend/pkg/outbox"
 	"github.com/khata-erp/backend/pkg/telemetry"
 	"github.com/khata-erp/backend/services/audit-service/internal/application"
@@ -38,7 +39,7 @@ func RegisterRoutesWithSecret(mux *http.ServeMux, svc *application.Service, tm *
 		}
 		saved, err := svc.RecordEvent(r.Context(), evt)
 		if err != nil {
-			http.Error(w, `{"code":"VALIDATION_ERROR","message":"`+err.Error()+`"}`, http.StatusBadRequest)
+			httpx.WriteJSONError(w, http.StatusBadRequest, "VALIDATION_ERROR", err.Error())
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -59,7 +60,7 @@ func RegisterRoutesWithSecret(mux *http.ServeMux, svc *application.Service, tm *
 		}
 		rec, err := svc.SendReminder(r.Context(), in)
 		if err != nil {
-			http.Error(w, `{"code":"VALIDATION_ERROR","message":"`+err.Error()+`"}`, http.StatusBadRequest)
+			httpx.WriteJSONError(w, http.StatusBadRequest, "VALIDATION_ERROR", err.Error())
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -77,7 +78,7 @@ func RegisterRoutesWithSecret(mux *http.ServeMux, svc *application.Service, tm *
 		page := db.ParsePageParams(q.Get("limit"), q.Get("cursor"))
 		events, err := svc.ListEvents(r.Context(), q.Get("entity_type"), q.Get("txn_id"), 0)
 		if err != nil {
-			http.Error(w, `{"code":"INTERNAL_ERROR","message":"`+err.Error()+`"}`, http.StatusInternalServerError)
+			httpx.WriteJSONError(w, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error())
 			return
 		}
 		sliced, nextCursor := db.SlicePage(events, page, func(e audit.Event) string { return e.AuditID })
@@ -106,14 +107,14 @@ func RegisterRoutesWithSecret(mux *http.ServeMux, svc *application.Service, tm *
 	mux.Handle("POST /api/v1/audit/archive", withCtx(auth.RequirePermission("audit:log:read", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		uri, count, err := svc.ArchiveTenantEvents(r.Context(), r.URL.Query().Get("business_date"))
 		if err != nil {
-			http.Error(w, `{"code":"CONFLICT","message":"`+err.Error()+`"}`, http.StatusConflict)
+			httpx.WriteJSONError(w, http.StatusConflict, "CONFLICT", err.Error())
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{"archive_uri": uri, "archived_events": count})
 	}))))
 
-	mux.Handle("POST /api/v1/notifications/reminders", withCtx(auth.RequireAnyPermission([]string{"khatabook:entry:read", "tenant:admin:manage"}, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	mux.Handle("POST /api/v1/notifications/reminders", withCtx(auth.RequireAnyPermission([]string{"khatabook:entry:create", "notifications:send", "tenant:admin:manage"}, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var in application.ReminderInput
 		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 			http.Error(w, `{"code":"BAD_REQUEST"}`, http.StatusBadRequest)
@@ -121,7 +122,7 @@ func RegisterRoutesWithSecret(mux *http.ServeMux, svc *application.Service, tm *
 		}
 		rec, err := svc.SendReminder(r.Context(), in)
 		if err != nil {
-			http.Error(w, `{"code":"VALIDATION_ERROR","message":"`+err.Error()+`"}`, http.StatusBadRequest)
+			httpx.WriteJSONError(w, http.StatusBadRequest, "VALIDATION_ERROR", err.Error())
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -129,12 +130,12 @@ func RegisterRoutesWithSecret(mux *http.ServeMux, svc *application.Service, tm *
 		_ = json.NewEncoder(w).Encode(rec)
 	}))))
 
-	mux.Handle("GET /api/v1/notifications", withCtx(auth.RequireAuthenticated(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	mux.Handle("GET /api/v1/notifications", withCtx(auth.RequirePermission("notifications:read", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
 		page := db.ParsePageParams(q.Get("limit"), q.Get("cursor"))
 		list, err := svc.ListNotifications(r.Context(), q.Get("channel"), 0)
 		if err != nil {
-			http.Error(w, `{"code":"INTERNAL_ERROR","message":"`+err.Error()+`"}`, http.StatusInternalServerError)
+			httpx.WriteJSONError(w, http.StatusInternalServerError, "INTERNAL_ERROR", err.Error())
 			return
 		}
 		sliced, nextCursor := db.SlicePage(list, page, func(rec application.NotificationReceipt) string { return rec.NotificationID })

@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useMemo } from "react";
-import { buildUpiPayUri, encodeQrMatrix, formatPaiseINR } from "@khata/shared-types";
+import { buildUpiPayUri, encodeQrMatrix, formatPaiseINR, isValidUpiVpa } from "@khata/shared-types";
 
 export function UpiQrCard({
   vpa,
@@ -16,7 +16,7 @@ export function UpiQrCard({
 }) {
   const cleanVpa = vpa.trim();
   const data = useMemo(() => {
-    if (!cleanVpa || amountPaise <= 0) return null;
+    if (!isValidUpiVpa(cleanVpa) || amountPaise <= 0) return null;
     try {
       const uri = buildUpiPayUri({ vpa: cleanVpa, payeeName, amountPaise, note });
       const matrix = encodeQrMatrix(uri);

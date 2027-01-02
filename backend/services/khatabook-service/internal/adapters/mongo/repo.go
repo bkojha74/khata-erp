@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"regexp"
 	"strings"
 
 	"github.com/khata-erp/backend/pkg/auth"
@@ -110,7 +111,10 @@ func (r *Repo) ListCustomers(ctx context.Context, tenantID, query string) ([]dom
 	cipherEnabled := r.cipher != nil && r.cipher.Enabled()
 	filter := bson.M{"tenant_id": tenantID}
 	if q != "" && !cipherEnabled {
-		re := primitive.Regex{Pattern: q, Options: "i"}
+		if len(q) > 64 {
+			q = q[:64]
+		}
+		re := primitive.Regex{Pattern: regexp.QuoteMeta(q), Options: "i"}
 		orClauses := []bson.M{
 			{"name": re},
 			{"phone": re},

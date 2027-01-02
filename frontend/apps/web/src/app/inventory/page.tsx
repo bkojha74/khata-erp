@@ -6,6 +6,7 @@ import {
   formatMilliQty,
   formatPaiseINR,
   generateIdempotencyKey,
+  sanitizeMediaUrl,
   type InventoryItem,
   type PurchaseBill,
   type StockMovement,
@@ -620,9 +621,9 @@ export default function InventoryPage() {
                         display: "block"
                       }}
                     >
-                      {it.image_url ? (
+                      {sanitizeMediaUrl(it.image_url) ? (
                         <img
-                          src={it.image_url}
+                          src={sanitizeMediaUrl(it.image_url)}
                           alt={it.name}
                           style={{ width: 38, height: 38, borderRadius: 6, objectFit: "cover", border: "1px solid var(--brand-border)", display: "block" }}
                         />
@@ -1272,9 +1273,9 @@ export default function InventoryPage() {
                 padding: 8
               }}
             >
-              {viewingItem.image_url ? (
+              {sanitizeMediaUrl(viewingItem.image_url) ? (
                 <img
-                  src={viewingItem.image_url}
+                  src={sanitizeMediaUrl(viewingItem.image_url)}
                   alt={viewingItem.name}
                   style={{ maxWidth: "100%", maxHeight: "52vh", width: "auto", height: "auto", objectFit: "contain", borderRadius: 6 }}
                 />
@@ -1316,11 +1317,11 @@ export default function InventoryPage() {
 
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
               <div>
-                {viewingItem.image_url && (
+                {viewingItem.image_url && /^(\/(?!\/|\\)|https?:\/\/)/i.test(viewingItem.image_url.trim()) && (
                   <a
-                    href={viewingItem.image_url}
+                    href={viewingItem.image_url.trim()}
                     target="_blank"
-                    rel="noreferrer"
+                    rel="noopener noreferrer"
                     className="kh-btn kh-btn-secondary"
                     style={{ textDecoration: "none" }}
                   >

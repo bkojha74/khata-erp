@@ -11,6 +11,7 @@ import {
   formatPaiseINR,
   generateIdempotencyKey,
   phonesMatch,
+  sanitizeMediaUrl,
   type CustomerOrder,
   type PaymentConfig,
   type PaymentSession,
@@ -665,7 +666,7 @@ export default function CustomerShopPage() {
             <div className="kh-grid-3">
               {shops.map((shop) => {
                 const isSel = selectedShop?.tenant_id === shop.tenant_id;
-                const shopImg = shop.shop_image_url || shop.logo_light_url;
+                const shopImg = sanitizeMediaUrl(shop.shop_image_url || shop.logo_light_url);
                 return (
                   <button
                     key={shop.tenant_id}
@@ -781,9 +782,9 @@ export default function CustomerShopPage() {
                           }}
                         >
                           <div style={{ display: "flex", gap: 8, alignItems: "flex-start" }}>
-                            {it.image_url && (
+                            {sanitizeMediaUrl(it.image_url) && (
                               <img
-                                src={it.image_url}
+                                src={sanitizeMediaUrl(it.image_url)}
                                 alt={it.name}
                                 style={{ width: 40, height: 40, borderRadius: 6, objectFit: "cover", border: "1px solid var(--brand-border)", flexShrink: 0 }}
                               />

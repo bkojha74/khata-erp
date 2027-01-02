@@ -166,6 +166,9 @@ function splitCsvRow(line: string): string[] {
 }
 
 export function parseSkuCsv(csvText: string): { items: CreateItemPayload[]; skipped: string[] } {
+  if (csvText.length > 2 * 1024 * 1024) {
+    return { items: [], skipped: ["CSV exceeds 2 MB size limit; split into smaller batches."] };
+  }
   const lines = csvText
     .replace(/^\uFEFF/, "")
     .split(/\r?\n/)
@@ -173,6 +176,9 @@ export function parseSkuCsv(csvText: string): { items: CreateItemPayload[]; skip
     .filter(Boolean);
   if (lines.length < 2) {
     return { items: [], skipped: ["CSV must have a header row and at least one item row."] };
+  }
+  if (lines.length > 5001) {
+    return { items: [], skipped: ["CSV exceeds 5,000 item row limit per import batch."] };
   }
   const headers = splitCsvRow(lines[0]).map((h) => h.toLowerCase().replace(/\s+/g, "_"));
   const colIdx = (name: string) => headers.indexOf(name);

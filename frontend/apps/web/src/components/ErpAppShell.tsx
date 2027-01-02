@@ -67,7 +67,7 @@ export function ErpAppShell({
   }, []);
 
   const branding = propBranding ?? auth.branding;
-  const userPermissions = propPerms ?? auth.session?.permissions ?? ["*"];
+  const userPermissions = propPerms ?? auth.session?.permissions ?? [];
   const isPlatformManager =
     propPlatform ??
     Boolean(
@@ -76,7 +76,7 @@ export function ErpAppShell({
         auth.session?.role_name === "PLATFORM_MANAGER"
     );
   const canSeeProfit = hasPermission(userPermissions, "reports:profit:read");
-  const canCloseEod = hasPermission(userPermissions, "reports:eod:close") || hasPermission(userPermissions, "reports:sales:read");
+  const canCloseEod = hasPermission(userPermissions, "reports:eod:close") || hasPermission(userPermissions, "tenant:admin:manage");
 
   useEffect(() => {
     if (auth.authReady && !auth.session?.access_token) {

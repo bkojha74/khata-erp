@@ -135,6 +135,7 @@ func RegisterRoutesWithIdempotency(mux *http.ServeMux, svc *application.Service,
 			return
 		}
 		w.Header().Set("Content-Type", "application/pdf")
+		w.Header().Set("Content-Disposition", `attachment; filename="statement.pdf"`)
 		_, _ = w.Write(pdfBytes)
 	}))))
 

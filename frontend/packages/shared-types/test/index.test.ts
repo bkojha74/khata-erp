@@ -9,6 +9,7 @@ import {
   formatPaiseINR,
   getUiDictionary,
   hasPermission,
+  isValidUpiVpa,
   normalizeAuthSession,
   normalizeTenantBranding,
   phonesMatch,
@@ -107,4 +108,18 @@ test("shared-types formatters and GST calculator", () => {
   });
   assert.equal(cleanBrand.logoLightUrl, undefined);
   assert.equal(cleanBrand.shopImageUrl, "/api/v1/media/shop.png");
+
+  // Security regression assertions
+  assert.equal(sanitizeMediaUrl("//evil.example/payload.png"), undefined);
+  assert.equal(sanitizeMediaUrl("/\\evil.example/payload.png"), undefined);
+  assert.equal(sanitizeMediaUrl("/api/v1/media/logo.png"), "/api/v1/media/logo.png");
+  assert.equal(isValidUpiVpa("shop@okicici"), true);
+  assert.equal(isValidUpiVpa("javascript:alert(1)"), false);
+  const noPermsPayload = Buffer.from(JSON.stringify({ sub: "u2", tid: "t2", role: "CASHIER" })).toString("base64url");
+  const failClosedSess = normalizeAuthSession({
+    access_token: `hdr.${noPermsPayload}.sig`,
+    refresh_token: "ref_2",
+    expires_in_seconds: 900
+  });
+  assert.deepEqual(failClosedSess.permissions, []);
 });

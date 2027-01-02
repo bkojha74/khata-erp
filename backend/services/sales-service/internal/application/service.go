@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/khata-erp/backend/pkg/audit"
+	"github.com/khata-erp/backend/pkg/auth"
 	"github.com/khata-erp/backend/pkg/db"
 	"github.com/khata-erp/backend/pkg/gst"
 	"github.com/khata-erp/backend/pkg/outbox"
@@ -417,12 +418,21 @@ func (s *Service) ReturnOrVoidSale(ctx context.Context, in ReturnSaleInput) (dom
 	if err != nil {
 		return domain.SalesReturn{}, err
 	}
+	if inv.BranchID != "" && !sc.HasBranchAccess(inv.BranchID) {
+		return domain.SalesReturn{}, auth.ErrPermissionDenied
+	}
 	if inv.Status == domain.InvoiceVoided || inv.Status == domain.InvoiceFullReturn {
 		return domain.SalesReturn{}, domain.ErrInvalidReturn
 	}
+	in.ReturnType = strings.ToUpper(strings.TrimSpace(in.ReturnType))
+	switch in.ReturnType {
+	case "VOID", "PARTIAL_RETURN", "FULL_RETURN":
+	default:
+		return domain.SalesReturn{}, domain.ErrInvalidReturn
+	}
 	if in.ReturnType == "VOID" {
-		if sc.RoleName == "CASHIER" && strings.TrimSpace(in.ApprovedBy) == "" {
-			return domain.SalesReturn{}, errors.New("supervisor approval required for void")
+		if !sc.HasPermission("sales:invoice:void") && sc.PlatformRole != "SOFTWARE_MANAGER" {
+			return domain.SalesReturn{}, auth.ErrPermissionDenied
 		}
 		if strings.TrimSpace(in.ApprovedBy) == "" {
 			in.ApprovedBy = sc.ActorID
@@ -511,11 +521,16 @@ func (s *Service) ReturnOrVoidSale(ctx context.Context, in ReturnSaleInput) (dom
 		return domain.SalesReturn{}, err
 	}
 
-	refund := domain.ComputeSplitRefund(totalRefund, inv.Payments.CreditToKhataPaise, in.SplitPrecedence, in.RefundMode)
+	remainingKhata := inv.Payments.CreditToKhataPaise - inv.ReturnedKhataCreditPaise
+	if remainingKhata < 0 {
+		remainingKhata = 0
+	}
+	refund := domain.ComputeSplitRefund(totalRefund, remainingKhata, in.SplitPrecedence, in.RefundMode)
 	if refund.KhataCreditReducedPaise > 0 && inv.CustomerID != "" {
 		if err := s.kha.PostReturnCredit(ctx, inv.CustomerID, retTxn, inv.InvoiceID, refund.KhataCreditReducedPaise, in.ReasonCode); err != nil {
 			return domain.SalesReturn{}, err
 		}
+		inv.ReturnedKhataCreditPaise += refund.KhataCreditReducedPaise
 	}
 
 	cnNo := retTxn

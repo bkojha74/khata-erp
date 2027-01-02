@@ -174,12 +174,15 @@ func (r *Repo) MarkRefreshUsed(_ context.Context, tokenID string) error {
 	now := time.Now().UTC()
 	for k, rec := range r.refresh {
 		if rec.TokenID == tokenID {
+			if rec.RevokedAt != nil {
+				return application.ErrRefreshTokenInvalid
+			}
 			rec.RevokedAt = &now
 			r.refresh[k] = rec
 			return nil
 		}
 	}
-	return nil
+	return application.ErrRefreshTokenInvalid
 }
 
 func (r *Repo) RevokeRefreshFamily(_ context.Context, familyID string) error {

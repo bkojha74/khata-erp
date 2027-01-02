@@ -6,6 +6,7 @@ import {
   formatMilliQty,
   formatPaiseINR,
   resolveBranchName,
+  sanitizeMediaUrl,
   type Branch,
   type InventoryItem
 } from "@khata/shared-types";
@@ -63,9 +64,9 @@ export function PosCatalogShelf({
             }}
           >
             <div style={{ display: "flex", gap: 8, alignItems: "flex-start", width: "100%" }}>
-              {it.image_url && (
+              {sanitizeMediaUrl(it.image_url) && (
                 <img
-                  src={it.image_url}
+                  src={sanitizeMediaUrl(it.image_url)}
                   alt={it.name}
                   style={{ width: 38, height: 38, borderRadius: 6, objectFit: "cover", border: "1px solid var(--brand-border)", flexShrink: 0 }}
                 />

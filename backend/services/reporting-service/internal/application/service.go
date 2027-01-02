@@ -344,16 +344,20 @@ func (s *Service) GetEODSnapshot(ctx context.Context, businessDate string) (doma
 
 // csvSafe mitigates Excel/Sheets formula injection on user-supplied string cells.
 func csvSafe(v string) string {
-	if v == "" {
+	trimmed := strings.TrimLeft(v, " \t\r\n")
+	if trimmed == "" {
 		return v
 	}
-	switch v[0] {
-	case '=', '+', '@', '\t', '\r':
+	switch trimmed[0] {
+	case '=', '+', '@':
 		return "'" + v
 	case '-':
-		if len(v) == 1 || (v[1] < '0' || v[1] > '9') {
+		if len(trimmed) == 1 || (trimmed[1] < '0' || trimmed[1] > '9') {
 			return "'" + v
 		}
+	}
+	if v[0] == '\t' || v[0] == '\r' || v[0] == '\n' {
+		return "'" + v
 	}
 	return v
 }
@@ -432,7 +436,7 @@ func (s *Service) ExportGSTRCSV(ctx context.Context, businessDate string) (strin
 	_ = w.Write([]string{"Business Date", "B2B Invoices", "B2C Invoices", "GST Rate (%)", "Taxable (INR)", "CGST (INR)", "SGST (INR)", "IGST (INR)", "Cess (INR)"})
 	for _, b := range summary.RateBreakdown {
 		_ = w.Write([]string{
-			summary.BusinessDate,
+			csvSafe(summary.BusinessDate),
 			fmt.Sprintf("%d", summary.B2BCount),
 			fmt.Sprintf("%d", summary.B2CCount),
 			fmt.Sprintf("%.2f", float64(b.GSTRateBps)/100.0),
@@ -444,7 +448,7 @@ func (s *Service) ExportGSTRCSV(ctx context.Context, businessDate string) (strin
 		})
 	}
 	_ = w.Write([]string{
-		summary.BusinessDate,
+		csvSafe(summary.BusinessDate),
 		fmt.Sprintf("%d", summary.B2BCount),
 		fmt.Sprintf("%d", summary.B2CCount),
 		"TOTAL",
@@ -579,7 +583,7 @@ func (s *Service) ExportProfitCSV(ctx context.Context, businessDate string) (str
 	writeDims("PAYMENT_MODE", rpt.ByPaymentMode)
 	_ = w.Write([]string{
 		"SUMMARY",
-		rpt.BusinessDate,
+		csvSafe(rpt.BusinessDate),
 		fmt.Sprintf("OpEx=%.2f | NetProfit=%.2f", float64(rpt.Summary.OperatingExpensePaise)/100.0, float64(rpt.Summary.NetProfitPaise)/100.0),
 		"",
 		fmt.Sprintf("%.2f", float64(rpt.Summary.NetTaxableRevenuePaise)/100.0),

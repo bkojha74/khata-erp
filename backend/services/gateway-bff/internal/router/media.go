@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/khata-erp/backend/pkg/httpx"
 	"github.com/khata-erp/backend/pkg/storage"
 	"github.com/khata-erp/backend/pkg/tenant"
 	"github.com/khata-erp/backend/pkg/ulid"
@@ -31,7 +32,10 @@ func resolvePublicMediaBase(r *http.Request) string {
 			}
 		}
 		if fh := strings.TrimSpace(r.Header.Get("X-Forwarded-Host")); fh != "" {
-			host = strings.TrimSpace(strings.Split(fh, ",")[0])
+			candidate := strings.TrimSpace(strings.Split(fh, ",")[0])
+			if isAllowedMediaHost(candidate, os.Getenv("ALLOWED_ORIGINS")) {
+				host = candidate
+			}
 		}
 	}
 	// Strip whitespace / control chars and refuse path injection in host header.
@@ -40,6 +44,28 @@ func resolvePublicMediaBase(r *http.Request) string {
 		return "/api/v1/media"
 	}
 	return scheme + "://" + host + "/api/v1/media"
+}
+
+func isAllowedMediaHost(host, allowedOriginsCSV string) bool {
+	h := strings.ToLower(strings.TrimSpace(host))
+	if h == "" || strings.ContainsAny(h, "/\\@ \t\r\n") {
+		return false
+	}
+	if strings.TrimSpace(allowedOriginsCSV) == "" || strings.TrimSpace(allowedOriginsCSV) == "*" {
+		return true
+	}
+	for _, rawOrigin := range strings.Split(allowedOriginsCSV, ",") {
+		o := strings.TrimSpace(rawOrigin)
+		if o == "" {
+			continue
+		}
+		o = strings.TrimPrefix(strings.TrimPrefix(strings.ToLower(o), "https://"), "http://")
+		o = strings.Split(o, "/")[0]
+		if o == h {
+			return true
+		}
+	}
+	return false
 }
 
 func readUploadedImagePayload(r *http.Request) ([]byte, string, string, error) {
@@ -83,12 +109,12 @@ func handleMediaUpload(cfg Config, requireTenant bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		data, declaredCT, scope, err := readUploadedImagePayload(r)
 		if err != nil {
-			http.Error(w, `{"code":"BAD_REQUEST","message":"invalid image upload: `+err.Error()+`"}`, http.StatusBadRequest)
+			httpx.WriteJSONError(w, http.StatusBadRequest, "BAD_REQUEST", "invalid image upload: "+err.Error())
 			return
 		}
 		ct, ext, err := storage.ValidateImageUpload(data)
 		if err != nil {
-			http.Error(w, `{"code":"VALIDATION_ERROR","message":"`+err.Error()+`"}`, http.StatusBadRequest)
+			httpx.WriteJSONError(w, http.StatusBadRequest, "VALIDATION_ERROR", err.Error())
 			return
 		}
 		if declaredCT == "" {
@@ -118,7 +144,7 @@ func handleMediaUpload(cfg Config, requireTenant bool) http.HandlerFunc {
 
 		res, err := cfg.MediaStore.Upload(r.Context(), objectKey, declaredCT, data, resolvePublicMediaBase(r))
 		if err != nil {
-			http.Error(w, `{"code":"UPLOAD_FAILED","message":"`+err.Error()+`"}`, http.StatusBadGateway)
+			httpx.WriteJSONError(w, http.StatusBadGateway, "UPLOAD_FAILED", "media upload failed")
 			return
 		}
 

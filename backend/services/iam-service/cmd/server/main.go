@@ -91,15 +91,20 @@ func main() {
 	}
 
 	var rev application.SessionRevoker = auth.NewMemoryRevocationChecker()
+	var attemptCache cache.Store
 	failOpen := secrets.Env != "production" && secrets.Env != "prod"
 	if redisAddr := os.Getenv("REDIS_ADDR"); redisAddr != "" {
 		rs := cache.NewRedisStore(cache.NewRedisConfigFromEnv())
 		if err := rs.Ping(context.Background()); err == nil {
 			rev = cacheRevokerAdapter{c: auth.NewCacheRevocationChecker(rs, failOpen)}
+			attemptCache = rs
 		} else if !failOpen {
 			logger.Error("redis ping failed in production; refusing to boot iam-service without distributed revocation", "addr", redisAddr, "error", err)
 			os.Exit(1)
 		}
+	} else if !failOpen && os.Getenv("MONGODB_URI") != "" {
+		logger.Error("REDIS_ADDR is required when running iam-service in production with MongoDB; refusing to boot without distributed revocation")
+		os.Exit(1)
 	}
 
 	var audPub audit.Publisher = audit.NewMemoryPublisher()
@@ -121,7 +126,7 @@ func main() {
 		tm,
 		rev,
 		audPub,
-	).WithBlindIndexKey(secrets.BlindIndexKey).WithDataCipher(dataCipher).WithOutbox(obStore).WithRequireAdminMFA(os.Getenv("REQUIRE_ADMIN_MFA") == "true")
+	).WithBlindIndexKey(secrets.BlindIndexKey).WithDataCipher(dataCipher).WithOutbox(obStore).WithAttemptCache(attemptCache).WithRequireAdminMFA(os.Getenv("REQUIRE_ADMIN_MFA") == "true")
 	if tenURL := os.Getenv("TENANT_SERVICE_URL"); tenURL != "" {
 		svc.WithQuotaChecker(&httpQuotaChecker{
 			baseURL:        tenURL,
