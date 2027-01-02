@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"strconv"
+	"strings"
 
 	"github.com/khata-erp/backend/pkg/auth"
 	"github.com/khata-erp/backend/pkg/cache"
@@ -57,6 +58,11 @@ func main() {
 			idemStore = idempotency.NewCacheStore(rs, 0)
 		}
 	} else {
+		tenHost := strings.ToLower(os.Getenv("TENANT_SERVICE_URL"))
+		if !failOpen && (os.Getenv("REQUIRE_REDIS") == "true" || (tenHost != "" && !strings.Contains(tenHost, "127.0.0.1") && !strings.Contains(tenHost, "localhost"))) {
+			logger.Error("REDIS_ADDR is required in non-local production gateway-bff deployments; refusing to boot without distributed revocation")
+			os.Exit(1)
+		}
 		cacheStore = cache.NewMemoryStore()
 		rev = auth.NewMemoryRevocationChecker()
 		idemStore = idempotency.NewMemoryStore()

@@ -140,14 +140,18 @@ func (s *Service) CreateCustomer(ctx context.Context, in CreateCustomerInput) (d
 		}
 	}
 	if in.OpeningBalancePaise > 0 {
-		_, _ = s.PostEntry(ctx, PostEntryInput{
+		if _, err := s.PostEntry(ctx, PostEntryInput{
 			CustomerID:  c.CustomerID,
 			Direction:   domain.DirectionDebit,
 			AmountPaise: in.OpeningBalancePaise,
 			SourceType:  domain.SourceManualGave,
 			Notes:       "Opening Balance",
-		})
-		c, _ = s.repo.GetCustomer(ctx, sc.TenantID, c.CustomerID)
+		}); err != nil {
+			return domain.Customer{}, err
+		}
+		if refreshed, gErr := s.repo.GetCustomer(ctx, sc.TenantID, c.CustomerID); gErr == nil {
+			c = refreshed
+		}
 	}
 	return c, nil
 }
@@ -183,11 +187,6 @@ func (s *Service) UpdateCustomer(ctx context.Context, customerID string, in Upda
 	}
 	if err := s.repo.SaveCustomer(ctx, c); err != nil {
 		return domain.Customer{}, err
-	}
-	if s.audit != nil {
-		if evt, err := audit.BuildEvent(ctx, "CUSTOMER_CREATED", "customer", c.CustomerID, c.CustomerID, nil, c); err == nil {
-			_ = s.audit.Publish(ctx, evt)
-		}
 	}
 	if s.audit != nil {
 		if evt, err := audit.BuildEvent(ctx, "CUSTOMER_UPDATED", "customer", c.CustomerID, c.CustomerID, before, c); err == nil {
@@ -299,6 +298,16 @@ func (s *Service) ReverseEntry(ctx context.Context, entryID, reversalTxnID, reas
 	orig, err := s.repo.GetEntry(ctx, sc.TenantID, entryID)
 	if err != nil {
 		return domain.KhataEntry{}, err
+	}
+	if orig.SourceType == domain.SourceReversal || orig.ReversalOfEntryID != "" {
+		return domain.KhataEntry{}, errors.New("cannot reverse a reversal entry")
+	}
+	if existingEntries, lErr := s.repo.ListEntriesByCustomer(ctx, sc.TenantID, orig.CustomerID); lErr == nil {
+		for _, ex := range existingEntries {
+			if ex.ReversalOfEntryID == orig.EntryID {
+				return ex, nil
+			}
+		}
 	}
 	cust, err := s.repo.GetCustomer(ctx, sc.TenantID, orig.CustomerID)
 	if err != nil {

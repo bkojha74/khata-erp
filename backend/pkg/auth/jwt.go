@@ -123,7 +123,8 @@ func (c *CacheRevocationChecker) SuspendTenant(ctx context.Context, tenantID str
 	if !suspended {
 		return c.store.Delete(ctx, key)
 	}
-	return c.store.Set(ctx, key, []byte("1"), 24*time.Hour)
+	// Persist suspension without TTL so suspended/archived tenants remain blocked across restarts/days.
+	return c.store.Set(ctx, key, []byte("1"), 0)
 }
 
 func (c *CacheRevocationChecker) RevokeUserTokens(ctx context.Context, userID string, minVersion int64) error {
@@ -159,6 +160,9 @@ func NewTokenManager(secret []byte) *TokenManager {
 }
 
 func (tm *TokenManager) Sign(c Claims) (string, error) {
+	if len(tm.secret) == 0 {
+		return "", errors.New("token signing key not configured")
+	}
 	headerJSON := `{"alg":"HS256","typ":"JWT"}`
 	payloadJSON, err := json.Marshal(c)
 	if err != nil {
@@ -175,8 +179,22 @@ func (tm *TokenManager) Sign(c Claims) (string, error) {
 }
 
 func (tm *TokenManager) Verify(token string) (Claims, error) {
+	if len(tm.secret) == 0 {
+		return Claims{}, ErrInvalidToken
+	}
 	parts := strings.Split(token, ".")
 	if len(parts) != 3 {
+		return Claims{}, ErrInvalidToken
+	}
+	headerBytes, err := base64.RawURLEncoding.DecodeString(parts[0])
+	if err != nil {
+		return Claims{}, ErrInvalidToken
+	}
+	var hdr struct {
+		Alg string `json:"alg"`
+		Typ string `json:"typ"`
+	}
+	if err := json.Unmarshal(headerBytes, &hdr); err != nil || hdr.Alg != "HS256" || (hdr.Typ != "" && !strings.EqualFold(hdr.Typ, "JWT")) {
 		return Claims{}, ErrInvalidToken
 	}
 	signingInput := parts[0] + "." + parts[1]
@@ -219,6 +237,10 @@ func (tm *TokenManager) MiddlewareWithRevocation(rev RevocationChecker, next htt
 		claims, err := tm.Verify(strings.TrimPrefix(authHeader, "Bearer "))
 		if err != nil {
 			http.Error(w, `{"code":"UNAUTHORIZED","message":"invalid or expired token"}`, http.StatusUnauthorized)
+			return
+		}
+		if claims.TenantID == "setup" || claims.RoleName == "PENDING_SETUP" {
+			http.Error(w, `{"code":"FORBIDDEN","message":"workspace setup required"}`, http.StatusForbidden)
 			return
 		}
 		if rev != nil {
@@ -420,9 +442,14 @@ func NewArgon2idHasher() *Argon2idHasher {
 	}
 }
 
+const maxPasswordBytes = 256
+
 func (h *Argon2idHasher) Hash(password string) (string, error) {
 	if len(password) < 8 {
 		return "", errors.New("password must be at least 8 characters")
+	}
+	if len(password) > maxPasswordBytes {
+		return "", errors.New("password must be at most 256 characters")
 	}
 	mem := h.MemoryKB
 	if mem == 0 {
@@ -456,6 +483,9 @@ func (h *Argon2idHasher) Hash(password string) (string, error) {
 }
 
 func (h *Argon2idHasher) Verify(password, encodedHash string) (bool, error) {
+	if len(password) == 0 || len(password) > maxPasswordBytes {
+		return false, nil
+	}
 	if strings.HasPrefix(encodedHash, "pbkdf2-sha256$") {
 		return (&PBKDF2Hasher{}).Verify(password, encodedHash)
 	}
@@ -499,6 +529,9 @@ func (h *PBKDF2Hasher) Hash(password string) (string, error) {
 	if len(password) < 8 {
 		return "", errors.New("password must be at least 8 characters")
 	}
+	if len(password) > maxPasswordBytes {
+		return "", errors.New("password must be at most 256 characters")
+	}
 	salt := make([]byte, 16)
 	if _, err := rand.Read(salt); err != nil {
 		return "", err
@@ -515,6 +548,9 @@ func (h *PBKDF2Hasher) Hash(password string) (string, error) {
 }
 
 func (h *PBKDF2Hasher) Verify(password, encodedHash string) (bool, error) {
+	if len(password) == 0 || len(password) > maxPasswordBytes {
+		return false, nil
+	}
 	parts := strings.Split(encodedHash, "$")
 	if len(parts) != 4 || parts[0] != "pbkdf2-sha256" {
 		return false, errors.New("unsupported hash format")

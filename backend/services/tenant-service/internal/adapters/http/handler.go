@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"github.com/khata-erp/backend/pkg/auth"
+	"github.com/khata-erp/backend/pkg/httpx"
 	"github.com/khata-erp/backend/pkg/telemetry"
 	"github.com/khata-erp/backend/pkg/tenant"
 	"github.com/khata-erp/backend/services/tenant-service/internal/application"
@@ -136,6 +137,7 @@ func RegisterRoutesWithSecret(mux *http.ServeMux, svc *application.Service, tm *
 	}))))
 
 	mux.Handle("GET /api/v1/tenant/branding", withCtx(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sc, _ := tenant.FromContext(r.Context())
 		tid, err := tenant.MustTenantID(r.Context())
 		if err != nil {
 			http.Error(w, `{"code":"UNAUTHORIZED"}`, http.StatusUnauthorized)
@@ -145,6 +147,11 @@ func RegisterRoutesWithSecret(mux *http.ServeMux, svc *application.Service, tm *
 		if err != nil {
 			http.Error(w, `{"code":"NOT_FOUND"}`, http.StatusNotFound)
 			return
+		}
+		if !sc.HasPermission("tenant:admin:manage") && sc.PlatformRole != "SOFTWARE_MANAGER" {
+			t.TaxProfile.GSTIN = ""
+			t.Plan = domain.PlanQuota{}
+			t.Settings = domain.Settings{}
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(t)
@@ -166,7 +173,7 @@ func RegisterRoutesWithSecret(mux *http.ServeMux, svc *application.Service, tm *
 		}
 		t, err := svc.Rebrand(r.Context(), tid, body.Branding, body.CompanyName)
 		if err != nil {
-			http.Error(w, `{"code":"NOT_FOUND","message":"`+err.Error()+`"}`, http.StatusNotFound)
+			httpx.WriteJSONError(w, http.StatusNotFound, "NOT_FOUND", err.Error())
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -189,7 +196,7 @@ func RegisterRoutesWithSecret(mux *http.ServeMux, svc *application.Service, tm *
 		}
 		t, err := svc.UpdateSettings(r.Context(), tid, body.TaxProfile, body.Settings)
 		if err != nil {
-			http.Error(w, `{"code":"NOT_FOUND","message":"`+err.Error()+`"}`, http.StatusNotFound)
+			httpx.WriteJSONError(w, http.StatusNotFound, "NOT_FOUND", err.Error())
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -197,6 +204,7 @@ func RegisterRoutesWithSecret(mux *http.ServeMux, svc *application.Service, tm *
 	}))))
 
 	mux.Handle("GET /api/v1/tenant/branches", withCtx(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sc, _ := tenant.FromContext(r.Context())
 		tid, err := tenant.MustTenantID(r.Context())
 		if err != nil {
 			http.Error(w, `{"code":"UNAUTHORIZED"}`, http.StatusUnauthorized)
@@ -206,6 +214,12 @@ func RegisterRoutesWithSecret(mux *http.ServeMux, svc *application.Service, tm *
 		if err != nil {
 			http.Error(w, `{"code":"INTERNAL_ERROR"}`, http.StatusInternalServerError)
 			return
+		}
+		if !sc.HasPermission("tenant:admin:manage") && sc.PlatformRole != "SOFTWARE_MANAGER" {
+			for i := range list {
+				list[i].ManagerEmail = ""
+				list[i].ManagerUserID = ""
+			}
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{"branches": list})

@@ -3,12 +3,14 @@ package application
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/khata-erp/backend/pkg/audit"
 	"github.com/khata-erp/backend/pkg/auth"
+	"github.com/khata-erp/backend/pkg/cache"
 	"github.com/khata-erp/backend/pkg/outbox"
 	"github.com/khata-erp/backend/pkg/tenant"
 	"github.com/khata-erp/backend/pkg/ulid"
@@ -134,6 +136,7 @@ type Service struct {
 	audit           audit.Publisher
 	outbox          outbox.Store
 	quota           QuotaChecker
+	attemptCache    cache.Store
 	blindKey        []byte
 	dataCipher      *auth.DataCipher
 	requireAdminMFA bool
@@ -152,7 +155,17 @@ func NewService(repo Repository, hasher auth.PasswordHasher, tokens *auth.TokenM
 	}
 }
 
+func (s *Service) WithAttemptCache(store cache.Store) *Service {
+	s.attemptCache = store
+	return s
+}
+
 func (s *Service) isLocked(key string) bool {
+	if s.attemptCache != nil {
+		if raw, err := s.attemptCache.Get(context.Background(), "lock:"+key); err == nil && len(raw) > 0 {
+			return true
+		}
+	}
 	s.attemptMu.Lock()
 	defer s.attemptMu.Unlock()
 	if s.attempts == nil {
@@ -172,10 +185,27 @@ func (s *Service) isLocked(key string) bool {
 }
 
 func (s *Service) recordAuthFailure(key string) {
+	if s.attemptCache != nil {
+		if cnt, _, err := s.attemptCache.IncrWithTTL(context.Background(), "fail:"+key, 15*time.Minute); err == nil && cnt >= 5 {
+			_ = s.attemptCache.Set(context.Background(), "lock:"+key, []byte("1"), 15*time.Minute)
+		}
+		return
+	}
 	s.attemptMu.Lock()
 	defer s.attemptMu.Unlock()
 	if s.attempts == nil {
 		s.attempts = make(map[string]authAttemptState)
+	}
+	if len(s.attempts) > 10000 {
+		now := time.Now().UTC()
+		for k, v := range s.attempts {
+			if !v.lockedUntil.IsZero() && now.After(v.lockedUntil) {
+				delete(s.attempts, k)
+			}
+		}
+		if len(s.attempts) > 10000 {
+			s.attempts = make(map[string]authAttemptState)
+		}
 	}
 	st := s.attempts[key]
 	st.failures++
@@ -186,6 +216,11 @@ func (s *Service) recordAuthFailure(key string) {
 }
 
 func (s *Service) clearAuthFailure(key string) {
+	if s.attemptCache != nil {
+		_ = s.attemptCache.Delete(context.Background(), "fail:"+key)
+		_ = s.attemptCache.Delete(context.Background(), "lock:"+key)
+		return
+	}
 	s.attemptMu.Lock()
 	defer s.attemptMu.Unlock()
 	if s.attempts != nil {
@@ -362,6 +397,14 @@ func (s *Service) AddMembership(ctx context.Context, in AddMemberInput) (domain.
 	if err != nil {
 		return domain.TenantMembership{}, err
 	}
+	if ctxErr == nil && !isPlatformOwner && strings.TrimSpace(in.UserID) != "" {
+		userMemberships, _ := s.repo.ListMembershipsByUser(ctx, user.UserID)
+		for _, um := range userMemberships {
+			if um.TenantID != in.TenantID {
+				return domain.TenantMembership{}, ErrTenantAdminRestricted
+			}
+		}
+	}
 
 	existing, _ := s.repo.ListMembershipsByTenant(ctx, in.TenantID)
 	isExisting := false
@@ -497,10 +540,13 @@ func (s *Service) Login(ctx context.Context, in LoginInput) (LoginResult, error)
 		} else {
 			rawSecret, decErr = auth.DecryptSecret(s.blindKey, u.MFASecretEnc)
 		}
-		if decErr != nil || !auth.VerifyTOTP(rawSecret, in.MFACode, time.Now().UTC()) {
+		okTOTP, step := auth.VerifyTOTPWithStep(rawSecret, in.MFACode, time.Now().UTC())
+		if decErr != nil || !okTOTP || (u.LastTOTPStep > 0 && step <= u.LastTOTPStep) {
 			s.recordAuthFailure(mfaKey)
 			return LoginResult{}, ErrMFARequired
 		}
+		u.LastTOTPStep = step
+		_ = s.repo.UpdateUser(ctx, u)
 		s.clearAuthFailure(mfaKey)
 	}
 	s.clearAuthFailure(identKey)
@@ -692,7 +738,10 @@ func (s *Service) Refresh(ctx context.Context, rawRefresh, deviceID string) (Log
 		_ = s.repo.RevokeRefreshFamily(ctx, rec.FamilyID)
 		return LoginResult{}, ErrRefreshTokenInvalid
 	}
-	_ = s.repo.MarkRefreshUsed(ctx, rec.TokenID)
+	if err := s.repo.MarkRefreshUsed(ctx, rec.TokenID); err != nil {
+		_ = s.repo.RevokeRefreshFamily(ctx, rec.FamilyID)
+		return LoginResult{}, ErrRefreshTokenInvalid
+	}
 
 	u, err := s.repo.GetUserByID(ctx, rec.UserID)
 	if err != nil || !u.Active {
@@ -709,6 +758,40 @@ func (s *Service) Refresh(ctx context.Context, rawRefresh, deviceID string) (Log
 		}
 	}
 	return LoginResult{}, ErrMembershipNotFound
+}
+
+func (s *Service) Logout(ctx context.Context, userID, rawRefresh string) error {
+	if strings.TrimSpace(rawRefresh) != "" {
+		digest := auth.HashOpaqueToken(rawRefresh)
+		if rec, err := s.repo.GetRefreshTokenByHash(ctx, digest); err == nil && rec.UserID == userID {
+			_ = s.repo.RevokeRefreshFamily(ctx, rec.FamilyID)
+		}
+	}
+	u, err := s.repo.GetUserByID(ctx, userID)
+	if err != nil {
+		return err
+	}
+	u.TokenVersion++
+	if err := s.repo.UpdateUser(ctx, u); err != nil {
+		return err
+	}
+	if s.revoker != nil {
+		s.revoker.RevokeUserTokens(userID, u.TokenVersion)
+	}
+	if s.outbox != nil {
+		evtCtx := ctx
+		if _, err := tenant.FromContext(evtCtx); err != nil {
+			evtCtx = tenant.WithContext(ctx, tenant.SecurityContext{TenantID: "platform", ActorID: userID})
+		}
+		if evt, err := outbox.NewEvent(evtCtx, "iam.session.revoked", "UserSessionsRevoked", userID, ulid.New(), map[string]any{
+			"user_id":       userID,
+			"token_version": u.TokenVersion,
+		}); err == nil {
+			_ = s.outbox.Append(evtCtx, evt)
+		}
+	}
+	s.emitAudit(ctx, "", userID, "USER_LOGOUT", "user", userID, userID, nil, map[string]any{"user_id": userID, "token_version": u.TokenVersion})
+	return nil
 }
 
 func (s *Service) EnrollMFA(ctx context.Context, userID string) (secret string, otpAuthURI string, err error) {
@@ -729,7 +812,8 @@ func (s *Service) EnrollMFA(ctx context.Context, userID string) (secret string, 
 	if err != nil {
 		return "", "", err
 	}
-	u.MFASecretEnc = encSec
+	// Stage secret without overwriting active MFASecretEnc until verified.
+	u.MFAPendingSecretEnc = encSec
 	if err := s.repo.UpdateUser(ctx, u); err != nil {
 		return "", "", err
 	}
@@ -749,20 +833,30 @@ func (s *Service) VerifyAndEnableMFA(ctx context.Context, userID, code string) e
 	if err != nil {
 		return err
 	}
+	encToVerify := u.MFAPendingSecretEnc
+	if encToVerify == "" {
+		encToVerify = u.MFASecretEnc
+	}
 	var rawSecret string
 	if s.dataCipher != nil && s.dataCipher.Enabled() {
-		rawSecret, err = s.dataCipher.DecryptString(u.MFASecretEnc)
+		rawSecret, err = s.dataCipher.DecryptString(encToVerify)
 	} else {
-		rawSecret, err = auth.DecryptSecret(s.blindKey, u.MFASecretEnc)
+		rawSecret, err = auth.DecryptSecret(s.blindKey, encToVerify)
 	}
 	if err != nil {
 		return ErrMFARequired
 	}
-	if !auth.VerifyTOTP(rawSecret, code, time.Now().UTC()) {
+	okTOTP, step := auth.VerifyTOTPWithStep(rawSecret, code, time.Now().UTC())
+	if !okTOTP || (u.LastTOTPStep > 0 && step <= u.LastTOTPStep) {
 		s.recordAuthFailure(mfaKey)
 		return ErrMFARequired
 	}
 	s.clearAuthFailure(mfaKey)
+	if u.MFAPendingSecretEnc != "" {
+		u.MFASecretEnc = u.MFAPendingSecretEnc
+		u.MFAPendingSecretEnc = ""
+	}
+	u.LastTOTPStep = 0
 	u.MFAEnabled = true
 	if err := s.repo.UpdateUser(ctx, u); err != nil {
 		return err
@@ -821,12 +915,17 @@ func (s *Service) CreateCustomRole(ctx context.Context, name string, perms []str
 		return domain.Role{}, err
 	}
 	name = strings.TrimSpace(name)
-	if strings.EqualFold(name, "TENANT_ADMIN") {
+	upperName := strings.ToUpper(name)
+	if upperName == "" {
+		return domain.Role{}, errors.New("role name is required")
+	}
+	if _, builtIn := domain.BuiltInRoles[upperName]; builtIn || upperName == "CUSTOMER" || upperName == "SOFTWARE_MANAGER" || upperName == "SUPPORT_IMPERSONATOR" {
 		return domain.Role{}, ErrTenantAdminRestricted
 	}
 	if sc.PlatformRole != "SOFTWARE_MANAGER" {
 		for _, p := range perms {
-			if strings.TrimSpace(p) == "*" {
+			tp := strings.TrimSpace(p)
+			if tp == "*" || tp == "tenant:admin:manage" {
 				return domain.Role{}, ErrTenantAdminRestricted
 			}
 		}
@@ -860,8 +959,8 @@ func (s *Service) GrantSupportConsent(ctx context.Context, reason string, ttlMin
 	}
 	if ttlMinutes <= 0 {
 		ttlMinutes = 30
-	} else if ttlMinutes > 480 {
-		ttlMinutes = 480
+	} else if ttlMinutes > 60 {
+		ttlMinutes = 60
 	}
 	c := domain.SupportConsent{
 		ConsentID:       ulid.New(),
@@ -903,21 +1002,26 @@ func (s *Service) AssumeSupportSession(ctx context.Context, consentID string) (s
 		return "", auth.ErrPermissionDenied
 	}
 	c, err := s.repo.GetSupportConsent(ctx, consentID)
-	if err != nil || time.Now().UTC().After(c.ExpiresAt) {
+	if err != nil || c.UsedAt != nil || c.RevokedAt != nil || time.Now().UTC().After(c.ExpiresAt) {
 		return "", ErrSupportConsentInvalid
 	}
 	now := time.Now().UTC()
+	exp := c.ExpiresAt
+	if maxExp := now.Add(60 * time.Minute); exp.After(maxExp) {
+		exp = maxExp
+	}
+	// Never grant platform-level SOFTWARE_MANAGER privileges inside a tenant support impersonation token.
 	tok, err := s.tokens.Sign(auth.Claims{
 		Subject:        c.GrantedByUserID,
 		TenantID:       c.TenantID,
 		BranchID:       "default",
 		BranchIDs:      []string{"*"},
-		PlatformRole:   sc.PlatformRole,
+		PlatformRole:   "NONE",
 		RoleName:       "SUPPORT_IMPERSONATOR",
 		Permissions:    []string{"*"},
 		ImpersonatorID: sc.ActorID,
 		IssuedAt:       now.Unix(),
-		ExpiresAt:      c.ExpiresAt.Unix(),
+		ExpiresAt:      exp.Unix(),
 	})
 	if err != nil {
 		return "", err
@@ -930,9 +1034,22 @@ func (s *Service) AssumeSupportSession(ctx context.Context, consentID string) (s
 			RoleName:       "SUPPORT_IMPERSONATOR",
 			TraceID:        sc.TraceID,
 		})
-		if evt, err := audit.BuildEvent(audCtx, "SUPPORT_SESSION_ASSUMED", "support_consent", consentID, consentID, nil, c); err == nil {
-			_ = s.audit.Publish(audCtx, evt)
+		evt, evtErr := audit.BuildEvent(audCtx, "SUPPORT_SESSION_ASSUMED", "support_consent", consentID, consentID, nil, map[string]any{
+			"consent_id": consentID,
+			"tenant_id":  c.TenantID,
+			"expires_at": exp,
+		})
+		if evtErr != nil {
+			return "", evtErr
 		}
+		if pubErr := s.audit.Publish(audCtx, evt); pubErr != nil {
+			return "", fmt.Errorf("audit log required for support impersonation: %w", pubErr)
+		}
+	}
+	usedAt := now
+	c.UsedAt = &usedAt
+	if saveErr := s.repo.SaveSupportConsent(ctx, c); saveErr != nil {
+		return "", saveErr
 	}
 	return tok, nil
 }

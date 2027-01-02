@@ -3,6 +3,8 @@ services:
     image: redis:7.4-alpine
     pull_policy: if_not_present
     command: ["redis-server", "--appendonly", "yes"]
+    security_opt:
+      - no-new-privileges:true
     restart: unless-stopped
     deploy:
       resources:
@@ -18,6 +20,13 @@ services:
   tenant-service:
     image: ${DOCKERHUB_USERNAME}/khata-erp-tenant-service:${IMAGE_TAG:-latest}
     pull_policy: if_not_present
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     environment:
       ENV: ${ENV:-production}
       PORT: "8081"
@@ -42,6 +51,13 @@ services:
   iam-service:
     image: ${DOCKERHUB_USERNAME}/khata-erp-iam-service:${IMAGE_TAG:-latest}
     pull_policy: if_not_present
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     environment:
       ENV: ${ENV:-production}
       PORT: "8082"
@@ -69,6 +85,13 @@ services:
   inventory-service:
     image: ${DOCKERHUB_USERNAME}/khata-erp-inventory-service:${IMAGE_TAG:-latest}
     pull_policy: if_not_present
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     environment:
       ENV: ${ENV:-production}
       PORT: "8083"
@@ -94,6 +117,13 @@ services:
   khatabook-service:
     image: ${DOCKERHUB_USERNAME}/khata-erp-khatabook-service:${IMAGE_TAG:-latest}
     pull_policy: if_not_present
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     environment:
       ENV: ${ENV:-production}
       PORT: "8085"
@@ -119,6 +149,13 @@ services:
   sales-service:
     image: ${DOCKERHUB_USERNAME}/khata-erp-sales-service:${IMAGE_TAG:-latest}
     pull_policy: if_not_present
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     environment:
       ENV: ${ENV:-production}
       PORT: "8084"
@@ -154,6 +191,13 @@ services:
   reporting-service:
     image: ${DOCKERHUB_USERNAME}/khata-erp-reporting-service:${IMAGE_TAG:-latest}
     pull_policy: if_not_present
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     environment:
       ENV: ${ENV:-production}
       PORT: "8086"
@@ -186,6 +230,13 @@ services:
   audit-service:
     image: ${DOCKERHUB_USERNAME}/khata-erp-audit-service:${IMAGE_TAG:-latest}
     pull_policy: if_not_present
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     environment:
       ENV: ${ENV:-production}
       PORT: "8087"
@@ -218,6 +269,10 @@ services:
   web:
     image: ${DOCKERHUB_USERNAME}/khata-erp-web:${IMAGE_TAG:-latest}
     pull_policy: if_not_present
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     environment:
       NODE_ENV: "production"
       NEXT_PUBLIC_GATEWAY_URL: ${NEXT_PUBLIC_GATEWAY_URL:-http://localhost:8080}
@@ -241,6 +296,13 @@ services:
   gateway-bff:
     image: ${DOCKERHUB_USERNAME}/khata-erp-gateway-bff:${IMAGE_TAG:-latest}
     pull_policy: if_not_present
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     environment:
       ENV: ${ENV:-production}
       PORT: "8080"

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -241,9 +242,16 @@ func handleSetupWorkspace(cfg Config, tm *auth.TokenManager) http.HandlerFunc {
 			return
 		}
 		claims, err := tm.Verify(strings.TrimSpace(rawAuth[7:]))
-		if err != nil || claims.TenantID != "setup" || claims.Subject == "" {
+		if err != nil || claims.TenantID != "setup" || claims.RoleName != "PENDING_SETUP" || claims.Subject == "" {
 			http.Error(w, `{"code":"UNAUTHORIZED","message":"invalid or expired workspace setup token"}`, http.StatusUnauthorized)
 			return
+		}
+		setupUsedKey := fmt.Sprintf("setup_used:%s:%d", claims.Subject, claims.IssuedAt)
+		if cfg.CacheStore != nil {
+			if existing, gErr := cfg.CacheStore.Get(r.Context(), setupUsedKey); gErr == nil && len(existing) > 0 {
+				httpx.WriteJSONError(w, http.StatusUnauthorized, "UNAUTHORIZED", "workspace setup token already used")
+				return
+			}
 		}
 
 		var in setupWorkspaceReq
@@ -273,6 +281,9 @@ func handleSetupWorkspace(cfg Config, tm *auth.TokenManager) http.HandlerFunc {
 			if mErr != nil || mCode >= 300 {
 				forwardError(w, mCode, memBody, mErr)
 				return
+			}
+			if cfg.CacheStore != nil {
+				_ = cfg.CacheStore.Set(r.Context(), setupUsedKey, []byte("1"), 15*time.Minute)
 			}
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusCreated)
@@ -313,6 +324,9 @@ func handleSetupWorkspace(cfg Config, tm *auth.TokenManager) http.HandlerFunc {
 				forwardError(w, mCode, memBody, mErr)
 				return
 			}
+			if cfg.CacheStore != nil {
+				_ = cfg.CacheStore.Set(r.Context(), setupUsedKey, []byte("1"), 15*time.Minute)
+			}
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusCreated)
 			_ = json.NewEncoder(w).Encode(map[string]any{
@@ -350,6 +364,9 @@ func handleSetupWorkspace(cfg Config, tm *auth.TokenManager) http.HandlerFunc {
 			if cErr != nil || cCode >= 300 {
 				forwardError(w, cCode, cBody, cErr)
 				return
+			}
+			if cfg.CacheStore != nil {
+				_ = cfg.CacheStore.Set(r.Context(), setupUsedKey, []byte("1"), 15*time.Minute)
 			}
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusOK)
@@ -401,11 +418,12 @@ func handleOnboardClient(cfg Config) http.HandlerFunc {
 		}
 		_ = json.Unmarshal(regBody, &regResp)
 
-		// 2. Provision tenant in tenant-service using signed SOFTWARE_MANAGER internal context
+		// 2. Provision tenant in tenant-service using signed SOFTWARE_MANAGER internal context.
+		// Never accept unverified custom_domain from public onboarding.
 		tenResp, code, tenBody, err := provisionTenantWorkspace(
 			r.Context(), client, cfg, regResp.UserID,
 			in.CompanyName, in.StateCode, postalCode, strings.TrimSpace(in.City),
-			in.GSTIN, in.GSTRegime, in.Domain, in.ShopImageURL,
+			in.GSTIN, in.GSTRegime, "", in.ShopImageURL,
 		)
 		if err != nil || code >= 300 {
 			forwardError(w, code, tenBody, err)
@@ -452,7 +470,7 @@ func handleOnboardClient(cfg Config) http.HandlerFunc {
 
 func forwardError(w http.ResponseWriter, code int, body []byte, err error) {
 	if err != nil {
-		http.Error(w, `{"code":"BAD_GATEWAY","message":"`+err.Error()+`"}`, http.StatusBadGateway)
+		httpx.WriteJSONError(w, http.StatusBadGateway, "BAD_GATEWAY", "upstream service unavailable")
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")

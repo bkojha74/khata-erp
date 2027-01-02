@@ -178,10 +178,27 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
+  const gatewayUrl = resolveGatewayUrl();
+
   const logout = useCallback(() => {
-    if (session && typeof window !== "undefined") {
+    const refreshTok = session?.refresh_token;
+    const accessTok = session?.access_token;
+    if (accessTok) {
+      void fetch(`${gatewayUrl}/api/v1/auth/logout`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${accessTok}`
+        },
+        body: JSON.stringify({ refresh_token: refreshTok || "" })
+      }).catch(() => {});
+    }
+    if (typeof window !== "undefined") {
       try {
-        window.localStorage.removeItem(getDailyBranchStorageKey(session));
+        if (session) {
+          window.localStorage.removeItem(getDailyBranchStorageKey(session));
+        }
+        window.sessionStorage.removeItem("khata_platform_session_backup_v1");
       } catch {
         // ignore
       }
@@ -189,9 +206,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setSession(null);
     setBranches([]);
     setActiveBranchId("default");
-  }, [session, setSession]);
-
-  const gatewayUrl = resolveGatewayUrl();
+  }, [gatewayUrl, session, setSession]);
 
   const api = useMemo(
     () =>
@@ -324,10 +339,14 @@ export function useAuth(): AuthContextValue {
 }
 
 export function downloadBlob(blob: Blob, filename: string) {
+  const safeName = (filename || "download")
+    .trim()
+    .replace(/[^a-zA-Z0-9._-]/g, "_")
+    .slice(0, 120) || "download";
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
-  a.download = filename;
+  a.download = safeName;
   document.body.appendChild(a);
   a.click();
   a.remove();

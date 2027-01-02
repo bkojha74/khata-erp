@@ -60,11 +60,24 @@ func TestAuditHTTP_EndpointsAndRBAC(t *testing.T) {
 		t.Fatalf("expected valid=true, got %+v", body)
 	}
 
-	// 4. Reminder dispatch + notification listing
-	scAdmin := tenant.SecurityContext{
+	// 4. Reminder dispatch + notification listing (read-only user blocked; writer allowed)
+	scReadOnly := tenant.SecurityContext{
 		TenantID:    "ten_1",
 		ActorID:     "usr_acct",
 		Permissions: map[string]struct{}{"khatabook:entry:read": {}},
+	}
+	reqRemDenied := httptest.NewRequest(http.MethodPost, "/api/v1/notifications/reminders", bytes.NewBufferString(`{"channel":"WHATSAPP","recipient":"+919876543210","customer_id":"cust_1","message":"Due balance Rs 250"}`))
+	auth.InjectSecurityHeaders(reqRemDenied.Header, scReadOnly)
+	recRemDenied := httptest.NewRecorder()
+	mux.ServeHTTP(recRemDenied, reqRemDenied)
+	if recRemDenied.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for read-only reminder send, got %d", recRemDenied.Code)
+	}
+
+	scAdmin := tenant.SecurityContext{
+		TenantID:    "ten_1",
+		ActorID:     "usr_acct",
+		Permissions: map[string]struct{}{"khatabook:entry:create": {}, "notifications:read": {}},
 	}
 	reqRem := httptest.NewRequest(http.MethodPost, "/api/v1/notifications/reminders", bytes.NewBufferString(`{"channel":"WHATSAPP","recipient":"+919876543210","customer_id":"cust_1","message":"Due balance Rs 250"}`))
 	auth.InjectSecurityHeaders(reqRem.Header, scAdmin)

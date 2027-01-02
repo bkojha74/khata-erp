@@ -252,8 +252,15 @@ func (r *Repo) GetRefreshTokenByHash(ctx context.Context, hash string) (domain.R
 
 func (r *Repo) MarkRefreshUsed(ctx context.Context, tokenID string) error {
 	now := time.Now().UTC()
-	_, err := r.refresh.UpdateByID(ctx, tokenID, bson.M{"$set": bson.M{"revoked_at": now}})
-	return err
+	res := r.refresh.FindOneAndUpdate(
+		ctx,
+		bson.M{"_id": tokenID, "revoked_at": nil},
+		bson.M{"$set": bson.M{"revoked_at": now}},
+	)
+	if errors.Is(res.Err(), mongo.ErrNoDocuments) {
+		return application.ErrRefreshTokenInvalid
+	}
+	return res.Err()
 }
 
 func (r *Repo) RevokeRefreshFamily(ctx context.Context, familyID string) error {

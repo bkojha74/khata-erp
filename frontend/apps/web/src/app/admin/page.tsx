@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   formatPaiseINR,
   generateIdempotencyKey,
+  sanitizeMediaUrl,
   type AuditEvent,
   type Branch,
   type Customer,
@@ -1213,8 +1214,8 @@ export default function AdminPage() {
                 </div>
               </div>
               <div style={{ display: "flex", alignItems: "center", gap: 10, padding: 10, borderRadius: 8, background: secondaryHex, color: "#fff", marginBottom: 12 }}>
-                {shopImageUrl && (
-                  <img src={shopImageUrl} alt={companyName} style={{ width: 34, height: 34, borderRadius: 6, objectFit: "cover", border: "1px solid rgba(255,255,255,0.25)" }} />
+                {sanitizeMediaUrl(shopImageUrl) && (
+                  <img src={sanitizeMediaUrl(shopImageUrl)} alt={companyName} style={{ width: 34, height: 34, borderRadius: 6, objectFit: "cover", border: "1px solid rgba(255,255,255,0.25)" }} />
                 )}
                 <span style={{ fontWeight: 700 }}>{companyName}</span>
                 <span style={{ marginLeft: "auto", background: primaryHex, padding: "4px 10px", borderRadius: 6, fontSize: 12, fontWeight: 600 }}>Primary</span>

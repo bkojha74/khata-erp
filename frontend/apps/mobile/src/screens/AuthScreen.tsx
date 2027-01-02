@@ -32,12 +32,23 @@ export function AuthScreen({ initialGatewayUrl, onAuthenticated }: AuthScreenPro
   const [statusTone, setStatusTone] = useState<"error" | "info">("error");
   const [busy, setBusy] = useState(false);
 
+  const resolvedGwUrl = gatewayUrl.trim() || initialGatewayUrl;
+  const gwUrlBlocked =
+    typeof __DEV__ !== "undefined" &&
+    !__DEV__ &&
+    !/^https:\/\//i.test(resolvedGwUrl);
+
   const client = new ErpApiClient({
-    baseUrl: gatewayUrl.trim() || initialGatewayUrl,
+    baseUrl: gwUrlBlocked ? "https://invalid-cleartext-gateway.local" : resolvedGwUrl,
     getToken: () => null
   });
 
   async function submitLogin(chosenCode?: string) {
+    if (gwUrlBlocked) {
+      setStatusTone("error");
+      setStatus("Production builds require an HTTPS Gateway API URL.");
+      return;
+    }
     setBusy(true);
     setStatus("");
     try {

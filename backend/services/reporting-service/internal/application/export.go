@@ -118,7 +118,7 @@ func buildWorksheetXML(rows [][]any) string {
 			case float64:
 				_, _ = fmt.Fprintf(&b, `<c r="%s"><v>%.2f</v></c>`, ref, v)
 			default:
-				_, _ = fmt.Fprintf(&b, `<c r="%s" t="inlineStr"><is><t>%s</t></is></c>`, ref, escapeXML(fmt.Sprint(v)))
+				_, _ = fmt.Fprintf(&b, `<c r="%s" t="inlineStr"><is><t>%s</t></is></c>`, ref, escapeXML(csvSafe(fmt.Sprint(v))))
 			}
 		}
 		b.WriteString(`</row>`)

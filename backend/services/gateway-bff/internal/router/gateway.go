@@ -8,6 +8,8 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"os"
+	"strings"
+	"time"
 
 	"github.com/khata-erp/backend/pkg/auth"
 	"github.com/khata-erp/backend/pkg/cache"
@@ -109,7 +111,8 @@ func NewGatewayHandler(cfg Config, tm *auth.TokenManager, rev auth.RevocationChe
 				tid = evt.AggregateID
 			}
 			if tid != "" && p.Status != "" {
-				if err := mut.SuspendTenant(r.Context(), tid, p.Status == "SUSPENDED"); err != nil {
+				blocked := p.Status == "SUSPENDED" || p.Status == "ARCHIVED"
+				if err := mut.SuspendTenant(r.Context(), tid, blocked); err != nil {
 					http.Error(w, `{"code":"INTERNAL_ERROR"}`, http.StatusInternalServerError)
 					return
 				}
@@ -150,6 +153,20 @@ func NewGatewayHandler(cfg Config, tm *auth.TokenManager, rev auth.RevocationChe
 				if tc, ok := telemetry.TraceFromContext(pr.In.Context()); ok && tc.TraceID != "" {
 					pr.Out.Header.Set(telemetry.TraceparentHeader, fmt.Sprintf("00-%s-%s-01", tc.TraceID, tc.SpanID))
 				}
+			},
+			ModifyResponse: func(resp *http.Response) error {
+				// Prevent duplicate security headers when downstream services also wrap httpx.SecurityHeadersMiddleware.
+				for _, hdr := range []string{
+					"X-Content-Type-Options",
+					"X-Frame-Options",
+					"Referrer-Policy",
+					"Strict-Transport-Security",
+					"Cache-Control",
+					"Content-Security-Policy",
+				} {
+					resp.Header.Del(hdr)
+				}
+				return nil
 			},
 		}
 		return rp, nil
@@ -194,11 +211,22 @@ func NewGatewayHandler(cfg Config, tm *auth.TokenManager, rev auth.RevocationChe
 		}
 	}
 
+	requireStaff := func(h http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if sc, err := tenant.FromContext(r.Context()); err == nil {
+				if strings.EqualFold(sc.RoleName, "CUSTOMER") || strings.EqualFold(sc.TenantID, "marketplace") {
+					httpx.WriteJSONError(w, http.StatusForbidden, "FORBIDDEN", "customer accounts cannot access ERP tenant endpoints")
+					return
+				}
+			}
+			h.ServeHTTP(w, r)
+		})
+	}
 	protect := func(h http.Handler) http.Handler {
-		return tm.MiddlewareWithRevocation(rev, cfg.Limiter.MiddlewareByTenant(h))
+		return tm.MiddlewareWithRevocation(rev, requireStaff(cfg.Limiter.MiddlewareByTenant(h)))
 	}
 	protectIdem := func(h http.Handler) http.Handler {
-		return tm.MiddlewareWithRevocation(rev, cfg.Limiter.MiddlewareByTenant(idempotency.Middleware(idemStore, h)))
+		return tm.MiddlewareWithRevocation(rev, requireStaff(cfg.Limiter.MiddlewareByTenant(idempotency.Middleware(idemStore, h))))
 	}
 
 	// Public auth & tenant resolution endpoints (strict IP rate-limited against brute-force / credential stuffing)
@@ -208,11 +236,9 @@ func NewGatewayHandler(cfg Config, tm *auth.TokenManager, rev auth.RevocationChe
 	mux.Handle("POST /api/v1/auth/onboard-media", authLimit(handleMediaUpload(cfg, false)))
 	mux.Handle("POST /api/v1/auth/login", authLimit(iamProxy))
 	mux.Handle("POST /api/v1/auth/refresh", authLimit(iamProxy))
+	mux.Handle("POST /api/v1/auth/logout", tm.MiddlewareWithRevocation(rev, iamProxy))
 	mux.Handle("GET /api/v1/media/{key...}", handleMediaServe(cfg))
-	mux.Handle("GET /api/v1/tenants/resolve", authLimit(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		r.URL.Path = "/internal/v1/tenants/resolve"
-		tenProxy.ServeHTTP(w, r)
-	})))
+	mux.Handle("GET /api/v1/tenants/resolve", authLimit(handlePublicTenantResolve(cfg)))
 
 	// Protected IAM, Media & Tenant endpoints
 	mux.Handle("POST /api/v1/media/upload", protect(handleMediaUpload(cfg, true)))
@@ -222,14 +248,17 @@ func NewGatewayHandler(cfg Config, tm *auth.TokenManager, rev auth.RevocationChe
 	mux.Handle("/api/v1/tenant/", protect(tenProxy))
 	mux.Handle("/api/v1/platform/tenants", protect(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r.URL.Path = "/internal/v1/tenants"
+		r.URL.RawPath = ""
 		tenProxy.ServeHTTP(w, r)
 	})))
 	mux.Handle("/api/v1/platform/tenants/", protect(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r.URL.Path = "/internal/v1/tenants/" + r.URL.Path[len("/api/v1/platform/tenants/"):]
+		r.URL.RawPath = ""
 		tenProxy.ServeHTTP(w, r)
 	})))
 	mux.Handle("/api/v1/platform/config", protect(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r.URL.Path = "/internal/v1/platform/config"
+		r.URL.RawPath = ""
 		tenProxy.ServeHTTP(w, r)
 	})))
 
@@ -243,14 +272,14 @@ func NewGatewayHandler(cfg Config, tm *auth.TokenManager, rev auth.RevocationChe
 	mux.Handle("GET /api/v1/marketplace/shops", authLimit(handleMarketplaceShops(cfg)))
 	mux.Handle("GET /api/v1/marketplace/shops/{tenantCode}/items", authLimit(handleMarketplaceShopItems(cfg)))
 	mux.Handle("GET /api/v1/marketplace/payment-config", authLimit(handleMarketplacePaymentConfig(cfg)))
-	mux.Handle("GET /api/v1/marketplace/phone-status", authLimit(handleMarketplacePhoneStatus(cfg, tm)))
-	mux.Handle("POST /api/v1/marketplace/phone-otp/send", authLimit(handleMarketplaceSendPhoneOTP(cfg, tm)))
-	mux.Handle("POST /api/v1/marketplace/phone-otp/verify", authLimit(handleMarketplaceVerifyPhoneOTP(cfg, tm)))
-	mux.Handle("POST /api/v1/marketplace/orders", authLimit(handleMarketplacePlaceOrder(cfg, tm)))
-	mux.Handle("POST /api/v1/marketplace/payments/verify", authLimit(handleMarketplaceVerifyPayment(cfg, tm)))
-	mux.Handle("POST /api/v1/marketplace/payments/failure", authLimit(handleMarketplaceReportPaymentFailure(cfg, tm)))
-	mux.Handle("POST /api/v1/marketplace/orders/{orderID}/retry-payment", authLimit(handleMarketplaceRetryPayment(cfg, tm)))
-	mux.Handle("GET /api/v1/marketplace/orders", authLimit(handleMarketplaceMyOrders(cfg, tm)))
+	mux.Handle("GET /api/v1/marketplace/phone-status", authLimit(handleMarketplacePhoneStatus(cfg, tm, rev)))
+	mux.Handle("POST /api/v1/marketplace/phone-otp/send", authLimit(handleMarketplaceSendPhoneOTP(cfg, tm, rev)))
+	mux.Handle("POST /api/v1/marketplace/phone-otp/verify", authLimit(handleMarketplaceVerifyPhoneOTP(cfg, tm, rev)))
+	mux.Handle("POST /api/v1/marketplace/orders", authLimit(handleMarketplacePlaceOrder(cfg, tm, rev)))
+	mux.Handle("POST /api/v1/marketplace/payments/verify", authLimit(handleMarketplaceVerifyPayment(cfg, tm, rev)))
+	mux.Handle("POST /api/v1/marketplace/payments/failure", authLimit(handleMarketplaceReportPaymentFailure(cfg, tm, rev)))
+	mux.Handle("POST /api/v1/marketplace/orders/{orderID}/retry-payment", authLimit(handleMarketplaceRetryPayment(cfg, tm, rev)))
+	mux.Handle("GET /api/v1/marketplace/orders", authLimit(handleMarketplaceMyOrders(cfg, tm, rev)))
 	mux.Handle("POST /api/v1/webhooks/payments/{provider}", handlePaymentWebhook(cfg))
 
 	// Sales, Returns, Shifts & Offline Conflicts
@@ -284,4 +313,43 @@ func NewGatewayHandler(cfg Config, tm *auth.TokenManager, rev auth.RevocationChe
 	handler = httpx.TrustedCORSMiddlewareWithEnv(cfg.Env, cfg.AllowedOrigins, handler)
 	handler = httpx.SecurityHeadersMiddleware(handler)
 	return handler, nil
+}
+
+// handlePublicTenantResolve returns only non-sensitive branding & discovery fields on the public resolve endpoint.
+func handlePublicTenantResolve(cfg Config) http.HandlerFunc {
+	client := httpx.NewCloudRunClient(6 * time.Second)
+	return func(w http.ResponseWriter, r *http.Request) {
+		tenBase := strings.TrimRight(cfg.TenantURL, "/")
+		qs := url.Values{}
+		if code := strings.TrimSpace(r.URL.Query().Get("code")); code != "" {
+			qs.Set("code", code)
+		}
+		if dom := strings.TrimSpace(r.URL.Query().Get("domain")); dom != "" {
+			qs.Set("domain", dom)
+		}
+		target := tenBase + "/internal/v1/tenants/resolve?" + qs.Encode()
+		code, body, err := callServiceJSON(r.Context(), client, http.MethodGet, target, nil, nil, cfg.InternalSecret)
+		if err != nil || code >= 300 {
+			forwardError(w, code, body, err)
+			return
+		}
+		var full map[string]any
+		if uErr := json.Unmarshal(body, &full); uErr != nil {
+			httpx.WriteJSONError(w, http.StatusBadGateway, "BAD_GATEWAY", "invalid tenant response")
+			return
+		}
+		sanitized := map[string]any{
+			"tenant_id":    full["tenant_id"],
+			"tenant_code":  full["tenant_code"],
+			"company_name": full["company_name"],
+			"legal_name":   full["legal_name"],
+			"status":       full["status"],
+			"postal_code":  full["postal_code"],
+			"city":         full["city"],
+			"state_code":   full["state_code"],
+			"branding":     full["branding"],
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(sanitized)
+	}
 }

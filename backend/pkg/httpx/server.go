@@ -2,6 +2,7 @@ package httpx
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
 	"net/http"
 	"os"
@@ -12,6 +13,17 @@ import (
 )
 
 const DefaultMaxBodyBytes int64 = 1 << 20 // 1 MB JSON request cap
+
+// WriteJSONError writes a properly JSON-escaped error response without raw string concatenation.
+func WriteJSONError(w http.ResponseWriter, status int, code, message string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	body := map[string]string{"code": code}
+	if strings.TrimSpace(message) != "" {
+		body["message"] = message
+	}
+	_ = json.NewEncoder(w).Encode(body)
+}
 
 // NewHardenedServer configures strict HTTP timeouts and header caps to mitigate Slowloris/resource exhaustion.
 func NewHardenedServer(addr string, handler http.Handler) *http.Server {
@@ -112,12 +124,13 @@ func TrustedCORSMiddlewareWithEnv(env, allowedOriginsCSV string, next http.Handl
 			allowed[o] = struct{}{}
 		}
 	}
-	isProd := strings.EqualFold(strings.TrimSpace(env), "production") || strings.EqualFold(strings.TrimSpace(env), "prod")
+	e := strings.ToLower(strings.TrimSpace(env))
+	isLocalDev := e == "" || e == "development" || e == "dev" || e == "local" || e == "test"
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		origin := r.Header.Get("Origin")
-		if allowAll && !isProd {
+		if allowAll && isLocalDev {
 			w.Header().Set("Access-Control-Allow-Origin", "*")
-		} else if len(allowed) == 0 && !isProd {
+		} else if len(allowed) == 0 && isLocalDev {
 			w.Header().Set("Access-Control-Allow-Origin", "*")
 		} else if _, ok := allowed[origin]; ok && origin != "" {
 			w.Header().Set("Access-Control-Allow-Origin", origin)

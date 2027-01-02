@@ -761,10 +761,19 @@ export function sanitizeMediaUrl(raw?: string): string | undefined {
   if (!raw) return undefined;
   const s = raw.trim();
   if (!s) return undefined;
-  if (s.startsWith("/") || /^https?:\/\//i.test(s) || /^data:image\/(png|jpe?g|webp|gif);base64,/i.test(s)) {
+  if (
+    (s.startsWith("/") && !s.startsWith("//") && !s.startsWith("/\\")) ||
+    /^https?:\/\//i.test(s) ||
+    /^data:image\/(png|jpe?g|webp|gif);base64,/i.test(s)
+  ) {
     return s;
   }
   return undefined;
+}
+
+export function isValidUpiVpa(raw?: string): boolean {
+  if (!raw) return false;
+  return /^[a-zA-Z0-9._-]{2,256}@[a-zA-Z]{2,64}$/.test(raw.trim());
 }
 
 /** Normalizes backend snake_case Tenant payload into UI TenantBranding. */
@@ -815,7 +824,7 @@ export function normalizeAuthSession(raw: LoginResponse): AuthSession {
     ? raw.permissions
     : Array.isArray(claims.perms)
       ? (claims.perms as string[])
-      : ["*"];
+      : [];
 
   return {
     access_token: token,
@@ -1048,9 +1057,16 @@ export function resolveBranchName(
   return def?.name || "Main Branch";
 }
 
-/** Generates a sortable 26-char ULID-like client idempotency key / provisional ref. */
+/** Generates a sortable ULID-like client idempotency key / provisional ref using Web Crypto when available. */
 export function generateIdempotencyKey(prefix = "cli"): string {
   const ts = Date.now().toString(36).toUpperCase().padStart(9, "0");
+  const cryptoObj = typeof globalThis !== "undefined" ? globalThis.crypto : undefined;
+  if (cryptoObj && typeof cryptoObj.getRandomValues === "function") {
+    const buf = new Uint8Array(8);
+    cryptoObj.getRandomValues(buf);
+    const rand = Array.from(buf, (b) => b.toString(36).padStart(2, "0")).join("").slice(0, 12).toUpperCase();
+    return `${prefix}-${ts}-${rand}`;
+  }
   const rand = Math.random().toString(36).slice(2, 12).toUpperCase().padStart(10, "0");
   return `${prefix}-${ts}-${rand}`;
 }

@@ -164,6 +164,8 @@ type WebhookEvent struct {
 	OrderID        string
 	GatewayOrderID string
 	PaymentID      string
+	AmountPaise    int64
+	Currency       string
 	Method         string
 	Status         string // PAID | FAILED | IGNORE
 	Failure        *PaymentFailureDetails
@@ -415,7 +417,13 @@ func (p *razorpayProvider) VerifyPayment(ctx context.Context, req VerifyRequest)
 	}
 	var latestFail *PaymentFailureDetails
 	for _, item := range payments {
-		if item.Status == "captured" || item.Status == "authorized" {
+		if item.Status == "captured" {
+			if req.ExpectedAmountPaise > 0 && item.Amount > 0 && item.Amount != req.ExpectedAmountPaise {
+				return VerifyResult{}, fmt.Errorf("razorpay amount mismatch: got %d paise, expected %d", item.Amount, req.ExpectedAmountPaise)
+			}
+			if item.Currency != "" && !strings.EqualFold(item.Currency, "INR") {
+				return VerifyResult{}, fmt.Errorf("razorpay currency mismatch: got %q", item.Currency)
+			}
 			return VerifyResult{
 				Verified:       true,
 				Provider:       ProviderRazorpay,
@@ -447,6 +455,8 @@ func (p *razorpayProvider) VerifyPayment(ctx context.Context, req VerifyRequest)
 type razorpayPaymentEntity struct {
 	ID               string            `json:"id"`
 	OrderID          string            `json:"order_id"`
+	Amount           int64             `json:"amount"`
+	Currency         string            `json:"currency"`
 	Status           string            `json:"status"`
 	Method           string            `json:"method"`
 	ErrorCode        string            `json:"error_code"`
@@ -558,6 +568,8 @@ func (p *razorpayProvider) ParseWebhook(providerName string, headers http.Header
 		OrderID:        ent.Notes["order_id"],
 		GatewayOrderID: ent.OrderID,
 		PaymentID:      ent.ID,
+		AmountPaise:    ent.Amount,
+		Currency:       ent.Currency,
 		Method:         ent.Method,
 		Status:         status,
 		Failure:        fail,
@@ -823,13 +835,17 @@ func (p *cashfreeProvider) ParseWebhook(providerName string, headers http.Header
 		Type string `json:"type"`
 		Data struct {
 			Order struct {
-				OrderID string `json:"order_id"`
+				OrderID       string  `json:"order_id"`
+				OrderAmount   float64 `json:"order_amount"`
+				OrderCurrency string  `json:"order_currency"`
 			} `json:"order"`
 			Payment struct {
-				CFPaymentID    any    `json:"cf_payment_id"`
-				PaymentStatus  string `json:"payment_status"`
-				PaymentGroup   string `json:"payment_group"`
-				PaymentMessage string `json:"payment_message"`
+				CFPaymentID     any     `json:"cf_payment_id"`
+				PaymentStatus   string  `json:"payment_status"`
+				PaymentGroup    string  `json:"payment_group"`
+				PaymentMessage  string  `json:"payment_message"`
+				PaymentAmount   float64 `json:"payment_amount"`
+				PaymentCurrency string  `json:"payment_currency"`
 			} `json:"payment"`
 			ErrorDetails *struct {
 				ErrorCode        string `json:"error_code"`
@@ -872,12 +888,22 @@ func (p *cashfreeProvider) ParseWebhook(providerName string, headers http.Header
 			}
 		}
 	}
+	amt := envelope.Data.Payment.PaymentAmount
+	if amt <= 0 {
+		amt = envelope.Data.Order.OrderAmount
+	}
+	curr := strings.TrimSpace(envelope.Data.Payment.PaymentCurrency)
+	if curr == "" {
+		curr = strings.TrimSpace(envelope.Data.Order.OrderCurrency)
+	}
 	return WebhookEvent{
 		EventID:        ts + ":" + envelope.Data.Order.OrderID,
 		Provider:       ProviderCashfree,
 		OrderID:        envelope.Data.Order.OrderID,
 		GatewayOrderID: envelope.Data.Order.OrderID,
 		PaymentID:      payID,
+		AmountPaise:    int64(math.Round(amt * 100.0)),
+		Currency:       curr,
 		Method:         envelope.Data.Payment.PaymentGroup,
 		Status:         status,
 		Failure:        fail,

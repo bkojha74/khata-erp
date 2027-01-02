@@ -224,7 +224,12 @@ func (w *WebhookNotificationSender) Send(ctx context.Context, rec NotificationRe
 	}
 	client := w.Client
 	if client == nil {
-		client = &http.Client{Timeout: 5 * time.Second}
+		client = &http.Client{
+			Timeout: 5 * time.Second,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		}
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(payload))
 	if err != nil {
@@ -288,12 +293,16 @@ func (s *Service) lockTenantChain(tenantID string) func() {
 
 // RecordEvent seals an audit event into the tenant's append-only hash chain.
 func (s *Service) RecordEvent(ctx context.Context, evt audit.Event) (audit.Event, error) {
+	sc, scErr := tenant.FromContext(ctx)
 	if evt.TenantID == "" {
-		sc, err := tenant.FromContext(ctx)
-		if err != nil {
-			return audit.Event{}, err
+		if scErr != nil {
+			return audit.Event{}, scErr
 		}
 		evt.TenantID = sc.TenantID
+	} else if scErr == nil && evt.TenantID != sc.TenantID && sc.PlatformRole != "SOFTWARE_MANAGER" && sc.RoleName != "SYSTEM" && sc.RoleName != "SYSTEM_WEBHOOK" {
+		return audit.Event{}, errors.New("cross-tenant audit event rejected")
+	}
+	if scErr == nil {
 		if evt.BranchID == "" {
 			evt.BranchID = sc.BranchID
 		}
@@ -311,6 +320,8 @@ func (s *Service) RecordEvent(ctx context.Context, evt audit.Event) (audit.Event
 		evt.TimestampUTC = time.Now().UTC()
 	}
 	evt.TimestampUTC = evt.TimestampUTC.UTC().Truncate(time.Millisecond)
+	evt.BeforeState = redactAuditPII(evt.BeforeState)
+	evt.AfterState = redactAuditPII(evt.AfterState)
 
 	unlock := s.lockTenantChain(evt.TenantID)
 	defer unlock()
@@ -320,9 +331,8 @@ func (s *Service) RecordEvent(ctx context.Context, evt audit.Event) (audit.Event
 		if err != nil {
 			return err
 		}
-		if evt.PrevAuditHash == "" && lastHash != "" {
-			evt.PrevAuditHash = lastHash
-		}
+		// Unconditionally anchor to the authoritative chain head; never accept caller-supplied PrevAuditHash.
+		evt.PrevAuditHash = lastHash
 		evt.IntegrityHash = audit.ComputeHash(evt)
 		return s.repo.Append(opCtx, evt)
 	}
@@ -383,6 +393,9 @@ func (s *Service) SendReminder(ctx context.Context, in ReminderInput) (Notificat
 	if in.Recipient == "" {
 		return NotificationReceipt{}, ErrEmptyRecipient
 	}
+	if len(in.Message) > 2000 {
+		in.Message = in.Message[:2000]
+	}
 
 	rec := NotificationReceipt{
 		NotificationID: ulid.New(),
@@ -395,13 +408,18 @@ func (s *Service) SendReminder(ctx context.Context, in ReminderInput) (Notificat
 		TraceID:        sc.TraceID,
 		SentAt:         time.Now().UTC(),
 	}
-	if err := s.sender.Send(ctx, rec); err != nil {
+	sendErr := s.sender.Send(ctx, rec)
+	// Never persist raw OTP codes in stored notification receipts.
+	if strings.Contains(strings.ToLower(rec.Message), "verification otp") {
+		rec.Message = "[REDACTED OTP MESSAGE]"
+	}
+	if sendErr != nil {
 		rec.Status = "FAILED"
-		rec.ErrorMessage = err.Error()
+		rec.ErrorMessage = sendErr.Error()
 		if nr, ok := s.repo.(NotificationRepository); ok {
 			_ = nr.SaveNotification(ctx, rec)
 		}
-		return rec, err
+		return rec, sendErr
 	}
 	if nr, ok := s.repo.(NotificationRepository); ok {
 		if err := nr.SaveNotification(ctx, rec); err != nil {
@@ -464,10 +482,15 @@ func (s *Service) ArchiveTenantEvents(ctx context.Context, businessDate string) 
 	var buf bytes.Buffer
 	for _, ev := range events {
 		if ev.TimestampUTC.UTC().Format("2006-01-02") == businessDate {
-			line, _ := json.Marshal(ev)
+			archiveEv := ev
+			archiveEv.IPAddress = ""
+			archiveEv.UserAgent = ""
+			archiveEv.BeforeState = redactAuditPII(archiveEv.BeforeState)
+			archiveEv.AfterState = redactAuditPII(archiveEv.AfterState)
+			line, _ := json.Marshal(archiveEv)
 			buf.Write(line)
 			buf.WriteByte('\n')
-			filtered = append(filtered, ev)
+			filtered = append(filtered, archiveEv)
 		}
 	}
 	if len(filtered) == 0 {
@@ -479,6 +502,43 @@ func (s *Service) ArchiveTenantEvents(ctx context.Context, businessDate string) 
 		return "", 0, err
 	}
 	return uri, len(filtered), nil
+}
+
+func redactAuditPII(v any) any {
+	if v == nil {
+		return nil
+	}
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return v
+	}
+	var parsed any
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return v
+	}
+	redactMapKeys(parsed)
+	return parsed
+}
+
+func redactMapKeys(v any) {
+	switch t := v.(type) {
+	case map[string]any:
+		for k, child := range t {
+			lk := strings.ToLower(k)
+			switch lk {
+			case "customer_phone", "phone", "customer_email", "email", "delivery_address", "address", "customer_gstin", "gstin", "password", "otp", "secret":
+				if s, ok := child.(string); ok && s != "" {
+					t[k] = "[REDACTED]"
+				}
+			default:
+				redactMapKeys(child)
+			}
+		}
+	case []any:
+		for _, item := range t {
+			redactMapKeys(item)
+		}
+	}
 }
 
 // RunWORMArchivalSweep archives audit batches across all active tenants for businessDate.
