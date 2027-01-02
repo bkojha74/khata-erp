@@ -1310,6 +1310,19 @@ func (s *Service) ListStockTransfers(ctx context.Context, status string, allBran
 	if err != nil {
 		return nil, err
 	}
+	var cleanStatus string
+	switch strings.ToUpper(strings.TrimSpace(status)) {
+	case "":
+		cleanStatus = ""
+	case string(domain.TransferInTransit):
+		cleanStatus = string(domain.TransferInTransit)
+	case string(domain.TransferReceived):
+		cleanStatus = string(domain.TransferReceived)
+	case string(domain.TransferCancelled):
+		cleanStatus = string(domain.TransferCancelled)
+	default:
+		return nil, errors.New("invalid transfer status")
+	}
 	branchFilter := sc.BranchID
 	if allBranches {
 		hasWildcard := false
@@ -1324,7 +1337,7 @@ func (s *Service) ListStockTransfers(ctx context.Context, status string, allBran
 		}
 		branchFilter = ""
 	}
-	return s.repo.ListTransfers(ctx, sc.TenantID, branchFilter, strings.ToUpper(strings.TrimSpace(status)))
+	return s.repo.ListTransfers(ctx, sc.TenantID, branchFilter, cleanStatus)
 }
 
 func (s *Service) emitAudit(ctx context.Context, action, entityType, entityID, txnID string, before, after any) {

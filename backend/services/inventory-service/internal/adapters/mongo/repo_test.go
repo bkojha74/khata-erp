@@ -44,3 +44,23 @@ func TestRepoEncryption_Supplier(t *testing.T) {
 		t.Fatalf("decrypted item.ImageURL mismatch: %q err=%v", item.ImageURL, err)
 	}
 }
+
+func TestMongoSanitizers(t *testing.T) {
+	if got, ok := sanitizeSafeID("  01JTESTULID1234567890ABCD  "); !ok || got != "01JTESTULID1234567890ABCD" {
+		t.Fatalf("expected valid ULID to pass, got %q ok=%v", got, ok)
+	}
+	if got, ok := sanitizeSafeID("itm_1-alpha"); !ok || got != "itm_1-alpha" {
+		t.Fatalf("expected alphanumeric/underscore/hyphen ID to pass, got %q ok=%v", got, ok)
+	}
+	for _, bad := range []string{"", `{"$ne":null}`, "foo.bar", "id with spaces", "bad$id"} {
+		if got, ok := sanitizeSafeID(bad); ok {
+			t.Fatalf("expected unsafe ID %q to be rejected, got %q", bad, got)
+		}
+	}
+	if st, ok := sanitizeTransferStatus(" in_transit "); !ok || st != domain.TransferInTransit {
+		t.Fatalf("expected IN_TRANSIT status, got %q ok=%v", st, ok)
+	}
+	if _, ok := sanitizeTransferStatus(`{"$gt":""}`); ok {
+		t.Fatalf("expected unsafe transfer status to be rejected")
+	}
+}

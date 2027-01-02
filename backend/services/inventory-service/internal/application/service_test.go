@@ -231,4 +231,7 @@ func TestInventory_InterBranchStockTransferDispatchReceiveAndCancel(t *testing.T
 	if alphaAfter[0].CurrentStockMilli != 6000 {
 		t.Fatalf("expected cancelled transfer stock restored to 6000, got %d", alphaAfter[0].CurrentStockMilli)
 	}
+	if _, err := svc.ListStockTransfers(ctxAlpha, "BOGUS_STATUS", false); err == nil {
+		t.Fatalf("expected invalid transfer status filter to return an error")
+	}
 }

@@ -2,6 +2,7 @@ package httpadapter
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 
 	"github.com/khata-erp/backend/pkg/auth"
@@ -9,6 +10,7 @@ import (
 	"github.com/khata-erp/backend/pkg/httpx"
 	"github.com/khata-erp/backend/pkg/idempotency"
 	"github.com/khata-erp/backend/pkg/telemetry"
+	"github.com/khata-erp/backend/pkg/tenant"
 	"github.com/khata-erp/backend/services/inventory-service/internal/application"
 	"github.com/khata-erp/backend/services/inventory-service/internal/domain"
 )
@@ -137,7 +139,11 @@ func RegisterRoutesWithIdempotency(mux *http.ServeMux, svc *application.Service,
 		allBranches := q.Get("all_branches") == "true" || q.Get("all_branches") == "1"
 		list, err := svc.ListStockTransfers(r.Context(), q.Get("status"), allBranches)
 		if err != nil {
-			httpx.WriteJSONError(w, http.StatusForbidden, "FORBIDDEN", err.Error())
+			if errors.Is(err, tenant.ErrCrossBranchAccess) {
+				httpx.WriteJSONError(w, http.StatusForbidden, "FORBIDDEN", err.Error())
+				return
+			}
+			httpx.WriteJSONError(w, http.StatusBadRequest, "BAD_REQUEST", err.Error())
 			return
 		}
 		page, nextCursor := db.SlicePage(list, db.ParsePageParams(q.Get("limit"), q.Get("cursor")), func(tr domain.StockTransfer) string {

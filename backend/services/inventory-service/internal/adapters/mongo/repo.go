@@ -3,6 +3,7 @@ package mongoadapter
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/khata-erp/backend/pkg/auth"
@@ -54,8 +55,12 @@ func (r *Repo) SaveItem(ctx context.Context, item domain.Item) error {
 }
 
 func (r *Repo) GetItem(ctx context.Context, tenantID, itemID string) (domain.Item, error) {
+	safeItemID, ok := sanitizeSafeID(itemID)
+	if !ok {
+		return domain.Item{}, application.ErrItemNotFound
+	}
 	var it domain.Item
-	err := r.items.FindOne(ctx, bson.M{"_id": itemID, "tenant_id": tenantID}).Decode(&it)
+	err := r.items.FindOne(ctx, bson.M{"_id": safeItemID, "tenant_id": tenantID}).Decode(&it)
 	if errors.Is(err, mongo.ErrNoDocuments) {
 		return domain.Item{}, application.ErrItemNotFound
 	}
@@ -124,7 +129,11 @@ func (r *Repo) ListMovements(ctx context.Context, tenantID, branchID, itemID str
 	q := bson.M{"tenant_id": tenantID}
 	r.applyBranchFilter(ctx, q, tenantID, branchID)
 	if itemID != "" {
-		q["item_id"] = itemID
+		safeItemID, ok := sanitizeSafeID(itemID)
+		if !ok {
+			return []domain.StockMovement{}, nil
+		}
+		q["item_id"] = safeItemID
 	}
 	cur, err := r.movements.Find(ctx, q, options.Find().SetSort(bson.D{{Key: "created_at", Value: -1}}))
 	if err != nil {
@@ -233,8 +242,12 @@ func (r *Repo) SaveTransfer(ctx context.Context, tr domain.StockTransfer) error 
 }
 
 func (r *Repo) GetTransfer(ctx context.Context, tenantID, transferID string) (domain.StockTransfer, error) {
+	safeTransferID, ok := sanitizeSafeID(transferID)
+	if !ok {
+		return domain.StockTransfer{}, application.ErrTransferNotFound
+	}
 	var tr domain.StockTransfer
-	err := r.transfers.FindOne(ctx, bson.M{"_id": transferID, "tenant_id": tenantID}).Decode(&tr)
+	err := r.transfers.FindOne(ctx, bson.M{"_id": safeTransferID, "tenant_id": tenantID}).Decode(&tr)
 	if errors.Is(err, mongo.ErrNoDocuments) {
 		return domain.StockTransfer{}, application.ErrTransferNotFound
 	}
@@ -250,7 +263,11 @@ func (r *Repo) ListTransfers(ctx context.Context, tenantID, branchID, status str
 		}
 	}
 	if status != "" {
-		q["status"] = status
+		cleanStatus, ok := sanitizeTransferStatus(status)
+		if !ok {
+			return []domain.StockTransfer{}, nil
+		}
+		q["status"] = cleanStatus
 	}
 	cur, err := r.transfers.Find(ctx, q, options.Find().SetSort(bson.D{{Key: "created_at", Value: -1}}))
 	if err != nil {
@@ -259,4 +276,169 @@ func (r *Repo) ListTransfers(ctx context.Context, tenantID, branchID, status str
 	defer func() { _ = cur.Close(ctx) }()
 	var out []domain.StockTransfer
 	return out, cur.All(ctx, &out)
+}
+
+func sanitizeTransferStatus(raw string) (domain.TransferStatus, bool) {
+	switch strings.ToUpper(strings.TrimSpace(raw)) {
+	case string(domain.TransferInTransit):
+		return domain.TransferInTransit, true
+	case string(domain.TransferReceived):
+		return domain.TransferReceived, true
+	case string(domain.TransferCancelled):
+		return domain.TransferCancelled, true
+	default:
+		return "", false
+	}
+}
+
+func sanitizeSafeID(raw string) (string, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || len(trimmed) > 128 {
+		return "", false
+	}
+	var b strings.Builder
+	b.Grow(len(trimmed))
+	for i := 0; i < len(trimmed); i++ {
+		ch, ok := sanitizeIDChar(trimmed[i])
+		if !ok {
+			return "", false
+		}
+		b.WriteByte(ch)
+	}
+	return b.String(), true
+}
+
+func sanitizeIDChar(c byte) (byte, bool) {
+	switch c {
+	case '0':
+		return '0', true
+	case '1':
+		return '1', true
+	case '2':
+		return '2', true
+	case '3':
+		return '3', true
+	case '4':
+		return '4', true
+	case '5':
+		return '5', true
+	case '6':
+		return '6', true
+	case '7':
+		return '7', true
+	case '8':
+		return '8', true
+	case '9':
+		return '9', true
+	case 'A':
+		return 'A', true
+	case 'B':
+		return 'B', true
+	case 'C':
+		return 'C', true
+	case 'D':
+		return 'D', true
+	case 'E':
+		return 'E', true
+	case 'F':
+		return 'F', true
+	case 'G':
+		return 'G', true
+	case 'H':
+		return 'H', true
+	case 'I':
+		return 'I', true
+	case 'J':
+		return 'J', true
+	case 'K':
+		return 'K', true
+	case 'L':
+		return 'L', true
+	case 'M':
+		return 'M', true
+	case 'N':
+		return 'N', true
+	case 'O':
+		return 'O', true
+	case 'P':
+		return 'P', true
+	case 'Q':
+		return 'Q', true
+	case 'R':
+		return 'R', true
+	case 'S':
+		return 'S', true
+	case 'T':
+		return 'T', true
+	case 'U':
+		return 'U', true
+	case 'V':
+		return 'V', true
+	case 'W':
+		return 'W', true
+	case 'X':
+		return 'X', true
+	case 'Y':
+		return 'Y', true
+	case 'Z':
+		return 'Z', true
+	case 'a':
+		return 'a', true
+	case 'b':
+		return 'b', true
+	case 'c':
+		return 'c', true
+	case 'd':
+		return 'd', true
+	case 'e':
+		return 'e', true
+	case 'f':
+		return 'f', true
+	case 'g':
+		return 'g', true
+	case 'h':
+		return 'h', true
+	case 'i':
+		return 'i', true
+	case 'j':
+		return 'j', true
+	case 'k':
+		return 'k', true
+	case 'l':
+		return 'l', true
+	case 'm':
+		return 'm', true
+	case 'n':
+		return 'n', true
+	case 'o':
+		return 'o', true
+	case 'p':
+		return 'p', true
+	case 'q':
+		return 'q', true
+	case 'r':
+		return 'r', true
+	case 's':
+		return 's', true
+	case 't':
+		return 't', true
+	case 'u':
+		return 'u', true
+	case 'v':
+		return 'v', true
+	case 'w':
+		return 'w', true
+	case 'x':
+		return 'x', true
+	case 'y':
+		return 'y', true
+	case 'z':
+		return 'z', true
+	case '_':
+		return '_', true
+	case '-':
+		return '-', true
+	default:
+		return 0, false
+	}
 }
