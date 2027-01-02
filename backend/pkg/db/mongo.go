@@ -342,8 +342,10 @@ func EnsureCoreIndexes(ctx context.Context, db *mongo.Database) error {
 		{"refresh_tokens", mongo.IndexModel{Keys: bson.D{{Key: "expires_at", Value: 1}}, Options: options.Index().SetExpireAfterSeconds(0)}},
 		{"tenant_memberships", mongo.IndexModel{Keys: bson.D{{Key: "user_id", Value: 1}, {Key: "tenant_id", Value: 1}}, Options: options.Index().SetUnique(true)}},
 		{"roles", mongo.IndexModel{Keys: bson.D{{Key: "tenant_id", Value: 1}, {Key: "name", Value: 1}}, Options: options.Index().SetUnique(true)}},
-		{"items", mongo.IndexModel{Keys: bson.D{{Key: "tenant_id", Value: 1}, {Key: "sku", Value: 1}}, Options: options.Index().SetUnique(true)}},
+		{"items", mongo.IndexModel{Keys: bson.D{{Key: "tenant_id", Value: 1}, {Key: "branch_id", Value: 1}, {Key: "sku", Value: 1}}, Options: options.Index().SetUnique(true)}},
 		{"items", mongo.IndexModel{Keys: bson.D{{Key: "tenant_id", Value: 1}, {Key: "barcode", Value: 1}}, Options: options.Index().SetSparse(true)}},
+		{"stock_transfers", mongo.IndexModel{Keys: bson.D{{Key: "tenant_id", Value: 1}, {Key: "doc_number", Value: 1}}, Options: options.Index().SetUnique(true)}},
+		{"stock_transfers", mongo.IndexModel{Keys: bson.D{{Key: "tenant_id", Value: 1}, {Key: "created_at", Value: -1}}}},
 		{"stock_movements", mongo.IndexModel{Keys: bson.D{{Key: "tenant_id", Value: 1}, {Key: "item_id", Value: 1}, {Key: "created_at", Value: -1}}}},
 		{"stock_reservations", mongo.IndexModel{Keys: bson.D{{Key: "tenant_id", Value: 1}, {Key: "txn_id", Value: 1}}, Options: options.Index().SetUnique(true)}},
 		{"stock_reservations", mongo.IndexModel{Keys: bson.D{{Key: "status", Value: 1}, {Key: "expires_at", Value: 1}}}},
@@ -370,6 +372,8 @@ func EnsureCoreIndexes(ctx context.Context, db *mongo.Database) error {
 		{"audit_logs", mongo.IndexModel{Keys: bson.D{{Key: "tenant_id", Value: 1}, {Key: "timestamp_utc", Value: 1}}}},
 		{"notifications", mongo.IndexModel{Keys: bson.D{{Key: "tenant_id", Value: 1}, {Key: "sent_at", Value: -1}}}},
 	}
+	// Allow multi-branch SKU entries when migrating from legacy single-branch SKU uniqueness.
+	_, _ = db.Collection("items").Indexes().DropOne(ctx, "tenant_id_1_sku_1")
 	for _, sp := range specs {
 		if _, err := db.Collection(sp.col).Indexes().CreateOne(ctx, sp.model); err != nil {
 			return err

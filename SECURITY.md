@@ -58,7 +58,6 @@ Please **do not** open public GitHub Issues for suspected security vulnerabiliti
 
 5. **Infrastructure & CI/CD Hardening (`infra/`, `.github/`)**
    - GitHub Actions workflows run with least-privilege `permissions: contents: read`, automated Go checks (`gofmt`, `go vet`, `golangci-lint`, `govulncheck`, `go test -race`), Web production `npm audit --omit=dev --audit-level=critical`, JS unit tests, `next build`, Terraform fmt/validate, and Trivy IaC scanning.
-   - `.github/dependabot.yml` schedules weekly dependency update checks for Go modules, npm packages, Dockerfiles, and GitHub Actions.
    - Production VM deployment (`release-cicd.yml`) requires explicit non-wildcard `ALLOWED_ORIGINS`, gates SSH deploy behind `vars.ENABLE_VM_DEPLOY == 'true'`, and runs containers in `docker-compose.deploy.yml` with `cap_drop: [ALL]`, `security_opt: [no-new-privileges:true]`, and `read_only: true` root filesystems across Go microservices.
    - Terraform Cloud Run provisions a dedicated least-privilege `khata-web-frontend` Service Account with no Secret Manager, KMS, Pub/Sub, or Storage IAM access.
 

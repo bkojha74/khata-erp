@@ -20,6 +20,8 @@ const (
 	MoveAdjustPos     MovementType = "ADJUSTMENT_POS"
 	MoveAdjustNeg     MovementType = "ADJUSTMENT_NEG"
 	MoveDamageWriteOf MovementType = "DAMAGE"
+	MoveTransferOut   MovementType = "TRANSFER_OUT"
+	MoveTransferIn    MovementType = "TRANSFER_IN"
 )
 
 type Item struct {
@@ -153,6 +155,47 @@ type PurchaseBill struct {
 	PaymentMode       string         `json:"payment_mode" bson:"payment_mode"` // CASH | BANK_UPI | CREDIT_PAYABLE
 	ActorID           string         `json:"actor_id" bson:"actor_id"`
 	CreatedAt         time.Time      `json:"created_at" bson:"created_at"`
+}
+
+type TransferStatus string
+
+const (
+	TransferInTransit TransferStatus = "IN_TRANSIT"
+	TransferReceived  TransferStatus = "RECEIVED"
+	TransferCancelled TransferStatus = "CANCELLED"
+)
+
+type StockTransferLine struct {
+	SourceItemID string `json:"source_item_id" bson:"source_item_id"`
+	DestItemID   string `json:"dest_item_id,omitempty" bson:"dest_item_id,omitempty"`
+	SKU          string `json:"sku" bson:"sku"`
+	Name         string `json:"name" bson:"name"`
+	UOM          string `json:"uom" bson:"uom"`
+	QtyMilli     int64  `json:"qty_milli" bson:"qty_milli"`
+	UnitWACPaise int64  `json:"unit_wac_paise" bson:"unit_wac_paise"`
+	ValuePaise   int64  `json:"value_paise" bson:"value_paise"`
+}
+
+// StockTransfer tracks stock moved between branches with in-transit isolation and WAC preservation.
+type StockTransfer struct {
+	TransferID      string              `json:"transfer_id" bson:"_id"`
+	TenantID        string              `json:"tenant_id" bson:"tenant_id"`
+	DocNumber       string              `json:"doc_number" bson:"doc_number"`
+	TxnID           string              `json:"txn_id" bson:"txn_id"`
+	FromBranchID    string              `json:"from_branch_id" bson:"from_branch_id"`
+	ToBranchID      string              `json:"to_branch_id" bson:"to_branch_id"`
+	Status          TransferStatus      `json:"status" bson:"status"`
+	Lines           []StockTransferLine `json:"lines" bson:"lines"`
+	TotalQtyMilli   int64               `json:"total_qty_milli" bson:"total_qty_milli"`
+	TotalValuePaise int64               `json:"total_value_paise" bson:"total_value_paise"`
+	Notes           string              `json:"notes,omitempty" bson:"notes,omitempty"`
+	CreatedBy       string              `json:"created_by" bson:"created_by"`
+	ReceivedBy      string              `json:"received_by,omitempty" bson:"received_by,omitempty"`
+	CancelledBy     string              `json:"cancelled_by,omitempty" bson:"cancelled_by,omitempty"`
+	CreatedAt       time.Time           `json:"created_at" bson:"created_at"`
+	ReceivedAt      *time.Time          `json:"received_at,omitempty" bson:"received_at,omitempty"`
+	CancelledAt     *time.Time          `json:"cancelled_at,omitempty" bson:"cancelled_at,omitempty"`
+	UpdatedAt       time.Time           `json:"updated_at" bson:"updated_at"`
 }
 
 // ApplyPurchaseIn recalculates Weighted Average Cost (WAC) deterministically in integer paise.

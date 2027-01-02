@@ -19,6 +19,7 @@ type Repo struct {
 	reservations *mongo.Collection
 	suppliers    *mongo.Collection
 	bills        *mongo.Collection
+	transfers    *mongo.Collection
 	tenants      *mongo.Collection
 	blindKey     []byte
 	cipher       *auth.DataCipher
@@ -31,6 +32,7 @@ func NewRepo(database *mongo.Database) *Repo {
 		reservations: database.Collection("stock_reservations"),
 		suppliers:    database.Collection("suppliers"),
 		bills:        database.Collection("purchase_bills"),
+		transfers:    database.Collection("stock_transfers"),
 		tenants:      database.Collection("tenants"),
 	}
 }
@@ -222,5 +224,39 @@ func (r *Repo) ListExpiredReservations(ctx context.Context, before time.Time) ([
 	}
 	defer func() { _ = cur.Close(ctx) }()
 	var out []domain.StockReservation
+	return out, cur.All(ctx, &out)
+}
+
+func (r *Repo) SaveTransfer(ctx context.Context, tr domain.StockTransfer) error {
+	_, err := r.transfers.ReplaceOne(ctx, bson.M{"_id": tr.TransferID, "tenant_id": tr.TenantID}, tr, options.Replace().SetUpsert(true))
+	return err
+}
+
+func (r *Repo) GetTransfer(ctx context.Context, tenantID, transferID string) (domain.StockTransfer, error) {
+	var tr domain.StockTransfer
+	err := r.transfers.FindOne(ctx, bson.M{"_id": transferID, "tenant_id": tenantID}).Decode(&tr)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return domain.StockTransfer{}, application.ErrTransferNotFound
+	}
+	return tr, err
+}
+
+func (r *Repo) ListTransfers(ctx context.Context, tenantID, branchID, status string) ([]domain.StockTransfer, error) {
+	q := bson.M{"tenant_id": tenantID}
+	if branchID != "" && branchID != "default" {
+		q["$or"] = []bson.M{
+			{"from_branch_id": branchID},
+			{"to_branch_id": branchID},
+		}
+	}
+	if status != "" {
+		q["status"] = status
+	}
+	cur, err := r.transfers.Find(ctx, q, options.Find().SetSort(bson.D{{Key: "created_at", Value: -1}}))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = cur.Close(ctx) }()
+	var out []domain.StockTransfer
 	return out, cur.All(ctx, &out)
 }

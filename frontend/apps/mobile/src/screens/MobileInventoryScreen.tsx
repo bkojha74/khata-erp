@@ -7,8 +7,10 @@ import {
   formatPaiseINR,
   generateIdempotencyKey,
   resolveBranchName,
+  sanitizeMediaUrl,
   type Branch,
   type InventoryItem,
+  type StockTransfer,
   type TenantBranding
 } from "@khata/shared-types";
 import { buildThemeTokens } from "@khata/theme-tokens";
@@ -59,8 +61,59 @@ export function MobileInventoryScreen({
   const [search, setSearch] = useState("");
   const [scanTarget, setScanTarget] = useState<"search" | "add_barcode" | null>(null);
   const [lowStockOnly, setLowStockOnly] = useState(false);
+  const [transferModalOpen, setTransferModalOpen] = useState(false);
+  const [transfers, setTransfers] = useState<StockTransfer[]>([]);
+  const [trToBranchId, setTrToBranchId] = useState("");
+  const [trItemId, setTrItemId] = useState("");
+  const [trQty, setTrQty] = useState("1");
+  const [trNotes, setTrNotes] = useState("");
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState("");
+
+  async function openTransfersModal() {
+    setTransferModalOpen(true);
+    const activeBr = items.find((it) => it.branch_id)?.branch_id;
+    const sibling = branches.find((b) => b.branch_id !== activeBr);
+    if (!trToBranchId && sibling) setTrToBranchId(sibling.branch_id);
+    if (!trItemId) {
+      const firstStock = items.find((it) => it.current_stock_milli > 0);
+      if (firstStock) setTrItemId(firstStock.item_id);
+    }
+    try {
+      const res = await api.listTransfers({ all_branches: true, limit: 25 });
+      setTransfers(res.transfers || []);
+    } catch (err) {
+      setMsg(err instanceof Error ? err.message : "Failed to load transfers");
+    }
+  }
+
+  async function handleDispatchTransfer() {
+    const qtyMilli = Math.round(Number(trQty || 0) * 1000);
+    if (!trToBranchId || !trItemId || qtyMilli <= 0) {
+      setMsg("Select destination branch, SKU, and positive qty.");
+      return;
+    }
+    setBusy(true);
+    try {
+      const created = await api.createTransfer(
+        {
+          to_branch_id: trToBranchId,
+          notes: trNotes.trim() || undefined,
+          lines: [{ item_id: trItemId, qty_milli: qtyMilli }]
+        },
+        generateIdempotencyKey("mtrf")
+      );
+      setTrNotes("");
+      setMsg(`Dispatched ${created.doc_number}.`);
+      const res = await api.listTransfers({ all_branches: true, limit: 25 });
+      setTransfers(res.transfers || []);
+      await onSynced();
+    } catch (err) {
+      setMsg(err instanceof Error ? err.message : "Transfer failed");
+    } finally {
+      setBusy(false);
+    }
+  }
 
   function openEditModal(it: InventoryItem) {
     setEditing(it);
@@ -195,12 +248,22 @@ export function MobileInventoryScreen({
     <ScrollView style={{ flex: 1, backgroundColor: theme.surface, padding: 14 }}>
       <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
         <Text style={{ fontSize: 18, fontWeight: "700", color: theme.textPrimary }}>Inventory ({items.length})</Text>
-        <TouchableOpacity
-          onPress={() => setShowAdd((v) => !v)}
-          style={{ backgroundColor: theme.primary, paddingHorizontal: 12, paddingVertical: 7, borderRadius: 6 }}
-        >
-          <Text style={{ color: "#FFF", fontWeight: "700", fontSize: 12 }}>{showAdd ? "Close Form" : "+ Add SKU"}</Text>
-        </TouchableOpacity>
+        <View style={{ flexDirection: "row", gap: 6 }}>
+          {branches.length >= 2 && (
+            <TouchableOpacity
+              onPress={() => void openTransfersModal()}
+              style={{ backgroundColor: "#0F172A", paddingHorizontal: 10, paddingVertical: 7, borderRadius: 6 }}
+            >
+              <Text style={{ color: "#FFF", fontWeight: "700", fontSize: 12 }}>Transfers</Text>
+            </TouchableOpacity>
+          )}
+          <TouchableOpacity
+            onPress={() => setShowAdd((v) => !v)}
+            style={{ backgroundColor: theme.primary, paddingHorizontal: 12, paddingVertical: 7, borderRadius: 6 }}
+          >
+            <Text style={{ color: "#FFF", fontWeight: "700", fontSize: 12 }}>{showAdd ? "Close Form" : "+ Add SKU"}</Text>
+          </TouchableOpacity>
+        </View>
       </View>
 
       {msg ? (
@@ -383,9 +446,9 @@ export function MobileInventoryScreen({
               }}
             >
               <View style={{ flex: 1, flexDirection: "row", alignItems: "center", gap: 8, paddingRight: 8 }}>
-                {it.image_url ? (
+                {sanitizeMediaUrl(it.image_url) ? (
                   <Image
-                    source={{ uri: it.image_url }}
+                    source={{ uri: sanitizeMediaUrl(it.image_url) }}
                     style={{ width: 40, height: 40, borderRadius: 6, backgroundColor: "#F1F5F9" }}
                     resizeMode="cover"
                   />
@@ -556,6 +619,148 @@ export function MobileInventoryScreen({
             </View>
           </ScrollView>
         </View>
+      </Modal>
+
+      <Modal visible={transferModalOpen} animationType="slide" onRequestClose={() => setTransferModalOpen(false)}>
+        <ScrollView style={{ flex: 1, backgroundColor: theme.surface, padding: 16 }}>
+          <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
+            <Text style={{ fontSize: 17, fontWeight: "700", color: theme.textPrimary }}>Inter-Branch Transfers</Text>
+            <TouchableOpacity onPress={() => setTransferModalOpen(false)} style={{ padding: 6 }}>
+              <Text style={{ fontWeight: "700", color: theme.primary }}>Close</Text>
+            </TouchableOpacity>
+          </View>
+
+          <View style={{ backgroundColor: "#FFF", padding: 12, borderRadius: 10, borderWidth: 1, borderColor: "#CBD5E1", gap: 8, marginBottom: 14 }}>
+            <Text style={{ fontWeight: "700", fontSize: 13 }}>Dispatch Stock</Text>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+              <View style={{ flexDirection: "row", gap: 6 }}>
+                {branches.map((b) => (
+                  <TouchableOpacity
+                    key={b.branch_id}
+                    onPress={() => setTrToBranchId(b.branch_id)}
+                    style={{
+                      paddingHorizontal: 10,
+                      paddingVertical: 6,
+                      borderRadius: 6,
+                      backgroundColor: trToBranchId === b.branch_id ? theme.primary : "#F1F5F9"
+                    }}
+                  >
+                    <Text style={{ fontSize: 11, fontWeight: "700", color: trToBranchId === b.branch_id ? "#FFF" : "#334155" }}>
+                      To: {b.name}
+                    </Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
+            </ScrollView>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+              <View style={{ flexDirection: "row", gap: 6 }}>
+                {items
+                  .filter((it) => it.current_stock_milli > 0)
+                  .slice(0, 20)
+                  .map((it) => (
+                    <TouchableOpacity
+                      key={it.item_id}
+                      onPress={() => setTrItemId(it.item_id)}
+                      style={{
+                        paddingHorizontal: 10,
+                        paddingVertical: 6,
+                        borderRadius: 6,
+                        backgroundColor: trItemId === it.item_id ? "#0F172A" : "#F1F5F9"
+                      }}
+                    >
+                      <Text style={{ fontSize: 11, fontWeight: "700", color: trItemId === it.item_id ? "#FFF" : "#334155" }}>
+                        {it.name} ({formatMilliQty(it.current_stock_milli, it.uom)})
+                      </Text>
+                    </TouchableOpacity>
+                  ))}
+              </View>
+            </ScrollView>
+            <View style={{ flexDirection: "row", gap: 8 }}>
+              <TextInput
+                value={trQty}
+                onChangeText={setTrQty}
+                keyboardType="numeric"
+                placeholder="Qty"
+                style={{ flex: 1, borderWidth: 1, borderColor: "#CBD5E1", borderRadius: 6, padding: 8 }}
+              />
+              <TextInput
+                value={trNotes}
+                onChangeText={setTrNotes}
+                placeholder="Notes (optional)"
+                style={{ flex: 2, borderWidth: 1, borderColor: "#CBD5E1", borderRadius: 6, padding: 8 }}
+              />
+            </View>
+            <TouchableOpacity
+              disabled={busy}
+              onPress={() => void handleDispatchTransfer()}
+              style={{ backgroundColor: theme.primary, padding: 11, borderRadius: 8, alignItems: "center" }}
+            >
+              <Text style={{ color: "#FFF", fontWeight: "700" }}>{busy ? "Dispatching..." : "Dispatch Transfer"}</Text>
+            </TouchableOpacity>
+          </View>
+
+          {transfers.map((tr) => (
+            <View
+              key={tr.transfer_id}
+              style={{ backgroundColor: "#FFF", padding: 10, borderRadius: 8, borderWidth: 1, borderColor: "#E2E8F0", marginBottom: 8, gap: 4 }}
+            >
+              <View style={{ flexDirection: "row", justifyContent: "space-between" }}>
+                <Text style={{ fontWeight: "700", fontSize: 13 }}>{tr.doc_number}</Text>
+                <Text style={{ fontWeight: "700", fontSize: 11, color: tr.status === "RECEIVED" ? "#166534" : "#92400E" }}>
+                  {tr.status}
+                </Text>
+              </View>
+              <Text style={{ fontSize: 12, color: "#475569" }}>
+                {resolveBranchName(tr.from_branch_id, branches)} → {resolveBranchName(tr.to_branch_id, branches)}
+              </Text>
+              <Text style={{ fontSize: 11, color: "#64748B" }}>
+                {(tr.lines || []).map((ln) => `${ln.name}: ${formatMilliQty(ln.qty_milli, ln.uom)}`).join(", ")} • {formatPaiseINR(tr.total_value_paise)}
+              </Text>
+              {tr.status === "IN_TRANSIT" && (
+                <View style={{ flexDirection: "row", gap: 8, marginTop: 4 }}>
+                  <TouchableOpacity
+                    disabled={busy}
+                    onPress={async () => {
+                      setBusy(true);
+                      try {
+                        await api.receiveTransfer(tr.transfer_id, generateIdempotencyKey("mtrf_rec"));
+                        const res = await api.listTransfers({ all_branches: true, limit: 25 });
+                        setTransfers(res.transfers || []);
+                        await onSynced();
+                      } catch (err) {
+                        setMsg(err instanceof Error ? err.message : "Receive failed");
+                      } finally {
+                        setBusy(false);
+                      }
+                    }}
+                    style={{ backgroundColor: "#166534", paddingHorizontal: 10, paddingVertical: 6, borderRadius: 6 }}
+                  >
+                    <Text style={{ color: "#FFF", fontWeight: "700", fontSize: 11 }}>Receive</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    disabled={busy}
+                    onPress={async () => {
+                      setBusy(true);
+                      try {
+                        await api.cancelTransfer(tr.transfer_id, "Cancelled on mobile", generateIdempotencyKey("mtrf_can"));
+                        const res = await api.listTransfers({ all_branches: true, limit: 25 });
+                        setTransfers(res.transfers || []);
+                        await onSynced();
+                      } catch (err) {
+                        setMsg(err instanceof Error ? err.message : "Cancel failed");
+                      } finally {
+                        setBusy(false);
+                      }
+                    }}
+                    style={{ backgroundColor: "#FEE2E2", paddingHorizontal: 10, paddingVertical: 6, borderRadius: 6 }}
+                  >
+                    <Text style={{ color: "#991B1B", fontWeight: "700", fontSize: 11 }}>Cancel</Text>
+                  </TouchableOpacity>
+                </View>
+              )}
+            </View>
+          ))}
+        </ScrollView>
       </Modal>
     </ScrollView>
   );

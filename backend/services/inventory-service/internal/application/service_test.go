@@ -11,6 +11,7 @@ import (
 	"github.com/khata-erp/backend/pkg/ulid"
 	"github.com/khata-erp/backend/services/inventory-service/internal/adapters/memory"
 	"github.com/khata-erp/backend/services/inventory-service/internal/application"
+	"github.com/khata-erp/backend/services/inventory-service/internal/domain"
 )
 
 func TestInventory_PurchaseWAC_ReserveReleaseAndReturn(t *testing.T) {
@@ -161,5 +162,73 @@ func TestInventory_SupplierPaymentSettlement(t *testing.T) {
 	}
 	if _, _, err := svc.RecordSupplierPayment(ctx, sup.SupplierID, application.SupplierPaymentInput{AmountPaise: 5000}); err == nil {
 		t.Fatalf("expected error when supplier payment exceeds payable balance")
+	}
+}
+
+func TestInventory_InterBranchStockTransferDispatchReceiveAndCancel(t *testing.T) {
+	ctxAlpha := tenant.WithContext(context.Background(), tenant.SecurityContext{
+		TenantID: "ten_1", BranchID: "br_alpha", ActorID: "mgr_alpha", RoleName: "INVENTORY_MANAGER",
+	})
+	ctxBeta := tenant.WithContext(context.Background(), tenant.SecurityContext{
+		TenantID: "ten_1", BranchID: "br_beta", ActorID: "mgr_beta", RoleName: "INVENTORY_MANAGER",
+	})
+	svc := application.NewService(memory.NewRepo(), db.NewMemorySequenceGenerator(), audit.NewMemoryPublisher(), outbox.NewMemoryStore())
+
+	srcItem, err := svc.CreateItem(ctxAlpha, application.CreateItemInput{
+		SKU: "ATT-10KG", Name: "Atta 10kg", HSNCode: "1101", GSTRateBps: 0,
+		OpeningStockMilli: 10000, OpeningCostPaise: 32000, SellingPricePaise: 40000,
+	})
+	if err != nil {
+		t.Fatalf("create source item: %v", err)
+	}
+
+	// 1. Dispatch 4 units from br_alpha -> br_beta (auto-provisions SKU in br_beta on receive)
+	tr, err := svc.CreateStockTransfer(ctxAlpha, application.CreateTransferInput{
+		ToBranchID: "br_beta",
+		Notes:      "Weekly godown refill",
+		Lines:      []application.TransferLineInput{{ItemID: srcItem.ItemID, QtyMilli: 4000}},
+	})
+	if err != nil || tr.Status != domain.TransferInTransit || tr.TotalQtyMilli != 4000 || tr.TotalValuePaise != 128000 {
+		t.Fatalf("CreateStockTransfer failed: tr=%+v err=%v", tr, err)
+	}
+	alphaItems, _ := svc.ListItems(ctxAlpha)
+	if len(alphaItems) != 1 || alphaItems[0].CurrentStockMilli != 6000 {
+		t.Fatalf("expected source branch stock reduced to 6000, got %+v", alphaItems)
+	}
+
+	// Wrong branch cannot receive a transfer addressed to br_beta.
+	if _, err := svc.ReceiveStockTransfer(ctxAlpha, tr.TransferID); err != tenant.ErrCrossBranchAccess {
+		t.Fatalf("expected ErrCrossBranchAccess when br_alpha tries to receive br_beta transfer, got %v", err)
+	}
+
+	// 2. Destination branch receives transfer -> creates br_beta SKU with 4 units and preserves WAC 32000.
+	received, err := svc.ReceiveStockTransfer(ctxBeta, tr.TransferID)
+	if err != nil || received.Status != domain.TransferReceived || received.Lines[0].DestItemID == "" {
+		t.Fatalf("ReceiveStockTransfer failed: tr=%+v err=%v", received, err)
+	}
+	betaItems, _ := svc.ListItems(ctxBeta)
+	if len(betaItems) != 1 || betaItems[0].CurrentStockMilli != 4000 || betaItems[0].WACCostPaise != 32000 || betaItems[0].SKU != "ATT-10KG" {
+		t.Fatalf("expected destination item provisioned with 4000 qty & WAC 32000, got %+v", betaItems)
+	}
+	// Duplicate receive fails cleanly.
+	if _, err := svc.ReceiveStockTransfer(ctxBeta, tr.TransferID); err != application.ErrTransferFinalized {
+		t.Fatalf("expected ErrTransferFinalized on double receive, got %v", err)
+	}
+
+	// 3. Dispatch 2 more units and cancel -> stock returns to br_alpha (6000 -> 4000 -> 6000).
+	tr2, err := svc.CreateStockTransfer(ctxAlpha, application.CreateTransferInput{
+		ToBranchID: "br_beta",
+		Lines:      []application.TransferLineInput{{ItemID: srcItem.ItemID, QtyMilli: 2000}},
+	})
+	if err != nil {
+		t.Fatalf("second transfer failed: %v", err)
+	}
+	cancelled, err := svc.CancelStockTransfer(ctxAlpha, tr2.TransferID, "Van breakdown")
+	if err != nil || cancelled.Status != domain.TransferCancelled {
+		t.Fatalf("CancelStockTransfer failed: %+v err=%v", cancelled, err)
+	}
+	alphaAfter, _ := svc.ListItems(ctxAlpha)
+	if alphaAfter[0].CurrentStockMilli != 6000 {
+		t.Fatalf("expected cancelled transfer stock restored to 6000, got %d", alphaAfter[0].CurrentStockMilli)
 	}
 }
