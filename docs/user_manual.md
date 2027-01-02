@@ -233,8 +233,8 @@ go test -count=1 ./pkg/... ./services/gateway-bff/... ./services/tenant-service/
 - **Automated Docker VM Release Pipeline (`v*.*.*`):** Releases triggered on version tags (`v*.*.*` via [release-cicd.yml](../.github/workflows/release-cicd.yml)) run:
 1. `release-quality-gate` (`gofmt`, `go vet`, `golangci-lint`, `govulncheck`, `go test -race`) & `frontend-and-infra-release-gate` (`typecheck`, web `npm audit`, JS unit tests, `next build`, `terraform validate`, and `aquasecurity/trivy-action@v0.36.0`)
 2. `build-and-push-release-images` (8 Go Docker images) & `build-and-push-release-web` (total **9** Docker images pushed to Docker Hub)
-3. `deploy-production` (copies `infra/docker-compose.deploy.yml` & `scripts/e2e_smoke.sh` over SSH/SCP to your GCP VM and starts containers)
-4. `release-e2e-verification` (runs `./scripts/e2e_smoke.sh` against the live gateway)
+3. `deploy-production` *(when `vars.ENABLE_VM_DEPLOY == 'true'`)* (copies `infra/docker-compose.deploy.yml` & `scripts/e2e_smoke.sh` over SSH/SCP to your GCP VM and starts containers)
+4. `release-e2e-verification` *(when `vars.ENABLE_VM_DEPLOY == 'true'`)* (runs `./scripts/e2e_smoke.sh` against the live gateway)
 
 If **`Deploy Release to GCP Target Server`** fails with `Error: can't connect without a private SSH key or password`, configure these in your GitHub repository under:
 
@@ -258,6 +258,7 @@ If **`Deploy Release to GCP Target Server`** fails with `Error: can't connect wi
 ### Optional Repository Variables (`Variables` tab)
 | Variable Name | Value |
 | :--- | :--- |
+| `ENABLE_VM_DEPLOY` | Set to `'true'` to run SSH deployment & live E2E smoke tests on `v*.*.*` release tags (leave unset/`'false'` when no VM is active) |
 | `ALLOWED_ORIGINS` | **Required for browser Web UI** in `ENV=production` (e.g. `https://erp.example.com,http://localhost:3000`); `*` is rejected by `TrustedCORSMiddlewareWithEnv` in production |
 | `DATA_ENCRYPTION_ALGORITHM` | Field cipher algorithm (`AES-256-GCM` default, `CHACHA20-POLY1305`, or `XCHACHA20-POLY1305`) |
 | `DEPLOY_GATEWAY_URL` | Full URL for post-release smoke tests (defaults to `http://<DEPLOY_HOST>:8080`) |

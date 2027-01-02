@@ -105,6 +105,7 @@ Run this 3 times to generate three distinct 64-character hex secrets:
 ### Variables Tab (`Repository variables`)
 | Variable | Value | Why It Matters |
 | :--- | :--- | :--- |
+| `ENABLE_VM_DEPLOY` | `true` | Opt-in switch for `deploy-production` & `release-e2e-verification` on `v*.*.*` tags (leave unset or `false` when the VM is paused/deleted so Docker Hub releases still pass) |
 | `DEPLOY_GATEWAY_URL` | `http://<VM_EXTERNAL_IP>:8080` | Baked into `khata-erp-web` at build time + CSP `connect-src`/`img-src` + E2E smoke test target |
 | `ALLOWED_ORIGINS` | `http://<VM_EXTERNAL_IP>:3000` | Required by `gateway-bff` CORS in `ENV=production` (`*` is rejected in production) |
 
@@ -123,8 +124,8 @@ git push origin v1.0.2
 GitHub Actions ([release-cicd.yml](../.github/workflows/release-cicd.yml)) automatically runs:
 1. Quality & security gates (Go `gofmt`, `go vet`, `golangci-lint`, `govulncheck`, `go test -race`, frontend `typecheck`, `npm audit`, JS unit tests, `next build`, Terraform validate & Trivy)
 2. Builds and pushes **9** Docker images (`8` Go services + `web`)
-3. Copies `infra/docker-compose.deploy.yml` and `scripts/e2e_smoke.sh` to `~/khata-erp` on the VM and runs `docker compose up -d`
-4. Runs `scripts/e2e_smoke.sh` against `http://<VM_EXTERNAL_IP>:8080`
+3. Copies `infra/docker-compose.deploy.yml` and `scripts/e2e_smoke.sh` to `~/khata-erp` on the VM and runs `docker compose up -d` *(runs when `ENABLE_VM_DEPLOY` is `true`)*
+4. Runs `scripts/e2e_smoke.sh` against `http://<VM_EXTERNAL_IP>:8080` *(runs when `ENABLE_VM_DEPLOY` is `true`)*
 
 Once green:
 * **Web UI:** `http://<VM_EXTERNAL_IP>:3000/login` *(use **Onboard Business** if connecting to a fresh cloud MongoDB Atlas database)*
@@ -142,12 +143,14 @@ Once green:
 
 ### Temporary Pause (Stop VM — Keeps Disk & Containers)
 * **Compute Engine -> VM instances -> `⋮` on `khata-erp-vm` -> Stop**.
+* Set GitHub Repository Variable `ENABLE_VM_DEPLOY` to `false` (or remove it) while paused if you want `v*.*.*` release tags to build & push Docker images without failing on SSH.
 * Stops hourly compute charges (`e2-medium` vCPU/RAM); only the `30 GB` disk (`~$3.60/mo`) remains billed.
-* When started again later, check if GCP assigned a new External IP; if so, update Atlas Network Access, GitHub `DEPLOY_HOST`/`DEPLOY_GATEWAY_URL`/`ALLOWED_ORIGINS`, and re-run release jobs.
+* When started again later, check if GCP assigned a new External IP; if so, update Atlas Network Access, GitHub `DEPLOY_HOST`/`DEPLOY_GATEWAY_URL`/`ALLOWED_ORIGINS`, set `ENABLE_VM_DEPLOY=true`, and re-run release jobs.
 
 ### Complete Shutdown ($0/month — Delete Everything)
-1. **Compute Engine -> VM instances -> `⋮` on `khata-erp-vm` -> Delete**.
-2. **Compute Engine -> Storage -> Disks** -> verify the `khata-erp-vm` disk was deleted (delete manually if orphaned).
-3. **VPC network -> IP addresses** -> verify no static external IPs remain reserved (`unattached` static IPs incur charges).
-4. **VPC network -> Firewall** *(optional)* -> delete `allow-khata-erp-web-api` if desired (firewall rules themselves are free).
-5. **Billing -> Overview / Cost breakdown** -> confirm zero active Compute Engine, Cloud Run, Redis, or Load Balancer charges remain.
+1. Set GitHub Repository Variable `ENABLE_VM_DEPLOY` to `false` (or delete it).
+2. **Compute Engine -> VM instances -> `⋮` on `khata-erp-vm` -> Delete**.
+3. **Compute Engine -> Storage -> Disks** -> verify the `khata-erp-vm` disk was deleted (delete manually if orphaned).
+4. **VPC network -> IP addresses** -> verify no static external IPs remain reserved (`unattached` static IPs incur charges).
+5. **VPC network -> Firewall** *(optional)* -> delete `allow-khata-erp-web-api` if desired (firewall rules themselves are free).
+6. **Billing -> Overview / Cost breakdown** -> confirm zero active Compute Engine, Cloud Run, Redis, or Load Balancer charges remain.
