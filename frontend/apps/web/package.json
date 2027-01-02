@@ -12,7 +12,7 @@
     "@khata/api-client": "0.1.0",
     "@khata/shared-types": "0.1.0",
     "@khata/theme-tokens": "0.1.0",
-    "next": "^15.1.0",
+    "next": "^16.5.3",
     "react": "18.3.1",
     "react-dom": "18.3.1"
   },
