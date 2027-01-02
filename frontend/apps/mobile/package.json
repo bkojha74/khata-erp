@@ -16,7 +16,7 @@
     "expo": "~52.0.0",
     "expo-sqlite": "~15.0.0",
     "react": "18.3.1",
-    "react-native": "0.76.5"
+    "react-native": "0.89.1"
   },
   "devDependencies": {
     "@types/react": "~18.3.12",
