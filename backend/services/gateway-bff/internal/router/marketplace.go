@@ -358,7 +358,14 @@ func verifyPhoneOTPChallenge(ctx context.Context, client *http.Client, cfg Confi
 		if cfg.CacheStore != nil {
 			cnt, _, incrErr := cfg.CacheStore.IncrWithTTL(ctx, attemptKey, phoneOTPTtl)
 			if incrErr == nil {
-				remaining = phoneOTPMaxAttempts - int(cnt)
+				remaining64 := int64(phoneOTPMaxAttempts) - cnt
+				if remaining64 > int64(math.MaxInt) {
+					remaining = math.MaxInt
+				} else if remaining64 < int64(math.MinInt) {
+					remaining = math.MinInt
+				} else {
+					remaining = int(remaining64)
+				}
 			} else {
 				remaining = challenge.AttemptsLeft - 1
 			}
