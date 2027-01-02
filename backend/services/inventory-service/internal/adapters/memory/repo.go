@@ -16,6 +16,7 @@ type Repo struct {
 	reservations map[string]map[string]domain.StockReservation
 	suppliers    map[string]map[string]domain.Supplier
 	bills        map[string][]domain.PurchaseBill
+	transfers    map[string]map[string]domain.StockTransfer
 }
 
 func NewRepo() *Repo {
@@ -25,6 +26,7 @@ func NewRepo() *Repo {
 		reservations: make(map[string]map[string]domain.StockReservation),
 		suppliers:    make(map[string]map[string]domain.Supplier),
 		bills:        make(map[string][]domain.PurchaseBill),
+		transfers:    make(map[string]map[string]domain.StockTransfer),
 	}
 }
 
@@ -167,6 +169,43 @@ func (r *Repo) ListExpiredReservations(_ context.Context, before time.Time) ([]d
 				out = append(out, res)
 			}
 		}
+	}
+	return out, nil
+}
+
+func (r *Repo) SaveTransfer(_ context.Context, tr domain.StockTransfer) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.transfers[tr.TenantID] == nil {
+		r.transfers[tr.TenantID] = make(map[string]domain.StockTransfer)
+	}
+	r.transfers[tr.TenantID][tr.TransferID] = tr
+	return nil
+}
+
+func (r *Repo) GetTransfer(_ context.Context, tenantID, transferID string) (domain.StockTransfer, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	tr, ok := r.transfers[tenantID][transferID]
+	if !ok {
+		return domain.StockTransfer{}, application.ErrTransferNotFound
+	}
+	return tr, nil
+}
+
+func (r *Repo) ListTransfers(_ context.Context, tenantID, branchID, status string) ([]domain.StockTransfer, error) {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	m := r.transfers[tenantID]
+	out := make([]domain.StockTransfer, 0, len(m))
+	for _, tr := range m {
+		if branchID != "" && branchID != "default" && tr.FromBranchID != branchID && tr.ToBranchID != branchID {
+			continue
+		}
+		if status != "" && string(tr.Status) != status {
+			continue
+		}
+		out = append(out, tr)
 	}
 	return out, nil
 }

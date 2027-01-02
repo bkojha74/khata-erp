@@ -6,10 +6,12 @@ import {
   formatMilliQty,
   formatPaiseINR,
   generateIdempotencyKey,
+  resolveBranchName,
   sanitizeMediaUrl,
   type InventoryItem,
   type PurchaseBill,
   type StockMovement,
+  type StockTransfer,
   type Supplier
 } from "@khata/shared-types";
 import { ErpAppShell } from "../../components/ErpAppShell";
@@ -26,6 +28,11 @@ export default function InventoryPage() {
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
   const [purchases, setPurchases] = useState<PurchaseBill[]>([]);
   const [purchasesNextCursor, setPurchasesNextCursor] = useState<string | undefined>(undefined);
+  const [transfers, setTransfers] = useState<StockTransfer[]>([]);
+  const [trToBranchId, setTrToBranchId] = useState("");
+  const [trNotes, setTrNotes] = useState("");
+  const [trLines, setTrLines] = useState<{ item_id: string; qty: string }[]>([{ item_id: "", qty: "1" }]);
+  const [trBusy, setTrBusy] = useState(false);
   const [q, setQ] = useState("");
   const [bulkBusy, setBulkBusy] = useState(false);
   const [msg, setMsg] = useState("");
@@ -112,10 +119,11 @@ export default function InventoryPage() {
       return;
     }
     try {
-      const [iRes, sRes, pRes] = await Promise.allSettled([
+      const [iRes, sRes, pRes, tRes] = await Promise.allSettled([
         api.listItems({ q, limit: 100 }),
         api.listSuppliers(),
-        api.listPurchases({ limit: 100 })
+        api.listPurchases({ limit: 100 }),
+        api.listTransfers({ all_branches: true, limit: 50 })
       ]);
       if (iRes.status === "fulfilled") {
         setItems(iRes.value.items || []);
@@ -127,6 +135,9 @@ export default function InventoryPage() {
       if (pRes.status === "fulfilled") {
         setPurchases(pRes.value.purchases || []);
         setPurchasesNextCursor(pRes.value.next_cursor);
+      }
+      if (tRes.status === "fulfilled") {
+        setTransfers(tRes.value.transfers || []);
       }
     } catch (err) {
       setMsg(err instanceof Error ? err.message : "Inventory fetch failed");
@@ -146,8 +157,11 @@ export default function InventoryPage() {
     setPurchases([]);
     setAdjItemId("");
     setPurLines([{ item_id: "", qty: "1", unitCostRs: "" }]);
+    setTrLines([{ item_id: "", qty: "1" }]);
+    const sibling = branches.find((b) => b.branch_id !== activeBranchId);
+    setTrToBranchId(sibling?.branch_id || "");
     void load();
-  }, [load, activeBranchId]);
+  }, [load, activeBranchId, branches]);
 
   async function openMovements(target: InventoryItem | "ALL") {
     setMovementModalItem(target);
@@ -1074,6 +1088,245 @@ export default function InventoryPage() {
                   </button>
                 </div>
               )}
+      </div>
+
+      <div className="kh-card" style={{ marginBottom: 16 }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap", marginBottom: 8 }}>
+          <div>
+            <h3 style={{ margin: 0 }}>Inter-Branch Stock Transfers ({transfers.length})</h3>
+            <div style={{ fontSize: 12, color: "var(--brand-muted)" }}>
+              Move stock from {activeBranch?.name || "Current Branch"} to another branch with in-transit tracking and WAC preservation.
+            </div>
+          </div>
+        </div>
+
+        {branches.length < 2 ? (
+          <div style={{ fontSize: 12, color: "var(--brand-muted)", padding: "8px 0" }}>
+            Create a second branch in Admin → Branches to dispatch and receive inter-branch stock transfers.
+          </div>
+        ) : (
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (!trToBranchId) {
+                setMsg("Select a destination branch.");
+                return;
+              }
+              const parsedLines = trLines
+                .filter((ln) => ln.item_id && Number(ln.qty) > 0)
+                .map((ln) => ({
+                  item_id: ln.item_id,
+                  qty_milli: Math.round(Number(ln.qty) * 1000)
+                }));
+              if (parsedLines.length === 0) {
+                setMsg("Select at least one SKU and positive quantity to transfer.");
+                return;
+              }
+              setTrBusy(true);
+              try {
+                const created = await api.createTransfer(
+                  {
+                    from_branch_id: activeBranchId || undefined,
+                    to_branch_id: trToBranchId,
+                    notes: trNotes.trim() || undefined,
+                    lines: parsedLines
+                  },
+                  generateIdempotencyKey("trf")
+                );
+                setTrNotes("");
+                setTrLines([{ item_id: "", qty: "1" }]);
+                setMsg(`Dispatched transfer ${created.doc_number} to ${resolveBranchName(created.to_branch_id, branches)}.`);
+                await load();
+              } catch (err) {
+                setMsg(err instanceof Error ? err.message : "Transfer dispatch failed");
+              } finally {
+                setTrBusy(false);
+              }
+            }}
+            style={{ display: "grid", gap: 10, marginBottom: 14 }}
+          >
+            <div className="kh-form-row">
+              <div>
+                <label style={{ fontSize: 11, fontWeight: 600 }}>From Branch</label>
+                <input className="kh-input" value={activeBranch?.name || activeBranchId || "Main Branch"} readOnly />
+              </div>
+              <div>
+                <label style={{ fontSize: 11, fontWeight: 600 }}>Destination Branch *</label>
+                <select className="kh-select" value={trToBranchId} onChange={(e) => setTrToBranchId(e.target.value)} required>
+                  <option value="">Select Destination Branch</option>
+                  {branches
+                    .filter((b) => b.branch_id !== activeBranchId)
+                    .map((b) => (
+                      <option key={b.branch_id} value={b.branch_id}>
+                        {b.name} ({b.code})
+                      </option>
+                    ))}
+                </select>
+              </div>
+              <div>
+                <label style={{ fontSize: 11, fontWeight: 600 }}>Notes / Chalan Ref (optional)</label>
+                <input className="kh-input" placeholder="e.g. Evening replenishment" value={trNotes} onChange={(e) => setTrNotes(e.target.value)} />
+              </div>
+            </div>
+
+            <div style={{ display: "grid", gap: 8 }}>
+              {trLines.map((ln, idx) => {
+                const picked = itemById.get(ln.item_id);
+                return (
+                  <div key={idx} className="kh-form-row" style={{ alignItems: "flex-end" }}>
+                    <div>
+                      <label style={{ fontSize: 11, fontWeight: 600 }}>SKU #{idx + 1} (Available in {activeBranch?.name || "branch"}) *</label>
+                      <select
+                        className="kh-select"
+                        value={ln.item_id}
+                        onChange={(e) =>
+                          setTrLines((prev) => prev.map((r, i) => (i === idx ? { ...r, item_id: e.target.value } : r)))
+                        }
+                        required
+                      >
+                        <option value="">Select Item</option>
+                        {items
+                          .filter((it) => it.current_stock_milli > 0)
+                          .map((it) => (
+                            <option key={it.item_id} value={it.item_id}>
+                              {it.name} ({it.sku}) — Avail: {formatMilliQty(it.current_stock_milli, it.uom)}
+                            </option>
+                          ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label style={{ fontSize: 11, fontWeight: 600 }}>Transfer Qty ({picked?.uom || "unit"}) *</label>
+                      <input
+                        type="number"
+                        step="0.001"
+                        min="0.001"
+                        className="kh-input"
+                        value={ln.qty}
+                        onChange={(e) =>
+                          setTrLines((prev) => prev.map((r, i) => (i === idx ? { ...r, qty: e.target.value } : r)))
+                        }
+                        required
+                      />
+                    </div>
+                    {trLines.length > 1 && (
+                      <button
+                        type="button"
+                        className="kh-btn kh-btn-secondary"
+                        onClick={() => setTrLines((prev) => prev.filter((_, i) => i !== idx))}
+                      >
+                        Remove
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+              <button
+                type="button"
+                className="kh-btn kh-btn-secondary"
+                onClick={() => setTrLines((prev) => [...prev, { item_id: "", qty: "1" }])}
+              >
+                + Add SKU Line
+              </button>
+              <button className="kh-btn" type="submit" disabled={trBusy}>
+                {trBusy ? "Dispatching..." : "Dispatch Stock Transfer"}
+              </button>
+            </div>
+          </form>
+        )}
+
+        {transfers.length > 0 && (
+          <table className="kh-table">
+            <thead>
+              <tr>
+                <th>Transfer #</th>
+                <th>From → To</th>
+                <th>Items &amp; Qty</th>
+                <th>Value (WAC)</th>
+                <th>Status</th>
+                <th>Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              {transfers.map((tr) => {
+                const canReceive = tr.status === "IN_TRANSIT" && (tr.to_branch_id === activeBranchId || activeBranchId === "default");
+                return (
+                  <tr key={tr.transfer_id}>
+                    <td>
+                      <strong>{tr.doc_number}</strong>
+                      <div style={{ fontSize: 11, color: "var(--brand-muted)" }}>{tr.created_at.slice(0, 10)}</div>
+                    </td>
+                    <td style={{ fontSize: 12 }}>
+                      {resolveBranchName(tr.from_branch_id, branches)} → <strong>{resolveBranchName(tr.to_branch_id, branches)}</strong>
+                      {tr.notes && <div style={{ fontSize: 11, color: "var(--brand-muted)" }}>{tr.notes}</div>}
+                    </td>
+                    <td style={{ fontSize: 12 }}>
+                      {(tr.lines || [])
+                        .map((ln) => `${ln.name} (${ln.sku}): ${formatMilliQty(ln.qty_milli, ln.uom)}`)
+                        .join(" • ")}
+                    </td>
+                    <td style={{ fontWeight: 600 }}>{formatPaiseINR(tr.total_value_paise)}</td>
+                    <td>
+                      <span
+                        className="kh-badge"
+                        style={{
+                          background: tr.status === "RECEIVED" ? "#DCFCE7" : tr.status === "CANCELLED" ? "#FEE2E2" : "#FEF3C7",
+                          color: tr.status === "RECEIVED" ? "#166534" : tr.status === "CANCELLED" ? "#991B1B" : "#92400E"
+                        }}
+                      >
+                        {tr.status}
+                      </span>
+                    </td>
+                    <td>
+                      {tr.status === "IN_TRANSIT" ? (
+                        <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                          {canReceive && (
+                            <button
+                              type="button"
+                              className="kh-btn"
+                              style={{ padding: "5px 10px", fontSize: 12 }}
+                              onClick={async () => {
+                                try {
+                                  const rec = await api.receiveTransfer(tr.transfer_id, generateIdempotencyKey("trf_rec"));
+                                  setMsg(`Received transfer ${rec.doc_number} at ${resolveBranchName(rec.to_branch_id, branches)}.`);
+                                  await load();
+                                } catch (err) {
+                                  setMsg(err instanceof Error ? err.message : "Receive failed");
+                                }
+                              }}
+                            >
+                              Receive Stock
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="kh-btn kh-btn-secondary"
+                            style={{ padding: "5px 10px", fontSize: 12 }}
+                            onClick={async () => {
+                              try {
+                                const can = await api.cancelTransfer(tr.transfer_id, "Cancelled from inventory", generateIdempotencyKey("trf_can"));
+                                setMsg(`Cancelled ${can.doc_number}; stock restored to source branch.`);
+                                await load();
+                              } catch (err) {
+                                setMsg(err instanceof Error ? err.message : "Cancel failed");
+                              }
+                            }}
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      ) : (
+                        <span style={{ fontSize: 11, color: "var(--brand-muted)" }}>Completed</span>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        )}
       </div>
 
       {editing && (

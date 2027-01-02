@@ -27,6 +27,7 @@ import {
   type RoleDefinition,
   type SaleInvoice,
   type StockMovement,
+  type StockTransfer,
   type Supplier,
   type SupplierPayment,
   type SupportConsent,
@@ -650,6 +651,47 @@ export class ErpApiClient {
 
   adjustStock(body: { item_id: string; qty_delta_milli: number; type: string; reason_code: string }, key: string) {
     return this.mutate<typeof body, InventoryItem>("/api/v1/inventory/adjustments", body, key, "POST");
+  }
+
+  listTransfers(params?: { status?: string; all_branches?: boolean; limit?: number; cursor?: string }) {
+    const qs = new URLSearchParams();
+    if (params?.status) qs.set("status", params.status);
+    if (params?.all_branches) qs.set("all_branches", "true");
+    if (params?.limit) qs.set("limit", String(params.limit));
+    if (params?.cursor) qs.set("cursor", params.cursor);
+    return this.get<{ transfers: StockTransfer[]; next_cursor?: string; has_more?: boolean }>(
+      `/api/v1/inventory/transfers?${qs.toString()}`
+    );
+  }
+
+  createTransfer(
+    body: {
+      from_branch_id?: string;
+      to_branch_id: string;
+      notes?: string;
+      lines: { item_id: string; qty_milli: number }[];
+    },
+    key: string
+  ) {
+    return this.mutate<typeof body, StockTransfer>("/api/v1/inventory/transfers", body, key, "POST");
+  }
+
+  receiveTransfer(transferId: string, key: string) {
+    return this.mutate<Record<string, never>, StockTransfer>(
+      `/api/v1/inventory/transfers/${encodeURIComponent(transferId)}/receive`,
+      {},
+      key,
+      "POST"
+    );
+  }
+
+  cancelTransfer(transferId: string, reason: string | undefined, key: string) {
+    return this.mutate<{ reason?: string }, StockTransfer>(
+      `/api/v1/inventory/transfers/${encodeURIComponent(transferId)}/cancel`,
+      reason ? { reason } : {},
+      key,
+      "POST"
+    );
   }
 
   listSuppliers() {

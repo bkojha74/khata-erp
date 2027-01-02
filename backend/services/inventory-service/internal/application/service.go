@@ -23,6 +23,8 @@ var (
 	ErrSupplierNotFound    = errors.New("supplier not found")
 	ErrReservationNotFound = errors.New("stock reservation not found")
 	ErrReservationReleased = errors.New("stock reservation already released")
+	ErrTransferNotFound    = errors.New("stock transfer not found")
+	ErrTransferFinalized   = errors.New("stock transfer is no longer IN_TRANSIT")
 )
 
 type Repository interface {
@@ -43,6 +45,10 @@ type Repository interface {
 
 	SavePurchaseBill(ctx context.Context, bill domain.PurchaseBill) error
 	ListPurchaseBills(ctx context.Context, tenantID, branchID, businessDate string) ([]domain.PurchaseBill, error)
+
+	SaveTransfer(ctx context.Context, tr domain.StockTransfer) error
+	GetTransfer(ctx context.Context, tenantID, transferID string) (domain.StockTransfer, error)
+	ListTransfers(ctx context.Context, tenantID, branchID, status string) ([]domain.StockTransfer, error)
 }
 
 type QuotaChecker interface {
@@ -137,6 +143,19 @@ type ReturnRestoreLine struct {
 	ItemID       string `json:"item_id"`
 	QtyMilli     int64  `json:"qty_milli"`
 	UnitWACPaise int64  `json:"unit_wac_paise"`
+}
+
+type TransferLineInput struct {
+	ItemID   string `json:"item_id"`
+	QtyMilli int64  `json:"qty_milli"`
+}
+
+type CreateTransferInput struct {
+	TxnID        string              `json:"txn_id,omitempty"`
+	FromBranchID string              `json:"from_branch_id,omitempty"`
+	ToBranchID   string              `json:"to_branch_id"`
+	Notes        string              `json:"notes,omitempty"`
+	Lines        []TransferLineInput `json:"lines"`
 }
 
 type Service struct {
@@ -966,6 +985,346 @@ func (s *Service) ReleaseExpiredReservations(ctx context.Context) (int, error) {
 		}
 	}
 	return released, nil
+}
+
+func (s *Service) CreateStockTransfer(ctx context.Context, in CreateTransferInput) (domain.StockTransfer, error) {
+	sc, err := tenant.FromContext(ctx)
+	if err != nil {
+		return domain.StockTransfer{}, err
+	}
+	fromBranch := strings.TrimSpace(in.FromBranchID)
+	if fromBranch == "" {
+		fromBranch = sc.BranchID
+	}
+	if fromBranch == "" {
+		fromBranch = "default"
+	}
+	toBranch := strings.TrimSpace(in.ToBranchID)
+	if toBranch == "" {
+		return domain.StockTransfer{}, errors.New("to_branch_id is required")
+	}
+	if fromBranch == toBranch {
+		return domain.StockTransfer{}, errors.New("destination branch must differ from source branch")
+	}
+	if !sc.HasBranchAccess(fromBranch) {
+		return domain.StockTransfer{}, tenant.ErrCrossBranchAccess
+	}
+	if len(in.Lines) == 0 {
+		return domain.StockTransfer{}, errors.New("at least one transfer item line is required")
+	}
+
+	txnID := strings.TrimSpace(in.TxnID)
+	if txnID == "" {
+		txnID = ulid.New()
+	}
+	docNo := "TRF-" + txnID[len(txnID)-6:]
+	now := time.Now().UTC()
+	if s.seq != nil {
+		if gen, sErr := s.seq.NextDocNumber(ctx, sc.TenantID, "TRF", db.FiscalYearIndia(now)); sErr == nil && gen != "" {
+			docNo = gen
+		}
+	}
+
+	mergedQty := make(map[string]int64, len(in.Lines))
+	order := make([]string, 0, len(in.Lines))
+	for _, ln := range in.Lines {
+		id := strings.TrimSpace(ln.ItemID)
+		if id == "" || ln.QtyMilli <= 0 {
+			return domain.StockTransfer{}, domain.ErrNegativeQuantity
+		}
+		if _, seen := mergedQty[id]; !seen {
+			order = append(order, id)
+		}
+		mergedQty[id] += ln.QtyMilli
+	}
+
+	var (
+		lines      []domain.StockTransferLine
+		totalQty   int64
+		totalValue int64
+	)
+
+	err = s.txRunner().WithTransaction(ctx, func(txCtx context.Context) error {
+		lines = make([]domain.StockTransferLine, 0, len(order))
+		totalQty = 0
+		totalValue = 0
+		for _, itemID := range order {
+			qtyMilli := mergedQty[itemID]
+			it, gErr := s.repo.GetItem(txCtx, sc.TenantID, itemID)
+			if gErr != nil {
+				return gErr
+			}
+			itBranch := it.BranchID
+			if itBranch == "" {
+				itBranch = "default"
+			}
+			if itBranch != fromBranch {
+				return tenant.ErrCrossBranchAccess
+			}
+			unitWAC, dErr := it.DeductForSale(qtyMilli, false)
+			if dErr != nil {
+				return dErr
+			}
+			if sErr := s.repo.SaveItem(txCtx, it); sErr != nil {
+				return sErr
+			}
+			mov := domain.StockMovement{
+				MovementID:        ulid.New(),
+				TenantID:          sc.TenantID,
+				BranchID:          fromBranch,
+				ItemID:            it.ItemID,
+				TxnID:             txnID,
+				Type:              domain.MoveTransferOut,
+				QtyDeltaMilli:     -qtyMilli,
+				BalanceAfterMilli: it.CurrentStockMilli,
+				UnitCostPaise:     unitWAC,
+				ReasonCode:        "TRANSFER_TO:" + toBranch,
+				ActorID:           sc.ActorID,
+				CreatedAt:         now,
+			}
+			if aErr := s.repo.AppendMovement(txCtx, mov); aErr != nil {
+				return aErr
+			}
+			val := (qtyMilli * unitWAC) / 1000
+			lines = append(lines, domain.StockTransferLine{
+				SourceItemID: it.ItemID,
+				SKU:          it.SKU,
+				Name:         it.Name,
+				UOM:          it.UOM,
+				QtyMilli:     qtyMilli,
+				UnitWACPaise: unitWAC,
+				ValuePaise:   val,
+			})
+			totalQty += qtyMilli
+			totalValue += val
+		}
+		return nil
+	})
+	if err != nil {
+		return domain.StockTransfer{}, err
+	}
+
+	tr := domain.StockTransfer{
+		TransferID:      ulid.New(),
+		TenantID:        sc.TenantID,
+		DocNumber:       docNo,
+		TxnID:           txnID,
+		FromBranchID:    fromBranch,
+		ToBranchID:      toBranch,
+		Status:          domain.TransferInTransit,
+		Lines:           lines,
+		TotalQtyMilli:   totalQty,
+		TotalValuePaise: totalValue,
+		Notes:           strings.TrimSpace(in.Notes),
+		CreatedBy:       sc.ActorID,
+		CreatedAt:       now,
+		UpdatedAt:       now,
+	}
+	if err := s.repo.SaveTransfer(ctx, tr); err != nil {
+		return domain.StockTransfer{}, err
+	}
+	s.emitAudit(ctx, "STOCK_TRANSFER_DISPATCHED", "stock_transfer", tr.TransferID, tr.TxnID, nil, tr)
+	s.emitOutbox(ctx, "inventory.stock.moved", "StockTransferDispatched", tr.TransferID, tr.TxnID, tr)
+	return tr, nil
+}
+
+func (s *Service) ReceiveStockTransfer(ctx context.Context, transferID string) (domain.StockTransfer, error) {
+	sc, err := tenant.FromContext(ctx)
+	if err != nil {
+		return domain.StockTransfer{}, err
+	}
+	var before, after domain.StockTransfer
+	err = s.txRunner().WithTransaction(ctx, func(txCtx context.Context) error {
+		tr, gErr := s.repo.GetTransfer(txCtx, sc.TenantID, strings.TrimSpace(transferID))
+		if gErr != nil {
+			return gErr
+		}
+		if !sc.HasBranchAccess(tr.ToBranchID) {
+			return tenant.ErrCrossBranchAccess
+		}
+		if tr.Status != domain.TransferInTransit {
+			return ErrTransferFinalized
+		}
+		before = tr
+
+		destItems, lErr := s.repo.ListItems(txCtx, sc.TenantID, tr.ToBranchID)
+		if lErr != nil {
+			return lErr
+		}
+		bySKU := make(map[string]domain.Item, len(destItems))
+		for _, di := range destItems {
+			bySKU[strings.ToUpper(strings.TrimSpace(di.SKU))] = di
+		}
+		now := time.Now().UTC()
+		for i, ln := range tr.Lines {
+			skuKey := strings.ToUpper(strings.TrimSpace(ln.SKU))
+			destItem, exists := bySKU[skuKey]
+			if !exists {
+				srcItem, sErr := s.repo.GetItem(txCtx, sc.TenantID, ln.SourceItemID)
+				if sErr != nil {
+					return sErr
+				}
+				destItem = domain.Item{
+					ItemID:             ulid.New(),
+					TenantID:           sc.TenantID,
+					BranchID:           tr.ToBranchID,
+					SKU:                srcItem.SKU,
+					Barcode:            srcItem.Barcode,
+					Name:               srcItem.Name,
+					Category:           srcItem.Category,
+					HSNCode:            srcItem.HSNCode,
+					TaxCategory:        srcItem.TaxCategory,
+					GSTRateBps:         srcItem.GSTRateBps,
+					CessBps:            srcItem.CessBps,
+					UOM:                srcItem.UOM,
+					CurrentStockMilli:  0,
+					ReorderLevelMilli:  srcItem.ReorderLevelMilli,
+					WACCostPaise:       ln.UnitWACPaise,
+					SellingPricePaise:  srcItem.SellingPricePaise,
+					OfferLabel:         srcItem.OfferLabel,
+					OfferDiscountBps:   srcItem.OfferDiscountBps,
+					OfferDiscountPaise: srcItem.OfferDiscountPaise,
+					ImageURL:           srcItem.ImageURL,
+					TaxInclusive:       srcItem.TaxInclusive,
+					Active:             true,
+					SchemaVersion:      2,
+					UpdatedAt:          now,
+				}
+			}
+			destItem.ApplyPurchaseIn(ln.QtyMilli, ln.UnitWACPaise)
+			if saveErr := s.repo.SaveItem(txCtx, destItem); saveErr != nil {
+				return saveErr
+			}
+			bySKU[skuKey] = destItem
+			tr.Lines[i].DestItemID = destItem.ItemID
+
+			mov := domain.StockMovement{
+				MovementID:        ulid.New(),
+				TenantID:          sc.TenantID,
+				BranchID:          tr.ToBranchID,
+				ItemID:            destItem.ItemID,
+				TxnID:             tr.TxnID,
+				Type:              domain.MoveTransferIn,
+				QtyDeltaMilli:     ln.QtyMilli,
+				BalanceAfterMilli: destItem.CurrentStockMilli,
+				UnitCostPaise:     ln.UnitWACPaise,
+				ReasonCode:        "TRANSFER_FROM:" + tr.FromBranchID,
+				ActorID:           sc.ActorID,
+				CreatedAt:         now,
+			}
+			if aErr := s.repo.AppendMovement(txCtx, mov); aErr != nil {
+				return aErr
+			}
+		}
+		tr.Status = domain.TransferReceived
+		tr.ReceivedBy = sc.ActorID
+		tr.ReceivedAt = &now
+		tr.UpdatedAt = now
+		if saveErr := s.repo.SaveTransfer(txCtx, tr); saveErr != nil {
+			return saveErr
+		}
+		after = tr
+		return nil
+	})
+	if err != nil {
+		return domain.StockTransfer{}, err
+	}
+	s.emitAudit(ctx, "STOCK_TRANSFER_RECEIVED", "stock_transfer", after.TransferID, after.TxnID, before, after)
+	s.emitOutbox(ctx, "inventory.stock.moved", "StockTransferReceived", after.TransferID, after.TxnID, after)
+	return after, nil
+}
+
+func (s *Service) CancelStockTransfer(ctx context.Context, transferID, reason string) (domain.StockTransfer, error) {
+	sc, err := tenant.FromContext(ctx)
+	if err != nil {
+		return domain.StockTransfer{}, err
+	}
+	var before, after domain.StockTransfer
+	err = s.txRunner().WithTransaction(ctx, func(txCtx context.Context) error {
+		tr, gErr := s.repo.GetTransfer(txCtx, sc.TenantID, strings.TrimSpace(transferID))
+		if gErr != nil {
+			return gErr
+		}
+		if !sc.HasBranchAccess(tr.FromBranchID) && !sc.HasBranchAccess(tr.ToBranchID) {
+			return tenant.ErrCrossBranchAccess
+		}
+		if tr.Status != domain.TransferInTransit {
+			return ErrTransferFinalized
+		}
+		before = tr
+		now := time.Now().UTC()
+		for _, ln := range tr.Lines {
+			srcItem, sErr := s.repo.GetItem(txCtx, sc.TenantID, ln.SourceItemID)
+			if sErr != nil {
+				return sErr
+			}
+			srcItem.ApplyReturnIn(ln.QtyMilli, ln.UnitWACPaise)
+			if saveErr := s.repo.SaveItem(txCtx, srcItem); saveErr != nil {
+				return saveErr
+			}
+			mov := domain.StockMovement{
+				MovementID:        ulid.New(),
+				TenantID:          sc.TenantID,
+				BranchID:          tr.FromBranchID,
+				ItemID:            srcItem.ItemID,
+				TxnID:             tr.TxnID,
+				Type:              domain.MoveTransferIn,
+				QtyDeltaMilli:     ln.QtyMilli,
+				BalanceAfterMilli: srcItem.CurrentStockMilli,
+				UnitCostPaise:     ln.UnitWACPaise,
+				ReasonCode:        "TRANSFER_CANCELLED:" + tr.DocNumber,
+				ActorID:           sc.ActorID,
+				CreatedAt:         now,
+			}
+			if aErr := s.repo.AppendMovement(txCtx, mov); aErr != nil {
+				return aErr
+			}
+		}
+		tr.Status = domain.TransferCancelled
+		tr.CancelledBy = sc.ActorID
+		tr.CancelledAt = &now
+		tr.UpdatedAt = now
+		if cleanReason := strings.TrimSpace(reason); cleanReason != "" {
+			if tr.Notes != "" {
+				tr.Notes = tr.Notes + " | Cancelled: " + cleanReason
+			} else {
+				tr.Notes = "Cancelled: " + cleanReason
+			}
+		}
+		if saveErr := s.repo.SaveTransfer(txCtx, tr); saveErr != nil {
+			return saveErr
+		}
+		after = tr
+		return nil
+	})
+	if err != nil {
+		return domain.StockTransfer{}, err
+	}
+	s.emitAudit(ctx, "STOCK_TRANSFER_CANCELLED", "stock_transfer", after.TransferID, after.TxnID, before, after)
+	s.emitOutbox(ctx, "inventory.stock.moved", "StockTransferCancelled", after.TransferID, after.TxnID, after)
+	return after, nil
+}
+
+func (s *Service) ListStockTransfers(ctx context.Context, status string, allBranches bool) ([]domain.StockTransfer, error) {
+	sc, err := tenant.FromContext(ctx)
+	if err != nil {
+		return nil, err
+	}
+	branchFilter := sc.BranchID
+	if allBranches {
+		hasWildcard := false
+		for _, b := range sc.BranchIDs {
+			if b == "*" {
+				hasWildcard = true
+				break
+			}
+		}
+		if len(sc.BranchIDs) > 0 && !hasWildcard {
+			return nil, tenant.ErrCrossBranchAccess
+		}
+		branchFilter = ""
+	}
+	return s.repo.ListTransfers(ctx, sc.TenantID, branchFilter, strings.ToUpper(strings.TrimSpace(status)))
 }
 
 func (s *Service) emitAudit(ctx context.Context, action, entityType, entityID, txnID string, before, after any) {

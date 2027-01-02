@@ -67,4 +67,43 @@ func TestInventoryHTTP_CreateReserveAndConfirm(t *testing.T) {
 	if recConf.Code != http.StatusOK {
 		t.Fatalf("expected 200 on confirm, got %d", recConf.Code)
 	}
+
+	// Inter-branch transfer lifecycle over HTTP
+	reqTr := httptest.NewRequest(http.MethodPost, "/api/v1/inventory/transfers", bytes.NewBufferString(`{"to_branch_id":"br_2","notes":"Evening replenishment","lines":[{"item_id":"`+item.ItemID+`","qty_milli":1000}]}`))
+	auth.InjectSecurityHeaders(reqTr.Header, sc)
+	recTr := httptest.NewRecorder()
+	mux.ServeHTTP(recTr, reqTr)
+	if recTr.Code != http.StatusCreated {
+		t.Fatalf("expected 201 on create transfer, got %d body=%s", recTr.Code, recTr.Body.String())
+	}
+	var createdTr struct {
+		TransferID string `json:"transfer_id"`
+		Status     string `json:"status"`
+	}
+	_ = json.Unmarshal(recTr.Body.Bytes(), &createdTr)
+	if createdTr.TransferID == "" || createdTr.Status != "IN_TRANSIT" {
+		t.Fatalf("unexpected created transfer: %s", recTr.Body.String())
+	}
+
+	scDest := tenant.SecurityContext{
+		TenantID:    "ten_1",
+		BranchID:    "br_2",
+		ActorID:     "usr_dest",
+		Permissions: map[string]struct{}{"inventory:stock:in": {}, "inventory:item:read": {}},
+	}
+	reqRecv := httptest.NewRequest(http.MethodPost, "/api/v1/inventory/transfers/"+createdTr.TransferID+"/receive", nil)
+	auth.InjectSecurityHeaders(reqRecv.Header, scDest)
+	recRecv := httptest.NewRecorder()
+	mux.ServeHTTP(recRecv, reqRecv)
+	if recRecv.Code != http.StatusOK || !bytes.Contains(recRecv.Body.Bytes(), []byte(`"RECEIVED"`)) {
+		t.Fatalf("expected 200 RECEIVED on transfer receive, got %d body=%s", recRecv.Code, recRecv.Body.String())
+	}
+
+	reqListTr := httptest.NewRequest(http.MethodGet, "/api/v1/inventory/transfers", nil)
+	auth.InjectSecurityHeaders(reqListTr.Header, scDest)
+	recListTr := httptest.NewRecorder()
+	mux.ServeHTTP(recListTr, reqListTr)
+	if recListTr.Code != http.StatusOK || !bytes.Contains(recListTr.Body.Bytes(), []byte(createdTr.TransferID)) {
+		t.Fatalf("expected transfer in destination list, got %d body=%s", recListTr.Code, recListTr.Body.String())
+	}
 }
