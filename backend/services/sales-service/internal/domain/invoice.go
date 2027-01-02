@@ -84,32 +84,33 @@ type PaymentBreakdown struct {
 }
 
 type Invoice struct {
-	InvoiceID          string           `json:"invoice_id" bson:"_id"`
-	TenantID           string           `json:"tenant_id" bson:"tenant_id"`
-	BranchID           string           `json:"branch_id" bson:"branch_id"`
-	ShiftID            string           `json:"shift_id,omitempty" bson:"shift_id,omitempty"`
-	TxnID              string           `json:"txn_id" bson:"txn_id"`
-	InvoiceNumber      string           `json:"invoice_number" bson:"invoice_number"`
-	OfflineReceiptRef  string           `json:"offline_receipt_ref,omitempty" bson:"offline_receipt_ref,omitempty"`
-	BusinessDate       string           `json:"business_date" bson:"business_date"`
-	CustomerID         string           `json:"customer_id,omitempty" bson:"customer_id,omitempty"`
-	CustomerGSTIN      string           `json:"customer_gstin,omitempty" bson:"customer_gstin,omitempty"`
-	PlaceOfSupplyState string           `json:"place_of_supply_state" bson:"place_of_supply_state"`
-	GSTRegimeSnapshot  string           `json:"gst_regime_snapshot,omitempty" bson:"gst_regime_snapshot,omitempty"`
-	Lines              []InvoiceLine    `json:"lines" bson:"lines"`
-	TaxableTotalPaise  int64            `json:"taxable_total_paise" bson:"taxable_total_paise"`
-	DiscountTotalPaise int64            `json:"discount_total_paise" bson:"discount_total_paise"`
-	TaxTotalPaise      int64            `json:"tax_total_paise" bson:"tax_total_paise"`
-	RoundOffPaise      int64            `json:"round_off_paise,omitempty" bson:"round_off_paise,omitempty"`
-	GrandTotalPaise    int64            `json:"grand_total_paise" bson:"grand_total_paise"`
-	COGSTotalPaise     int64            `json:"cogs_total_paise" bson:"cogs_total_paise"`
-	GrossProfitPaise   int64            `json:"gross_profit_paise" bson:"gross_profit_paise"`
-	Payments           PaymentBreakdown `json:"payments" bson:"payments"`
-	Status             InvoiceStatus    `json:"status" bson:"status"`
-	OfflineOrigin      bool             `json:"offline_origin,omitempty" bson:"offline_origin,omitempty"`
-	PriceDriftDetected bool             `json:"price_drift_detected,omitempty" bson:"price_drift_detected,omitempty"`
-	CashierID          string           `json:"cashier_id" bson:"cashier_id"`
-	CreatedAt          time.Time        `json:"created_at" bson:"created_at"`
+	InvoiceID                string           `json:"invoice_id" bson:"_id"`
+	TenantID                 string           `json:"tenant_id" bson:"tenant_id"`
+	BranchID                 string           `json:"branch_id" bson:"branch_id"`
+	ShiftID                  string           `json:"shift_id,omitempty" bson:"shift_id,omitempty"`
+	TxnID                    string           `json:"txn_id" bson:"txn_id"`
+	InvoiceNumber            string           `json:"invoice_number" bson:"invoice_number"`
+	OfflineReceiptRef        string           `json:"offline_receipt_ref,omitempty" bson:"offline_receipt_ref,omitempty"`
+	BusinessDate             string           `json:"business_date" bson:"business_date"`
+	CustomerID               string           `json:"customer_id,omitempty" bson:"customer_id,omitempty"`
+	CustomerGSTIN            string           `json:"customer_gstin,omitempty" bson:"customer_gstin,omitempty"`
+	PlaceOfSupplyState       string           `json:"place_of_supply_state" bson:"place_of_supply_state"`
+	GSTRegimeSnapshot        string           `json:"gst_regime_snapshot,omitempty" bson:"gst_regime_snapshot,omitempty"`
+	Lines                    []InvoiceLine    `json:"lines" bson:"lines"`
+	TaxableTotalPaise        int64            `json:"taxable_total_paise" bson:"taxable_total_paise"`
+	DiscountTotalPaise       int64            `json:"discount_total_paise" bson:"discount_total_paise"`
+	TaxTotalPaise            int64            `json:"tax_total_paise" bson:"tax_total_paise"`
+	RoundOffPaise            int64            `json:"round_off_paise,omitempty" bson:"round_off_paise,omitempty"`
+	GrandTotalPaise          int64            `json:"grand_total_paise" bson:"grand_total_paise"`
+	COGSTotalPaise           int64            `json:"cogs_total_paise" bson:"cogs_total_paise"`
+	GrossProfitPaise         int64            `json:"gross_profit_paise" bson:"gross_profit_paise"`
+	Payments                 PaymentBreakdown `json:"payments" bson:"payments"`
+	Status                   InvoiceStatus    `json:"status" bson:"status"`
+	OfflineOrigin            bool             `json:"offline_origin,omitempty" bson:"offline_origin,omitempty"`
+	PriceDriftDetected       bool             `json:"price_drift_detected,omitempty" bson:"price_drift_detected,omitempty"`
+	ReturnedKhataCreditPaise int64            `json:"returned_khata_credit_paise,omitempty" bson:"returned_khata_credit_paise,omitempty"`
+	CashierID                string           `json:"cashier_id" bson:"cashier_id"`
+	CreatedAt                time.Time        `json:"created_at" bson:"created_at"`
 }
 
 type SagaState string

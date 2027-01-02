@@ -3,6 +3,8 @@ package application
 import (
 	"context"
 	"errors"
+	"net"
+	"net/url"
 	"strings"
 	"time"
 
@@ -175,10 +177,51 @@ func (s *Service) txRunner() db.TxRunner {
 	return s.tx
 }
 
+func isSafeImageURL(raw string) bool {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return true
+	}
+	if strings.HasPrefix(s, "/") {
+		return !strings.HasPrefix(s, "//") && !strings.HasPrefix(s, `/\`)
+	}
+	lower := strings.ToLower(s)
+	if strings.HasPrefix(lower, "data:image/png;base64,") ||
+		strings.HasPrefix(lower, "data:image/jpeg;base64,") ||
+		strings.HasPrefix(lower, "data:image/jpg;base64,") ||
+		strings.HasPrefix(lower, "data:image/webp;base64,") ||
+		strings.HasPrefix(lower, "data:image/gif;base64,") {
+		return len(s) <= 2*1024*1024
+	}
+	u, err := url.Parse(s)
+	if err != nil || strings.ToLower(u.Scheme) != "https" || u.Host == "" {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	if host == "localhost" || host == "metadata.google.internal" {
+		return false
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() {
+			return false
+		}
+	}
+	return true
+}
+
 func (s *Service) CreateItem(ctx context.Context, in CreateItemInput) (domain.Item, error) {
 	sc, err := tenant.FromContext(ctx)
 	if err != nil {
 		return domain.Item{}, err
+	}
+	if strings.TrimSpace(in.SKU) == "" || strings.TrimSpace(in.Name) == "" {
+		return domain.Item{}, errors.New("sku and name are required")
+	}
+	if in.SellingPricePaise < 0 || in.OpeningCostPaise < 0 || in.OpeningStockMilli < 0 || in.ReorderLevelMilli < 0 || in.OfferDiscountPaise < 0 || in.OfferDiscountBps < 0 || in.OfferDiscountBps > 10000 || in.GSTRateBps < 0 || in.CessBps < 0 {
+		return domain.Item{}, errors.New("invalid negative or out-of-range item pricing/tax/stock value")
+	}
+	if !isSafeImageURL(in.ImageURL) {
+		return domain.Item{}, errors.New("invalid or unsafe image_url")
 	}
 	if s.quota != nil {
 		existing, _ := s.repo.ListItems(ctx, sc.TenantID, sc.BranchID)
@@ -264,23 +307,21 @@ func (s *Service) ListItemsAllBranches(ctx context.Context) ([]domain.Item, erro
 		return nil, err
 	}
 	// Restrict items to actor's permitted branches unless wildcard "*" branch access is held.
-	if len(sc.BranchIDs) > 0 && sc.BranchIDs[0] != "*" {
-		allowedAll := false
-		for _, b := range sc.BranchIDs {
-			if b == "*" {
-				allowedAll = true
-				break
+	hasWildcardBranch := false
+	for _, b := range sc.BranchIDs {
+		if b == "*" {
+			hasWildcardBranch = true
+			break
+		}
+	}
+	if len(sc.BranchIDs) > 0 && !hasWildcardBranch {
+		filtered := make([]domain.Item, 0, len(items))
+		for _, it := range items {
+			if it.BranchID == "" || it.BranchID == "default" || sc.HasBranchAccess(it.BranchID) {
+				filtered = append(filtered, it)
 			}
 		}
-		if !allowedAll {
-			filtered := make([]domain.Item, 0, len(items))
-			for _, it := range items {
-				if it.BranchID == "" || it.BranchID == "default" || sc.HasBranchAccess(it.BranchID) {
-					filtered = append(filtered, it)
-				}
-			}
-			return filtered, nil
-		}
+		return filtered, nil
 	}
 	return items, nil
 }
@@ -367,18 +408,30 @@ func (s *Service) UpdateItem(ctx context.Context, itemID string, in UpdateItemIn
 		it.WACCostPaise = *in.WACCostPaise
 	}
 	if in.SellingPricePaise != nil {
+		if *in.SellingPricePaise < 0 {
+			return domain.Item{}, errors.New("selling_price_paise cannot be negative")
+		}
 		it.SellingPricePaise = *in.SellingPricePaise
 	}
 	if in.OfferLabel != nil {
 		it.OfferLabel = strings.TrimSpace(*in.OfferLabel)
 	}
 	if in.OfferDiscountBps != nil {
+		if *in.OfferDiscountBps < 0 || *in.OfferDiscountBps > 10000 {
+			return domain.Item{}, errors.New("offer_discount_bps out of range")
+		}
 		it.OfferDiscountBps = *in.OfferDiscountBps
 	}
 	if in.OfferDiscountPaise != nil {
+		if *in.OfferDiscountPaise < 0 {
+			return domain.Item{}, errors.New("offer_discount_paise cannot be negative")
+		}
 		it.OfferDiscountPaise = *in.OfferDiscountPaise
 	}
 	if in.ImageURL != nil {
+		if !isSafeImageURL(*in.ImageURL) {
+			return domain.Item{}, errors.New("invalid or unsafe image_url")
+		}
 		it.ImageURL = strings.TrimSpace(*in.ImageURL)
 	}
 	if in.ReorderLevelMilli != nil {

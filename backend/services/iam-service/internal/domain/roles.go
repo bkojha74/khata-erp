@@ -26,25 +26,27 @@ var BuiltInRoles = map[string][]string{
 }
 
 type User struct {
-	UserID            string    `json:"user_id" bson:"_id"`
-	Name              string    `json:"name,omitempty" bson:"name,omitempty"`
-	Email             string    `json:"email" bson:"email,omitempty"`
-	Phone             string    `json:"phone" bson:"phone,omitempty"`
-	PostalCode        string    `json:"postal_code,omitempty" bson:"postal_code,omitempty"`
-	City              string    `json:"city,omitempty" bson:"city,omitempty"`
-	Address           string    `json:"address,omitempty" bson:"address,omitempty"`
-	AccountType       string    `json:"account_type,omitempty" bson:"account_type,omitempty"` // CUSTOMER | STAFF | ""
-	EmailHash         string    `json:"-" bson:"email_hash,omitempty"`
-	PhoneHash         string    `json:"-" bson:"phone_hash,omitempty"`
-	PhoneSearchTokens []string  `json:"-" bson:"phone_search_tokens,omitempty"`
-	VerifiedPhones    []string  `json:"verified_phones,omitempty" bson:"verified_phones,omitempty"`
-	PasswordHash      string    `json:"-" bson:"password_hash"`
-	MFAEnabled        bool      `json:"mfa_enabled" bson:"mfa_enabled"`
-	MFASecretEnc      string    `json:"-" bson:"mfa_secret_enc,omitempty"`
-	PlatformRole      string    `json:"platform_role" bson:"platform_role"` // NONE | SOFTWARE_MANAGER | PLATFORM_AUDITOR
-	TokenVersion      int64     `json:"token_version" bson:"token_version"`
-	Active            bool      `json:"active" bson:"active"`
-	CreatedAt         time.Time `json:"created_at" bson:"created_at"`
+	UserID              string    `json:"user_id" bson:"_id"`
+	Name                string    `json:"name,omitempty" bson:"name,omitempty"`
+	Email               string    `json:"email" bson:"email,omitempty"`
+	Phone               string    `json:"phone" bson:"phone,omitempty"`
+	PostalCode          string    `json:"postal_code,omitempty" bson:"postal_code,omitempty"`
+	City                string    `json:"city,omitempty" bson:"city,omitempty"`
+	Address             string    `json:"address,omitempty" bson:"address,omitempty"`
+	AccountType         string    `json:"account_type,omitempty" bson:"account_type,omitempty"` // CUSTOMER | STAFF | ""
+	EmailHash           string    `json:"-" bson:"email_hash,omitempty"`
+	PhoneHash           string    `json:"-" bson:"phone_hash,omitempty"`
+	PhoneSearchTokens   []string  `json:"-" bson:"phone_search_tokens,omitempty"`
+	VerifiedPhones      []string  `json:"verified_phones,omitempty" bson:"verified_phones,omitempty"`
+	PasswordHash        string    `json:"-" bson:"password_hash"`
+	MFAEnabled          bool      `json:"mfa_enabled" bson:"mfa_enabled"`
+	MFASecretEnc        string    `json:"-" bson:"mfa_secret_enc,omitempty"`
+	MFAPendingSecretEnc string    `json:"-" bson:"mfa_pending_secret_enc,omitempty"`
+	LastTOTPStep        int64     `json:"-" bson:"last_totp_step,omitempty"`
+	PlatformRole        string    `json:"platform_role" bson:"platform_role"` // NONE | SOFTWARE_MANAGER | PLATFORM_AUDITOR
+	TokenVersion        int64     `json:"token_version" bson:"token_version"`
+	Active              bool      `json:"active" bson:"active"`
+	CreatedAt           time.Time `json:"created_at" bson:"created_at"`
 }
 
 type TenantMembership struct {
@@ -82,9 +84,11 @@ type RefreshTokenRecord struct {
 }
 
 type SupportConsent struct {
-	ConsentID       string    `json:"consent_id" bson:"_id"`
-	TenantID        string    `json:"tenant_id" bson:"tenant_id"`
-	GrantedByUserID string    `json:"granted_by_user_id" bson:"granted_by_user_id"`
-	Reason          string    `json:"reason" bson:"reason"`
-	ExpiresAt       time.Time `json:"expires_at" bson:"expires_at"`
+	ConsentID       string     `json:"consent_id" bson:"_id"`
+	TenantID        string     `json:"tenant_id" bson:"tenant_id"`
+	GrantedByUserID string     `json:"granted_by_user_id" bson:"granted_by_user_id"`
+	Reason          string     `json:"reason" bson:"reason"`
+	ExpiresAt       time.Time  `json:"expires_at" bson:"expires_at"`
+	UsedAt          *time.Time `json:"used_at,omitempty" bson:"used_at,omitempty"`
+	RevokedAt       *time.Time `json:"revoked_at,omitempty" bson:"revoked_at,omitempty"`
 }

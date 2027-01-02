@@ -7,6 +7,7 @@ import (
 
 	"github.com/khata-erp/backend/pkg/auth"
 	"github.com/khata-erp/backend/pkg/db"
+	"github.com/khata-erp/backend/pkg/httpx"
 	"github.com/khata-erp/backend/pkg/outbox"
 	"github.com/khata-erp/backend/pkg/telemetry"
 	"github.com/khata-erp/backend/services/reporting-service/internal/application"
@@ -60,7 +61,7 @@ func RegisterRoutesWithSecret(mux *http.ServeMux, svc *application.Service, tm *
 		})
 	}))))
 
-	mux.Handle("POST /api/v1/reports/eod/close", withCtx(auth.RequirePermission("reports:sales:read", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	mux.Handle("POST /api/v1/reports/eod/close", withCtx(auth.RequireAnyPermission([]string{"reports:eod:close", "tenant:admin:manage"}, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var in application.CloseDayInput
 		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 			http.Error(w, `{"code":"BAD_REQUEST"}`, http.StatusBadRequest)
@@ -68,7 +69,7 @@ func RegisterRoutesWithSecret(mux *http.ServeMux, svc *application.Service, tm *
 		}
 		snap, err := svc.CloseDayEOD(r.Context(), in)
 		if err != nil {
-			http.Error(w, `{"code":"CONFLICT","message":"`+err.Error()+`"}`, http.StatusConflict)
+			httpx.WriteJSONError(w, http.StatusConflict, "CONFLICT", err.Error())
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")

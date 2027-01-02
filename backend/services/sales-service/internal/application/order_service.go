@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/khata-erp/backend/pkg/auth"
 	"github.com/khata-erp/backend/pkg/db"
 	"github.com/khata-erp/backend/pkg/tenant"
 	"github.com/khata-erp/backend/pkg/ulid"
@@ -77,8 +78,18 @@ func (s *Service) CreateCustomerOrder(ctx context.Context, in CreateOrderInput) 
 	}
 	sc, scErr := tenant.FromContext(ctx)
 	tid := strings.TrimSpace(in.TenantID)
-	if tid == "" && scErr == nil {
-		tid = sc.TenantID
+	if scErr == nil {
+		if sc.RoleName != "CUSTOMER" && sc.PlatformRole != "SOFTWARE_MANAGER" && sc.TenantID != "" && sc.TenantID != "marketplace" {
+			tid = sc.TenantID
+		} else if tid == "" {
+			tid = sc.TenantID
+		}
+		if sc.RoleName == "CUSTOMER" && sc.ActorID != "" {
+			if custUID := strings.TrimSpace(in.CustomerUserID); custUID != "" && custUID != sc.ActorID {
+				return domain.CustomerOrder{}, auth.ErrPermissionDenied
+			}
+			in.CustomerUserID = sc.ActorID
+		}
 	}
 	if tid == "" {
 		return domain.CustomerOrder{}, errors.New("tenant_id is required")
@@ -101,11 +112,8 @@ func (s *Service) CreateCustomerOrder(ctx context.Context, in CreateOrderInput) 
 	}
 	payStatus := "PENDING_ON_DELIVERY"
 	if payMethod == "PAY_ONLINE" {
-		if ps := strings.ToUpper(strings.TrimSpace(in.PaymentStatus)); ps == "PENDING_ONLINE" || ps == "PAID_ONLINE" {
-			payStatus = ps
-		} else {
-			payStatus = "PAID_ONLINE"
-		}
+		// Always initialize PAY_ONLINE orders as PENDING_ONLINE; only verified payment callbacks transition to PAID_ONLINE.
+		payStatus = "PENDING_ONLINE"
 	}
 
 	now := time.Now().UTC()
@@ -120,6 +128,18 @@ func (s *Service) CreateCustomerOrder(ctx context.Context, in CreateOrderInput) 
 	var estTotal int64
 	lines := make([]domain.CustomerOrderLine, len(in.Lines))
 	for i, ln := range in.Lines {
+		if ln.QtyMilli <= 0 || ln.UnitPricePaise < 0 || ln.OfferDiscountPaise < 0 || ln.LineTotalPaise < 0 {
+			return domain.CustomerOrder{}, errors.New("invalid order line quantity or amount")
+		}
+		computed := (ln.QtyMilli * ln.UnitPricePaise) / 1000
+		if ln.LineTotalPaise > 0 && ln.LineTotalPaise != computed {
+			// Preserve explicit item offer discount calculation when <= computed gross, otherwise clamp cleanly.
+			if ln.LineTotalPaise > computed {
+				ln.LineTotalPaise = computed
+			}
+		} else if ln.LineTotalPaise == 0 {
+			ln.LineTotalPaise = computed
+		}
 		lines[i] = ln
 		estTotal += ln.LineTotalPaise
 	}
@@ -196,26 +216,55 @@ func (s *Service) ListCustomerOrders(ctx context.Context, customerUserID string)
 	return list, nil
 }
 
+func authorizeOrderAccess(ctx context.Context, ord domain.CustomerOrder) error {
+	sc, err := tenant.FromContext(ctx)
+	if err != nil {
+		return auth.ErrPermissionDenied
+	}
+	if sc.PlatformRole == "SOFTWARE_MANAGER" || sc.RoleName == "SYSTEM_WEBHOOK" || sc.RoleName == "SYSTEM" {
+		return nil
+	}
+	if sc.RoleName == "CUSTOMER" {
+		if ord.CustomerUserID != "" && ord.CustomerUserID == sc.ActorID {
+			return nil
+		}
+		return auth.ErrPermissionDenied
+	}
+	if sc.TenantID != "" && sc.TenantID == ord.TenantID && sc.HasBranchAccess(ord.BranchID) {
+		return nil
+	}
+	return auth.ErrPermissionDenied
+}
+
 func (s *Service) GetCustomerOrderByID(ctx context.Context, orderID string) (domain.CustomerOrder, error) {
 	or, err := s.orderRepo()
 	if err != nil {
 		return domain.CustomerOrder{}, err
 	}
-	return or.GetOrderByID(ctx, strings.TrimSpace(orderID))
+	ord, err := or.GetOrderByID(ctx, strings.TrimSpace(orderID))
+	if err != nil {
+		return domain.CustomerOrder{}, err
+	}
+	if err := authorizeOrderAccess(ctx, ord); err != nil {
+		return domain.CustomerOrder{}, err
+	}
+	return ord, nil
 }
 
 type UpdateOrderPaymentInput struct {
-	PaymentStatus    string `json:"payment_status"`
-	PaymentProvider  string `json:"payment_provider,omitempty"`
-	GatewayOrderID   string `json:"gateway_order_id,omitempty"`
-	OnlinePaymentRef string `json:"online_payment_ref,omitempty"`
-	Method           string `json:"method,omitempty"`
-	ErrorCode        string `json:"error_code,omitempty"`
-	ErrorReason      string `json:"error_reason,omitempty"`
-	ErrorSource      string `json:"error_source,omitempty"`
-	ErrorStep        string `json:"error_step,omitempty"`
-	ErrorDescription string `json:"error_description,omitempty"`
-	TraceID          string `json:"trace_id,omitempty"`
+	PaymentStatus      string `json:"payment_status"`
+	PaymentProvider    string `json:"payment_provider,omitempty"`
+	GatewayOrderID     string `json:"gateway_order_id,omitempty"`
+	OnlinePaymentRef   string `json:"online_payment_ref,omitempty"`
+	WebhookAmountPaise int64  `json:"webhook_amount_paise,omitempty"`
+	WebhookCurrency    string `json:"webhook_currency,omitempty"`
+	Method             string `json:"method,omitempty"`
+	ErrorCode          string `json:"error_code,omitempty"`
+	ErrorReason        string `json:"error_reason,omitempty"`
+	ErrorSource        string `json:"error_source,omitempty"`
+	ErrorStep          string `json:"error_step,omitempty"`
+	ErrorDescription   string `json:"error_description,omitempty"`
+	TraceID            string `json:"trace_id,omitempty"`
 }
 
 func (s *Service) UpdateCustomerOrderPayment(ctx context.Context, orderID string, in UpdateOrderPaymentInput) (domain.CustomerOrder, error) {
@@ -227,13 +276,36 @@ func (s *Service) UpdateCustomerOrderPayment(ctx context.Context, orderID string
 	if err != nil {
 		return domain.CustomerOrder{}, err
 	}
+	if err := authorizeOrderAccess(ctx, ord); err != nil {
+		return domain.CustomerOrder{}, err
+	}
+	if ord.Status == domain.OrderCancelled {
+		return domain.CustomerOrder{}, errors.New("cancelled order cannot accept payment updates")
+	}
+	if !strings.EqualFold(ord.PaymentMethod, "PAY_ONLINE") {
+		return domain.CustomerOrder{}, errors.New("payment updates apply only to PAY_ONLINE orders")
+	}
 	now := time.Now().UTC()
 	ps := strings.ToUpper(strings.TrimSpace(in.PaymentStatus))
-	if ps != "" {
-		// Do not regress an already paid order back to pending/failed on stale webhook events.
-		if ord.PaymentStatus != "PAID_ONLINE" || ps == "PAID_ONLINE" {
-			ord.PaymentStatus = ps
+	switch ps {
+	case "", "PENDING_ONLINE", "PAID_ONLINE", "PAYMENT_FAILED":
+	default:
+		return domain.CustomerOrder{}, errors.New("invalid payment_status")
+	}
+	// Do not modify or append failed attempts once the order is already PAID_ONLINE.
+	if ord.PaymentStatus == "PAID_ONLINE" {
+		return ord, nil
+	}
+	if ps == "PAID_ONLINE" {
+		if in.WebhookAmountPaise > 0 && ord.EstimatedTotal > 0 && in.WebhookAmountPaise != ord.EstimatedTotal {
+			return domain.CustomerOrder{}, fmt.Errorf("payment amount mismatch: got %d, expected %d", in.WebhookAmountPaise, ord.EstimatedTotal)
 		}
+		if ord.PaymentStatus == "PENDING_ONLINE" && ord.GatewayOrderID != "" && strings.TrimSpace(in.GatewayOrderID) != "" && ord.GatewayOrderID != strings.TrimSpace(in.GatewayOrderID) {
+			return domain.CustomerOrder{}, errors.New("gateway_order_id mismatch")
+		}
+	}
+	if ps != "" {
+		ord.PaymentStatus = ps
 	}
 	if p := strings.ToLower(strings.TrimSpace(in.PaymentProvider)); p != "" {
 		ord.PaymentProvider = p

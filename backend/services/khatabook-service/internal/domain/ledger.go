@@ -79,10 +79,13 @@ func (c *Customer) PostEntry(txnID string, dir Direction, amountPaise int64, src
 	if amountPaise <= 0 {
 		return KhataEntry{}, ErrInvalidAmount
 	}
-	if dir == DirectionDebit {
+	switch dir {
+	case DirectionDebit:
 		c.CurrentBalancePaise += amountPaise
-	} else {
+	case DirectionCredit:
 		c.CurrentBalancePaise -= amountPaise
+	default:
+		return KhataEntry{}, errors.New("direction must be DEBIT or CREDIT")
 	}
 	now := time.Now().UTC()
 	c.LastActivityAt = now

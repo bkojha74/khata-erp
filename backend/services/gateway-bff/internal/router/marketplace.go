@@ -202,32 +202,53 @@ const (
 )
 
 type storedPhoneOTP struct {
-	Hash         []byte `json:"hash"`
-	AttemptsLeft int    `json:"attempts_left"`
-	SentAtUnix   int64  `json:"sent_at_unix"`
+	Hash          []byte `json:"hash"`
+	AttemptsLeft  int    `json:"attempts_left"`
+	SentAtUnix    int64  `json:"sent_at_unix"`
+	ExpiresAtUnix int64  `json:"expires_at_unix"`
 }
 
-func isSafeReturnURL(raw string) bool {
+func isProdEnv(env string) bool {
+	e := strings.ToLower(strings.TrimSpace(env))
+	return e == "production" || e == "prod"
+}
+
+func isDevFallbackEnv(env string) bool {
+	e := strings.ToLower(strings.TrimSpace(env))
+	return e == "" || e == "development" || e == "dev" || e == "local" || e == "test"
+}
+
+func isSafeReturnURL(raw, allowedOriginsCSV, env string) bool {
 	s := strings.TrimSpace(raw)
-	if s == "" || strings.HasPrefix(s, "/") {
+	if s == "" {
 		return true
 	}
+	if strings.HasPrefix(s, "/") {
+		// Reject protocol-relative //evil.com and backslash /\evil.com bypasses
+		return !strings.HasPrefix(s, "//") && !strings.HasPrefix(s, `/\`)
+	}
 	u, err := url.Parse(s)
-	if err != nil {
+	if err != nil || u.Host == "" {
 		return false
 	}
 	scheme := strings.ToLower(u.Scheme)
-	if scheme == "https" {
-		return u.Host != ""
+	if scheme != "https" && scheme != "http" {
+		return false
 	}
-	if scheme == "http" {
+	origin := scheme + "://" + strings.ToLower(u.Host)
+	for _, entry := range strings.Split(allowedOriginsCSV, ",") {
+		if o := strings.TrimRight(strings.ToLower(strings.TrimSpace(entry)), "/"); o != "" && o != "*" && o == origin {
+			return true
+		}
+	}
+	if !isProdEnv(env) {
 		h := strings.ToLower(u.Hostname())
 		return h == "localhost" || h == "127.0.0.1"
 	}
 	return false
 }
 
-func verifyCustomerBearer(r *http.Request, tm *auth.TokenManager) (auth.Claims, error) {
+func verifyCustomerBearer(r *http.Request, tm *auth.TokenManager, rev auth.RevocationChecker) (auth.Claims, error) {
 	rawAuth := strings.TrimSpace(r.Header.Get("Authorization"))
 	if !strings.HasPrefix(strings.ToLower(rawAuth), "bearer ") {
 		return auth.Claims{}, errors.New("sign in required")
@@ -235,6 +256,14 @@ func verifyCustomerBearer(r *http.Request, tm *auth.TokenManager) (auth.Claims, 
 	claims, err := tm.Verify(strings.TrimSpace(rawAuth[7:]))
 	if err != nil || claims.Subject == "" {
 		return auth.Claims{}, errors.New("invalid or expired token")
+	}
+	if !strings.EqualFold(claims.TenantID, "marketplace") || !strings.EqualFold(claims.RoleName, "CUSTOMER") {
+		return auth.Claims{}, errors.New("customer marketplace session required")
+	}
+	if rev != nil {
+		if revoked, rErr := rev.IsRevoked(r.Context(), claims.TenantID, claims.Subject, claims.TokenVersion); rErr != nil || revoked {
+			return auth.Claims{}, errors.New("session revoked")
+		}
 	}
 	return claims, nil
 }
@@ -324,17 +353,34 @@ func verifyPhoneOTPChallenge(ctx context.Context, client *http.Client, cfg Confi
 	}
 	expected := hashOTP(userID, normPhone, otp)
 	if !hmac.Equal(challenge.Hash, expected) {
-		challenge.AttemptsLeft--
-		if challenge.AttemptsLeft <= 0 {
+		attemptKey := "mp:phone_otp_att:" + key + ":" + fmt.Sprintf("%d", challenge.SentAtUnix)
+		var remaining int
+		if cfg.CacheStore != nil {
+			cnt, _, incrErr := cfg.CacheStore.IncrWithTTL(ctx, attemptKey, phoneOTPTtl)
+			if incrErr == nil {
+				remaining = phoneOTPMaxAttempts - int(cnt)
+			} else {
+				remaining = challenge.AttemptsLeft - 1
+			}
+		} else {
+			remaining = challenge.AttemptsLeft - 1
+		}
+		if remaining <= 0 {
 			_ = cfg.CacheStore.Delete(ctx, key)
 			return nil, http.StatusTooManyRequests, "incorrect OTP; max attempts exceeded, please request a new OTP"
 		}
-		if updated, mErr := json.Marshal(challenge); mErr == nil {
-			_ = cfg.CacheStore.Set(ctx, key, updated, phoneOTPTtl)
+		challenge.AttemptsLeft = remaining
+		remTTL := time.Until(time.Unix(challenge.ExpiresAtUnix, 0))
+		if remTTL <= 0 {
+			remTTL = phoneOTPTtl
 		}
-		return nil, http.StatusUnauthorized, fmt.Sprintf("incorrect OTP (%d attempts remaining)", challenge.AttemptsLeft)
+		if updated, mErr := json.Marshal(challenge); mErr == nil && cfg.CacheStore != nil {
+			_ = cfg.CacheStore.Set(ctx, key, updated, remTTL)
+		}
+		return nil, http.StatusUnauthorized, fmt.Sprintf("incorrect OTP (%d attempts remaining)", remaining)
 	}
 	_ = cfg.CacheStore.Delete(ctx, key)
+	_ = cfg.CacheStore.Delete(ctx, "mp:phone_otp_att:"+key+":"+fmt.Sprintf("%d", challenge.SentAtUnix))
 	phones, code, body, mErr := markIAMPhoneVerified(ctx, client, cfg, userID, normPhone)
 	if mErr != nil || code >= 300 {
 		msg := "failed to verify phone"
@@ -349,12 +395,12 @@ func verifyPhoneOTPChallenge(ctx context.Context, client *http.Client, cfg Confi
 	return phones, http.StatusOK, ""
 }
 
-func handleMarketplacePhoneStatus(cfg Config, tm *auth.TokenManager) http.HandlerFunc {
+func handleMarketplacePhoneStatus(cfg Config, tm *auth.TokenManager, rev auth.RevocationChecker) http.HandlerFunc {
 	client := httpx.NewCloudRunClient(8 * time.Second)
 	return func(w http.ResponseWriter, r *http.Request) {
-		claims, err := verifyCustomerBearer(r, tm)
+		claims, err := verifyCustomerBearer(r, tm, rev)
 		if err != nil {
-			http.Error(w, `{"code":"UNAUTHORIZED","message":"`+err.Error()+`"}`, http.StatusUnauthorized)
+			httpx.WriteJSONError(w, http.StatusUnauthorized, "UNAUTHORIZED", err.Error())
 			return
 		}
 		phone := strings.TrimSpace(r.URL.Query().Get("phone"))
@@ -371,64 +417,67 @@ func handleMarketplacePhoneStatus(cfg Config, tm *auth.TokenManager) http.Handle
 	}
 }
 
-func handleMarketplaceSendPhoneOTP(cfg Config, tm *auth.TokenManager) http.HandlerFunc {
+func handleMarketplaceSendPhoneOTP(cfg Config, tm *auth.TokenManager, rev auth.RevocationChecker) http.HandlerFunc {
 	client := httpx.NewCloudRunClient(8 * time.Second)
 	return func(w http.ResponseWriter, r *http.Request) {
-		claims, err := verifyCustomerBearer(r, tm)
+		claims, err := verifyCustomerBearer(r, tm, rev)
 		if err != nil {
-			http.Error(w, `{"code":"UNAUTHORIZED","message":"`+err.Error()+`"}`, http.StatusUnauthorized)
+			httpx.WriteJSONError(w, http.StatusUnauthorized, "UNAUTHORIZED", err.Error())
 			return
 		}
 		var body struct {
 			Phone string `json:"phone"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			http.Error(w, `{"code":"BAD_REQUEST","message":"invalid json"}`, http.StatusBadRequest)
+			httpx.WriteJSONError(w, http.StatusBadRequest, "BAD_REQUEST", "invalid json")
 			return
 		}
 		normPhone, vErr := auth.ValidatePhone(body.Phone)
 		if vErr != nil {
-			http.Error(w, `{"code":"VALIDATION_ERROR","message":"`+vErr.Error()+`"}`, http.StatusBadRequest)
+			httpx.WriteJSONError(w, http.StatusBadRequest, "VALIDATION_ERROR", vErr.Error())
 			return
 		}
+		_, phoneDigits := auth.NormalizePhone(normPhone)
 
-		// Enforce 15s cooldown + hourly cap to prevent SMS flooding.
+		// Enforce 15s cooldown + per-user-phone, global-phone, and per-user hourly caps to prevent SMS flooding.
 		key := phoneOTPKey(claims.Subject, normPhone)
 		if existingRaw, gErr := cfg.CacheStore.Get(r.Context(), key); gErr == nil && len(existingRaw) > 0 {
 			var existing storedPhoneOTP
 			if json.Unmarshal(existingRaw, &existing) == nil && time.Now().Unix()-existing.SentAtUnix < phoneOTPRetrySeconds {
 				waitSec := phoneOTPRetrySeconds - (time.Now().Unix() - existing.SentAtUnix)
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(http.StatusTooManyRequests)
-				_ = json.NewEncoder(w).Encode(map[string]any{
-					"code":    "RATE_LIMITED",
-					"message": fmt.Sprintf("Please wait %d seconds before requesting another OTP.", waitSec),
-				})
+				httpx.WriteJSONError(w, http.StatusTooManyRequests, "RATE_LIMITED", fmt.Sprintf("Please wait %d seconds before requesting another OTP.", waitSec))
 				return
 			}
 		}
-		hrKey := "otp_hr:" + claims.Subject + ":" + normPhone
+		hrKey := "otp_hr:" + claims.Subject + ":" + phoneDigits
+		phoneHrKey := "otp_phone_hr:" + phoneDigits
+		userHrKey := "otp_user_hr:" + claims.Subject
 		if cfg.CacheStore != nil {
 			if cnt, _, incrErr := cfg.CacheStore.IncrWithTTL(r.Context(), hrKey, time.Hour); incrErr == nil && cnt > phoneOTPMaxPerHour {
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(http.StatusTooManyRequests)
-				_ = json.NewEncoder(w).Encode(map[string]any{
-					"code":    "RATE_LIMITED",
-					"message": "Hourly OTP send limit reached for this phone number. Try again later.",
-				})
+				httpx.WriteJSONError(w, http.StatusTooManyRequests, "RATE_LIMITED", "Hourly OTP send limit reached for this phone number. Try again later.")
+				return
+			}
+			if cnt, _, incrErr := cfg.CacheStore.IncrWithTTL(r.Context(), phoneHrKey, time.Hour); incrErr == nil && cnt > phoneOTPMaxPerHour*2 {
+				httpx.WriteJSONError(w, http.StatusTooManyRequests, "RATE_LIMITED", "OTP rate limit reached for destination phone number. Try again later.")
+				return
+			}
+			if cnt, _, incrErr := cfg.CacheStore.IncrWithTTL(r.Context(), userHrKey, time.Hour); incrErr == nil && cnt > phoneOTPMaxPerHour*3 {
+				httpx.WriteJSONError(w, http.StatusTooManyRequests, "RATE_LIMITED", "Hourly account OTP request limit reached. Try again later.")
 				return
 			}
 		}
 
 		otp, err := generateNumericOTP()
 		if err != nil {
-			http.Error(w, `{"code":"INTERNAL_ERROR","message":"failed to generate OTP"}`, http.StatusInternalServerError)
+			httpx.WriteJSONError(w, http.StatusInternalServerError, "INTERNAL_ERROR", "failed to generate OTP")
 			return
 		}
+		nowUnix := time.Now().Unix()
 		payload, err := json.Marshal(storedPhoneOTP{
-			Hash:         hashOTP(claims.Subject, normPhone, otp),
-			AttemptsLeft: phoneOTPMaxAttempts,
-			SentAtUnix:   time.Now().Unix(),
+			Hash:          hashOTP(claims.Subject, normPhone, otp),
+			AttemptsLeft:  phoneOTPMaxAttempts,
+			SentAtUnix:    nowUnix,
+			ExpiresAtUnix: nowUnix + int64(phoneOTPTtl.Seconds()),
 		})
 		if err != nil {
 			http.Error(w, `{"code":"INTERNAL_ERROR"}`, http.StatusInternalServerError)
@@ -458,7 +507,7 @@ func handleMarketplaceSendPhoneOTP(cfg Config, tm *auth.TokenManager) http.Handl
 				"customer_id": claims.Subject,
 				"message":     fmt.Sprintf("Your Khata-ERP verification OTP is %s. Valid for 5 minutes.", otp),
 			}, &audCtx, cfg.InternalSecret)
-			if strings.EqualFold(strings.TrimSpace(cfg.Env), "production") && (nErr != nil || nCode >= 300) {
+			if !isDevFallbackEnv(cfg.Env) && (nErr != nil || nCode >= 300) {
 				forwardError(w, nCode, nBody, nErr)
 				return
 			}
@@ -470,7 +519,7 @@ func handleMarketplaceSendPhoneOTP(cfg Config, tm *auth.TokenManager) http.Handl
 			"channel":            otpChannel,
 			"expires_in_seconds": int(phoneOTPTtl.Seconds()),
 		}
-		if !strings.EqualFold(strings.TrimSpace(cfg.Env), "production") {
+		if isDevFallbackEnv(cfg.Env) {
 			resp["dev_otp"] = otp
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -478,12 +527,12 @@ func handleMarketplaceSendPhoneOTP(cfg Config, tm *auth.TokenManager) http.Handl
 	}
 }
 
-func handleMarketplaceVerifyPhoneOTP(cfg Config, tm *auth.TokenManager) http.HandlerFunc {
+func handleMarketplaceVerifyPhoneOTP(cfg Config, tm *auth.TokenManager, rev auth.RevocationChecker) http.HandlerFunc {
 	client := httpx.NewCloudRunClient(8 * time.Second)
 	return func(w http.ResponseWriter, r *http.Request) {
-		claims, err := verifyCustomerBearer(r, tm)
+		claims, err := verifyCustomerBearer(r, tm, rev)
 		if err != nil {
-			http.Error(w, `{"code":"UNAUTHORIZED","message":"`+err.Error()+`"}`, http.StatusUnauthorized)
+			httpx.WriteJSONError(w, http.StatusUnauthorized, "UNAUTHORIZED", err.Error())
 			return
 		}
 		var body struct {
@@ -491,12 +540,12 @@ func handleMarketplaceVerifyPhoneOTP(cfg Config, tm *auth.TokenManager) http.Han
 			OTP   string `json:"otp"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			http.Error(w, `{"code":"BAD_REQUEST","message":"invalid json"}`, http.StatusBadRequest)
+			httpx.WriteJSONError(w, http.StatusBadRequest, "BAD_REQUEST", "invalid json")
 			return
 		}
 		normPhone, vErr := auth.ValidatePhone(body.Phone)
 		if vErr != nil {
-			http.Error(w, `{"code":"VALIDATION_ERROR","message":"`+vErr.Error()+`"}`, http.StatusBadRequest)
+			httpx.WriteJSONError(w, http.StatusBadRequest, "VALIDATION_ERROR", vErr.Error())
 			return
 		}
 		phones, status, msg := verifyPhoneOTPChallenge(r.Context(), client, cfg, claims.Subject, normPhone, body.OTP)
@@ -518,12 +567,12 @@ func handleMarketplaceVerifyPhoneOTP(cfg Config, tm *auth.TokenManager) http.Han
 	}
 }
 
-func handleMarketplacePlaceOrder(cfg Config, tm *auth.TokenManager) http.HandlerFunc {
+func handleMarketplacePlaceOrder(cfg Config, tm *auth.TokenManager, rev auth.RevocationChecker) http.HandlerFunc {
 	client := httpx.NewCloudRunClient(8 * time.Second)
 	return func(w http.ResponseWriter, r *http.Request) {
-		claims, err := verifyCustomerBearer(r, tm)
+		claims, err := verifyCustomerBearer(r, tm, rev)
 		if err != nil {
-			http.Error(w, `{"code":"UNAUTHORIZED","message":"`+err.Error()+`"}`, http.StatusUnauthorized)
+			httpx.WriteJSONError(w, http.StatusUnauthorized, "UNAUTHORIZED", err.Error())
 			return
 		}
 
@@ -704,7 +753,7 @@ func handleMarketplacePlaceOrder(cfg Config, tm *auth.TokenManager) http.Handler
 			estTotal := int64(math.Round(estTotalF))
 
 			safeRetURL := ""
-			if isSafeReturnURL(body.ReturnURL) {
+			if isSafeReturnURL(body.ReturnURL, cfg.AllowedOrigins, cfg.Env) {
 				safeRetURL = strings.TrimSpace(body.ReturnURL)
 			}
 			paySess, pErr := cfg.Payment.CreateOrder(r.Context(), payment.CreateOrderRequest{
@@ -806,12 +855,12 @@ func recordOrderPaymentUpdate(ctx context.Context, client *http.Client, salesBas
 	return callServiceJSON(ctx, client, http.MethodPost, salesBase+"/internal/v1/orders/"+url.PathEscape(strings.TrimSpace(orderID))+"/payment", payload, sc, internalSecret)
 }
 
-func handleMarketplaceVerifyPayment(cfg Config, tm *auth.TokenManager) http.HandlerFunc {
+func handleMarketplaceVerifyPayment(cfg Config, tm *auth.TokenManager, rev auth.RevocationChecker) http.HandlerFunc {
 	client := httpx.NewCloudRunClient(10 * time.Second)
 	return func(w http.ResponseWriter, r *http.Request) {
-		claims, err := verifyCustomerBearer(r, tm)
+		claims, err := verifyCustomerBearer(r, tm, rev)
 		if err != nil {
-			http.Error(w, `{"code":"UNAUTHORIZED","message":"`+err.Error()+`"}`, http.StatusUnauthorized)
+			httpx.WriteJSONError(w, http.StatusUnauthorized, "UNAUTHORIZED", err.Error())
 			return
 		}
 		if cfg.Payment == nil || !cfg.Payment.Enabled() {
@@ -857,10 +906,11 @@ func handleMarketplaceVerifyPayment(cfg Config, tm *auth.TokenManager) http.Hand
 		}
 		gwOrdID := strings.TrimSpace(ord.GatewayOrderID)
 		if gwOrdID == "" {
-			gwOrdID = strings.TrimSpace(body.GatewayOrderID)
+			httpx.WriteJSONError(w, http.StatusConflict, "GATEWAY_ORDER_MISSING", "order does not have an active online payment session")
+			return
 		}
 		if body.GatewayOrderID != "" && gwOrdID != strings.TrimSpace(body.GatewayOrderID) {
-			http.Error(w, `{"code":"VALIDATION_ERROR","message":"gateway_order_id mismatch"}`, http.StatusBadRequest)
+			httpx.WriteJSONError(w, http.StatusBadRequest, "VALIDATION_ERROR", "gateway_order_id mismatch")
 			return
 		}
 
@@ -947,12 +997,12 @@ func handleMarketplaceVerifyPayment(cfg Config, tm *auth.TokenManager) http.Hand
 	}
 }
 
-func handleMarketplaceReportPaymentFailure(cfg Config, tm *auth.TokenManager) http.HandlerFunc {
+func handleMarketplaceReportPaymentFailure(cfg Config, tm *auth.TokenManager, rev auth.RevocationChecker) http.HandlerFunc {
 	client := httpx.NewCloudRunClient(10 * time.Second)
 	return func(w http.ResponseWriter, r *http.Request) {
-		claims, err := verifyCustomerBearer(r, tm)
+		claims, err := verifyCustomerBearer(r, tm, rev)
 		if err != nil {
-			http.Error(w, `{"code":"UNAUTHORIZED","message":"`+err.Error()+`"}`, http.StatusUnauthorized)
+			httpx.WriteJSONError(w, http.StatusUnauthorized, "UNAUTHORIZED", err.Error())
 			return
 		}
 		var body struct {
@@ -1075,12 +1125,12 @@ func handleMarketplaceReportPaymentFailure(cfg Config, tm *auth.TokenManager) ht
 	}
 }
 
-func handleMarketplaceRetryPayment(cfg Config, tm *auth.TokenManager) http.HandlerFunc {
+func handleMarketplaceRetryPayment(cfg Config, tm *auth.TokenManager, rev auth.RevocationChecker) http.HandlerFunc {
 	client := httpx.NewCloudRunClient(10 * time.Second)
 	return func(w http.ResponseWriter, r *http.Request) {
-		claims, err := verifyCustomerBearer(r, tm)
+		claims, err := verifyCustomerBearer(r, tm, rev)
 		if err != nil {
-			http.Error(w, `{"code":"UNAUTHORIZED","message":"`+err.Error()+`"}`, http.StatusUnauthorized)
+			httpx.WriteJSONError(w, http.StatusUnauthorized, "UNAUTHORIZED", err.Error())
 			return
 		}
 		if cfg.Payment == nil || !cfg.Payment.Enabled() {
@@ -1141,7 +1191,7 @@ func handleMarketplaceRetryPayment(cfg Config, tm *auth.TokenManager) http.Handl
 			reqOrderID = fmt.Sprintf("%s-r%d", ord.OrderID, len(ord.PaymentAttempts)+2)
 		}
 		safeRetURL := ""
-		if isSafeReturnURL(body.ReturnURL) {
+		if isSafeReturnURL(body.ReturnURL, cfg.AllowedOrigins, cfg.Env) {
 			safeRetURL = strings.TrimSpace(body.ReturnURL)
 		}
 		paySess, pErr := cfg.Payment.CreateOrder(r.Context(), payment.CreateOrderRequest{
@@ -1218,20 +1268,25 @@ func handlePaymentWebhook(cfg Config) http.HandlerFunc {
 		}
 		evt, err := cfg.Payment.ParseWebhook(r.PathValue("provider"), r.Header, rawBody)
 		if err != nil {
-			http.Error(w, `{"code":"UNAUTHORIZED","message":"`+err.Error()+`"}`, http.StatusUnauthorized)
+			httpx.WriteJSONError(w, http.StatusUnauthorized, "UNAUTHORIZED", "invalid webhook signature")
 			return
 		}
 		if evt.Status == "IGNORE" {
 			w.WriteHeader(http.StatusOK)
 			return
 		}
-		if cfg.CacheStore != nil && strings.TrimSpace(evt.EventID) != "" {
-			dedupKey := "pay_wh_evt:" + evt.Provider + ":" + evt.EventID
-			if existing, gErr := cfg.CacheStore.Get(r.Context(), dedupKey); gErr == nil && len(existing) > 0 {
-				w.WriteHeader(http.StatusOK)
-				return
+		if cfg.CacheStore != nil {
+			evtID := strings.TrimSpace(evt.EventID)
+			if evtID == "" {
+				evtID = firstNonEmpty(evt.PaymentID, evt.GatewayOrderID) + ":" + evt.Status
 			}
-			_ = cfg.CacheStore.Set(r.Context(), dedupKey, []byte("1"), 24*time.Hour)
+			if evtID != ":" {
+				dedupKey := "pay_wh_evt:" + evt.Provider + ":" + evtID
+				if cnt, _, incrErr := cfg.CacheStore.IncrWithTTL(r.Context(), dedupKey, 24*time.Hour); incrErr == nil && cnt > 1 {
+					w.WriteHeader(http.StatusOK)
+					return
+				}
+			}
 		}
 		orderID := strings.TrimSpace(evt.OrderID)
 		if idx := strings.Index(orderID, "-r"); idx > 0 {
@@ -1258,12 +1313,14 @@ func handlePaymentWebhook(cfg Config) http.HandlerFunc {
 			Permissions: map[string]struct{}{"customer:shop": {}},
 		}
 		payload := map[string]any{
-			"payment_status":     targetStatus,
-			"payment_provider":   evt.Provider,
-			"gateway_order_id":   evt.GatewayOrderID,
-			"online_payment_ref": evt.PaymentID,
-			"method":             evt.Method,
-			"trace_id":           traceID,
+			"payment_status":       targetStatus,
+			"payment_provider":     evt.Provider,
+			"gateway_order_id":     evt.GatewayOrderID,
+			"online_payment_ref":   evt.PaymentID,
+			"webhook_amount_paise": evt.AmountPaise,
+			"webhook_currency":     evt.Currency,
+			"method":               evt.Method,
+			"trace_id":             traceID,
 		}
 		if evt.Failure != nil {
 			if evt.Failure.PaymentID != "" {
@@ -1287,17 +1344,12 @@ func handlePaymentWebhook(cfg Config) http.HandlerFunc {
 	}
 }
 
-func handleMarketplaceMyOrders(cfg Config, tm *auth.TokenManager) http.HandlerFunc {
+func handleMarketplaceMyOrders(cfg Config, tm *auth.TokenManager, rev auth.RevocationChecker) http.HandlerFunc {
 	client := httpx.NewCloudRunClient(8 * time.Second)
 	return func(w http.ResponseWriter, r *http.Request) {
-		rawAuth := strings.TrimSpace(r.Header.Get("Authorization"))
-		if !strings.HasPrefix(strings.ToLower(rawAuth), "bearer ") {
-			http.Error(w, `{"code":"UNAUTHORIZED","message":"sign in to view orders"}`, http.StatusUnauthorized)
-			return
-		}
-		claims, err := tm.Verify(strings.TrimSpace(rawAuth[7:]))
-		if err != nil || claims.Subject == "" {
-			http.Error(w, `{"code":"UNAUTHORIZED","message":"invalid or expired token"}`, http.StatusUnauthorized)
+		claims, err := verifyCustomerBearer(r, tm, rev)
+		if err != nil {
+			httpx.WriteJSONError(w, http.StatusUnauthorized, "UNAUTHORIZED", err.Error())
 			return
 		}
 		salesBase := strings.TrimRight(cfg.SalesURL, "/")

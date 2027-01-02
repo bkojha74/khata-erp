@@ -6,6 +6,7 @@ import (
 	"net/http"
 
 	"github.com/khata-erp/backend/pkg/auth"
+	"github.com/khata-erp/backend/pkg/httpx"
 	"github.com/khata-erp/backend/pkg/telemetry"
 	"github.com/khata-erp/backend/pkg/tenant"
 	"github.com/khata-erp/backend/services/iam-service/internal/application"
@@ -40,7 +41,7 @@ func RegisterRoutesWithSecret(mux *http.ServeMux, svc *application.Service, tm *
 		in.PlatformRole = "NONE"
 		u, err := svc.RegisterUser(r.Context(), in)
 		if err != nil {
-			http.Error(w, `{"code":"CONFLICT","message":"`+err.Error()+`"}`, http.StatusConflict)
+			httpx.WriteJSONError(w, http.StatusConflict, "CONFLICT", err.Error())
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -57,10 +58,10 @@ func RegisterRoutesWithSecret(mux *http.ServeMux, svc *application.Service, tm *
 		res, err := svc.Login(r.Context(), in)
 		if err != nil {
 			if errors.Is(err, application.ErrAccountLocked) {
-				http.Error(w, `{"code":"ACCOUNT_LOCKED","message":"`+err.Error()+`"}`, http.StatusTooManyRequests)
+				httpx.WriteJSONError(w, http.StatusTooManyRequests, "ACCOUNT_LOCKED", err.Error())
 				return
 			}
-			http.Error(w, `{"code":"UNAUTHORIZED","message":"`+err.Error()+`"}`, http.StatusUnauthorized)
+			httpx.WriteJSONError(w, http.StatusUnauthorized, "UNAUTHORIZED", err.Error())
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -78,12 +79,25 @@ func RegisterRoutesWithSecret(mux *http.ServeMux, svc *application.Service, tm *
 		}
 		res, err := svc.Refresh(r.Context(), body.RefreshToken, body.DeviceID)
 		if err != nil {
-			http.Error(w, `{"code":"UNAUTHORIZED","message":"`+err.Error()+`"}`, http.StatusUnauthorized)
+			httpx.WriteJSONError(w, http.StatusUnauthorized, "UNAUTHORIZED", err.Error())
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(res)
 	})
+
+	mux.Handle("POST /api/v1/auth/logout", withCtx(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sc, _ := tenant.FromContext(r.Context())
+		var body struct {
+			RefreshToken string `json:"refresh_token"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if err := svc.Logout(r.Context(), sc.ActorID, body.RefreshToken); err != nil {
+			httpx.WriteJSONError(w, http.StatusBadRequest, "BAD_REQUEST", err.Error())
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})))
 
 	mux.Handle("POST /api/v1/auth/switch-workspace", withCtx(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		sc, _ := tenant.FromContext(r.Context())
@@ -97,7 +111,7 @@ func RegisterRoutesWithSecret(mux *http.ServeMux, svc *application.Service, tm *
 		}
 		res, err := svc.SwitchWorkspace(r.Context(), sc.ActorID, body.TargetTenantID, body.DeviceID)
 		if err != nil {
-			http.Error(w, `{"code":"FORBIDDEN","message":"`+err.Error()+`"}`, http.StatusForbidden)
+			httpx.WriteJSONError(w, http.StatusForbidden, "FORBIDDEN", err.Error())
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -106,9 +120,13 @@ func RegisterRoutesWithSecret(mux *http.ServeMux, svc *application.Service, tm *
 
 	mux.Handle("POST /api/v1/auth/mfa/enroll", withCtx(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		sc, _ := tenant.FromContext(r.Context())
+		if sc.RoleName == "SUPPORT_IMPERSONATOR" || sc.ImpersonatorID != "" {
+			httpx.WriteJSONError(w, http.StatusForbidden, "FORBIDDEN", "support sessions cannot modify MFA")
+			return
+		}
 		sec, uri, err := svc.EnrollMFA(r.Context(), sc.ActorID)
 		if err != nil {
-			http.Error(w, `{"code":"NOT_FOUND"}`, http.StatusNotFound)
+			httpx.WriteJSONError(w, http.StatusNotFound, "NOT_FOUND", "user not found")
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -117,6 +135,10 @@ func RegisterRoutesWithSecret(mux *http.ServeMux, svc *application.Service, tm *
 
 	mux.Handle("POST /api/v1/auth/mfa/verify", withCtx(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		sc, _ := tenant.FromContext(r.Context())
+		if sc.RoleName == "SUPPORT_IMPERSONATOR" || sc.ImpersonatorID != "" {
+			httpx.WriteJSONError(w, http.StatusForbidden, "FORBIDDEN", "support sessions cannot modify MFA")
+			return
+		}
 		var body struct {
 			Code string `json:"code"`
 		}
@@ -125,7 +147,7 @@ func RegisterRoutesWithSecret(mux *http.ServeMux, svc *application.Service, tm *
 			return
 		}
 		if err := svc.VerifyAndEnableMFA(r.Context(), sc.ActorID, body.Code); err != nil {
-			http.Error(w, `{"code":"UNAUTHORIZED","message":"`+err.Error()+`"}`, http.StatusUnauthorized)
+			httpx.WriteJSONError(w, http.StatusUnauthorized, "UNAUTHORIZED", err.Error())
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)
@@ -138,7 +160,9 @@ func RegisterRoutesWithSecret(mux *http.ServeMux, svc *application.Service, tm *
 			http.Error(w, `{"code":"BAD_REQUEST"}`, http.StatusBadRequest)
 			return
 		}
-		if sc.PlatformRole != "SOFTWARE_MANAGER" || in.TenantID == "" {
+		if sc.PlatformRole != "SOFTWARE_MANAGER" {
+			in.TenantID = sc.TenantID
+		} else if in.TenantID == "" {
 			in.TenantID = sc.TenantID
 		}
 		if in.TenantCode == "" && in.TenantID == sc.TenantID {
@@ -255,15 +279,30 @@ func RegisterRoutesWithSecret(mux *http.ServeMux, svc *application.Service, tm *
 	}))))
 
 	mux.Handle("GET /internal/v1/iam/users/{userID}/phone-status", withCtx(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		targetUID := r.PathValue("userID")
 		sc, err := tenant.FromContext(r.Context())
-		if err != nil || (sc.ActorID != r.PathValue("userID") && sc.PlatformRole != "SOFTWARE_MANAGER" && !sc.HasPermission("tenant:admin:manage")) {
+		if err != nil || (sc.ActorID != targetUID && sc.PlatformRole != "SOFTWARE_MANAGER" && !sc.HasPermission("tenant:admin:manage")) {
 			http.Error(w, `{"code":"FORBIDDEN","message":"cannot inspect another user's phone status"}`, http.StatusForbidden)
 			return
 		}
+		if sc.ActorID != targetUID && sc.PlatformRole != "SOFTWARE_MANAGER" {
+			members, _ := svc.ListMembers(r.Context())
+			belongs := false
+			for _, em := range members {
+				if em.UserID == targetUID {
+					belongs = true
+					break
+				}
+			}
+			if !belongs {
+				httpx.WriteJSONError(w, http.StatusForbidden, "FORBIDDEN", "user does not belong to current tenant")
+				return
+			}
+		}
 		phone := r.URL.Query().Get("phone")
-		verified, phones, err := svc.IsUserPhoneVerified(r.Context(), r.PathValue("userID"), phone)
+		verified, phones, err := svc.IsUserPhoneVerified(r.Context(), targetUID, phone)
 		if err != nil {
-			http.Error(w, `{"code":"NOT_FOUND","message":"`+err.Error()+`"}`, http.StatusNotFound)
+			httpx.WriteJSONError(w, http.StatusNotFound, "NOT_FOUND", err.Error())
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -274,10 +313,25 @@ func RegisterRoutesWithSecret(mux *http.ServeMux, svc *application.Service, tm *
 	})))
 
 	mux.Handle("POST /internal/v1/iam/users/{userID}/verify-phone", withCtx(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		targetUID := r.PathValue("userID")
 		sc, err := tenant.FromContext(r.Context())
-		if err != nil || (sc.ActorID != r.PathValue("userID") && sc.PlatformRole != "SOFTWARE_MANAGER" && !sc.HasPermission("tenant:admin:manage")) {
+		if err != nil || (sc.ActorID != targetUID && sc.PlatformRole != "SOFTWARE_MANAGER" && !sc.HasPermission("tenant:admin:manage")) {
 			http.Error(w, `{"code":"FORBIDDEN","message":"cannot modify another user's verified phone"}`, http.StatusForbidden)
 			return
+		}
+		if sc.ActorID != targetUID && sc.PlatformRole != "SOFTWARE_MANAGER" {
+			members, _ := svc.ListMembers(r.Context())
+			belongs := false
+			for _, em := range members {
+				if em.UserID == targetUID {
+					belongs = true
+					break
+				}
+			}
+			if !belongs {
+				httpx.WriteJSONError(w, http.StatusForbidden, "FORBIDDEN", "user does not belong to current tenant")
+				return
+			}
 		}
 		var body struct {
 			Phone string `json:"phone"`
@@ -286,7 +340,7 @@ func RegisterRoutesWithSecret(mux *http.ServeMux, svc *application.Service, tm *
 			http.Error(w, `{"code":"BAD_REQUEST"}`, http.StatusBadRequest)
 			return
 		}
-		u, err := svc.MarkUserPhoneVerified(r.Context(), r.PathValue("userID"), body.Phone)
+		u, err := svc.MarkUserPhoneVerified(r.Context(), targetUID, body.Phone)
 		if err != nil {
 			writeIAMActionError(w, err)
 			return
@@ -308,7 +362,7 @@ func RegisterRoutesWithSecret(mux *http.ServeMux, svc *application.Service, tm *
 		}
 		tok, err := svc.AssumeSupportSession(r.Context(), body.ConsentID)
 		if err != nil {
-			http.Error(w, `{"code":"FORBIDDEN","message":"`+err.Error()+`"}`, http.StatusForbidden)
+			httpx.WriteJSONError(w, http.StatusForbidden, "FORBIDDEN", err.Error())
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
@@ -323,5 +377,5 @@ func writeIAMActionError(w http.ResponseWriter, err error) {
 		statusCode = http.StatusForbidden
 		errCode = "FORBIDDEN"
 	}
-	http.Error(w, `{"code":"`+errCode+`","message":"`+err.Error()+`"}`, statusCode)
+	httpx.WriteJSONError(w, statusCode, errCode, err.Error())
 }

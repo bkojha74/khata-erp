@@ -302,3 +302,61 @@ func TestSales_CustomerOrderPaymentFailureTracebackAndTenantAudit(t *testing.T) 
 		t.Fatalf("expected PAID_ONLINE with 2 attempts and cleared failure summary, got %+v", paidOrd)
 	}
 }
+
+func TestSales_SecurityGuardsOrderIDORPaymentAndVoidRBAC(t *testing.T) {
+	svc := application.NewService(memory.NewRepo(), &stubInv{}, &stubKha{}, db.NewMemorySequenceGenerator(), audit.NewMemoryPublisher(), outbox.NewMemoryStore())
+	cust1Ctx := tenant.WithContext(context.Background(), tenant.SecurityContext{
+		TenantID: "ten_sec1", BranchID: "br_1", ActorID: "cust_1", RoleName: "CUSTOMER",
+	})
+	cust2Ctx := tenant.WithContext(context.Background(), tenant.SecurityContext{
+		TenantID: "ten_sec1", BranchID: "br_1", ActorID: "cust_2", RoleName: "CUSTOMER",
+	})
+
+	// 1. PAY_ONLINE order must initialize as PENDING_ONLINE even if PAID_ONLINE is requested.
+	ord, err := svc.CreateCustomerOrder(cust1Ctx, application.CreateOrderInput{
+		TenantID:        "ten_sec1",
+		TenantCode:      "sec1",
+		CustomerUserID:  "cust_1",
+		CustomerName:    "Buyer",
+		CustomerPhone:   "9876543210",
+		FulfillmentType: "PICKUP",
+		PaymentMethod:   "PAY_ONLINE",
+		PaymentStatus:   "PAID_ONLINE",
+		Lines:           []domain.CustomerOrderLine{{ItemID: "i1", SKU: "S1", Name: "N1", QtyMilli: 1000, UnitPricePaise: 5000, LineTotalPaise: 5000}},
+	})
+	if err != nil || ord.PaymentStatus != "PENDING_ONLINE" {
+		t.Fatalf("expected PAY_ONLINE to start PENDING_ONLINE, got status=%s err=%v", ord.PaymentStatus, err)
+	}
+
+	// 2. Customer 2 cannot read or mutate Customer 1's order.
+	if _, err := svc.GetCustomerOrderByID(cust2Ctx, ord.OrderID); err == nil {
+		t.Fatalf("expected IDOR error when cust_2 reads cust_1 order")
+	}
+	if _, err := svc.UpdateCustomerOrderPayment(cust2Ctx, ord.OrderID, application.UpdateOrderPaymentInput{PaymentStatus: "PAID_ONLINE"}); err == nil {
+		t.Fatalf("expected IDOR error when cust_2 updates cust_1 payment")
+	}
+
+	// 3. Cashier without sales:invoice:void cannot void even by supplying arbitrary ApprovedBy.
+	adminCtx := tenant.WithContext(context.Background(), tenant.SecurityContext{
+		TenantID: "ten_sec1", BranchID: "br_1", ActorID: "adm_1", RoleName: "TENANT_ADMIN", Permissions: map[string]struct{}{"*": {}},
+	})
+	sale, err := svc.CreateSale(adminCtx, application.CreateSaleInput{
+		SellerStateCode: "27",
+		Lines:           []application.CreateSaleLineInput{{ItemID: "i1", QtyMilli: 1000, UnitPricePaise: 5000, GSTRateBps: 0}},
+		Payments:        domain.PaymentBreakdown{CashPaise: 5000},
+	})
+	if err != nil {
+		t.Fatalf("create sale failed: %v", err)
+	}
+	cashierCtx := tenant.WithContext(context.Background(), tenant.SecurityContext{
+		TenantID: "ten_sec1", BranchID: "br_1", ActorID: "cash_1", RoleName: "CASHIER", Permissions: map[string]struct{}{"sales:return:create": {}},
+	})
+	if _, err := svc.ReturnOrVoidSale(cashierCtx, application.ReturnSaleInput{
+		OriginalInvoiceID: sale.InvoiceID,
+		ReturnType:        "VOID",
+		ReasonCode:        "ERR",
+		ApprovedBy:        "self-supplied",
+	}); err == nil {
+		t.Fatalf("expected VOID rejection when caller lacks sales:invoice:void")
+	}
+}

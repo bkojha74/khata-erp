@@ -162,3 +162,57 @@ func TestWebhookNotificationSender_TwilioSMSAndWhatsApp(t *testing.T) {
 		t.Fatalf("unexpected WhatsApp request: %+v", captured[1])
 	}
 }
+
+func TestAuditService_SecurityTenantIsolationPIIRedactionAndOTPMasking(t *testing.T) {
+	sender := application.NewMemoryNotificationSender()
+	svc := application.NewService(memory.NewRepo(), sender)
+
+	ctxA := tenant.WithContext(context.Background(), tenant.SecurityContext{
+		TenantID: "ten_A", BranchID: "br_1", ActorID: "usr_a", RoleName: "CASHIER",
+	})
+	// 1. Cross-tenant audit injection rejected.
+	if _, err := svc.RecordEvent(ctxA, audit.Event{
+		TenantID:   "ten_B",
+		Action:     "FORGED",
+		EntityType: "order",
+		EntityID:   "o1",
+	}); err == nil {
+		t.Fatalf("expected cross-tenant RecordEvent rejection")
+	}
+
+	// 2. Authoritative PrevAuditHash ignores spoofed hash and redacts PII fields.
+	ev1, err := svc.RecordEvent(ctxA, audit.Event{
+		Action:        "ORDER_PLACED",
+		EntityType:    "customer_order",
+		EntityID:      "ord_1",
+		PrevAuditHash: "spoofed_hash",
+		AfterState: map[string]any{
+			"customer_phone":   "+919876543210",
+			"delivery_address": "Secret Home Street",
+			"grand_total":      10000,
+		},
+	})
+	if err != nil {
+		t.Fatalf("RecordEvent failed: %v", err)
+	}
+	if ev1.PrevAuditHash == "spoofed_hash" {
+		t.Fatalf("expected caller-supplied PrevAuditHash to be ignored")
+	}
+	afterMap, _ := ev1.AfterState.(map[string]any)
+	if afterMap["customer_phone"] != "[REDACTED]" || afterMap["delivery_address"] != "[REDACTED]" {
+		t.Fatalf("expected PII keys redacted in audit AfterState, got %+v", afterMap)
+	}
+
+	// 3. OTP code redacted from persisted notification receipt.
+	rec, err := svc.SendReminder(ctxA, application.ReminderInput{
+		Channel:   application.ChannelSMS,
+		Recipient: "+919876543210",
+		Message:   "Your Khata-ERP verification OTP is 123456. Valid for 5 minutes.",
+	})
+	if err != nil {
+		t.Fatalf("SendReminder failed: %v", err)
+	}
+	if strings.Contains(rec.Message, "123456") {
+		t.Fatalf("expected OTP digits redacted in stored NotificationReceipt, got %q", rec.Message)
+	}
+}

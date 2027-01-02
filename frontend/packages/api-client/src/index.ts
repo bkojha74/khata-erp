@@ -60,6 +60,13 @@ export class ApiError extends Error {
 }
 
 export function createTraceparent(): string {
+  const cryptoObj = typeof globalThis !== "undefined" ? globalThis.crypto : undefined;
+  if (cryptoObj && typeof cryptoObj.getRandomValues === "function") {
+    const buf = new Uint8Array(24);
+    cryptoObj.getRandomValues(buf);
+    const toHex = (slice: Uint8Array) => Array.from(slice, (b) => b.toString(16).padStart(2, "0")).join("");
+    return `00-${toHex(buf.subarray(0, 16))}-${toHex(buf.subarray(16, 24))}-01`;
+  }
   const hex = (len: number) =>
     Array.from({ length: len }, () => Math.floor(Math.random() * 16).toString(16)).join("");
   return `00-${hex(32)}-${hex(16)}-01`;
@@ -260,6 +267,21 @@ export class ErpApiClient {
     const sess = normalizeAuthSession(raw);
     if (!sess.device_id) sess.device_id = devId;
     return sess;
+  }
+
+  async logout(refreshToken?: string): Promise<void> {
+    try {
+      await this.request(
+        "/api/v1/auth/logout",
+        {
+          method: "POST",
+          body: JSON.stringify({ refresh_token: refreshToken || "" })
+        },
+        { skipAuthRefresh: true }
+      );
+    } catch {
+      // ignore network failure during best-effort logout
+    }
   }
 
   async switchWorkspace(targetTenantId: string) {

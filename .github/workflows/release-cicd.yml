@@ -8,6 +8,9 @@ on:
       - 'v*.*.*'
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
@@ -304,8 +307,12 @@ jobs:
             export DATA_ENCRYPTION_KEY="${{ secrets.DEPLOY_DATA_ENCRYPTION_KEY || '' }}"
             export DATA_ENCRYPTION_ALGORITHM="${{ vars.DATA_ENCRYPTION_ALGORITHM || 'AES-256-GCM' }}"
             export MONGODB_URI="${{ secrets.DEPLOY_MONGODB_URI }}"
-            export ALLOWED_ORIGINS="${{ vars.ALLOWED_ORIGINS || '*' }}"
+            export ALLOWED_ORIGINS="${{ vars.ALLOWED_ORIGINS }}"
             export NEXT_PUBLIC_GATEWAY_URL="${{ vars.DEPLOY_GATEWAY_URL || 'http://localhost:8080' }}"
+            if [ -z "$ALLOWED_ORIGINS" ] || [ "$ALLOWED_ORIGINS" = "*" ]; then
+              echo "::error::vars.ALLOWED_ORIGINS must be set to an explicit origin (not '*') for production VM deploy"
+              exit 1
+            fi
             docker compose -f infra/docker-compose.deploy.yml pull
             docker compose -f infra/docker-compose.deploy.yml up -d --remove-orphans
             docker compose -f infra/docker-compose.deploy.yml ps
