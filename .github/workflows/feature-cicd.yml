@@ -140,7 +140,7 @@ jobs:
         run: npm --prefix frontend --workspace=@khata/web run build
 
       - name: Set up Terraform
-        uses: hashicorp/setup-terraform@v3
+        uses: hashicorp/setup-terraform@v4
 
       - name: Validate Terraform configuration
         run: |
