@@ -298,6 +298,37 @@ export interface PurchaseBill {
   created_at: string;
 }
 
+export interface StockTransferLine {
+  source_item_id: string;
+  dest_item_id?: string;
+  sku: string;
+  name: string;
+  uom: string;
+  qty_milli: number;
+  unit_wac_paise: number;
+  value_paise: number;
+}
+
+export interface StockTransfer {
+  transfer_id: string;
+  tenant_id: string;
+  doc_number: string;
+  txn_id: string;
+  from_branch_id: string;
+  to_branch_id: string;
+  status: "IN_TRANSIT" | "RECEIVED" | "CANCELLED" | string;
+  lines: StockTransferLine[];
+  total_qty_milli: number;
+  total_value_paise: number;
+  notes?: string;
+  created_by: string;
+  received_by?: string;
+  cancelled_by?: string;
+  created_at: string;
+  received_at?: string;
+  cancelled_at?: string;
+}
+
 export interface Customer {
   customer_id: string;
   tenant_id: string;

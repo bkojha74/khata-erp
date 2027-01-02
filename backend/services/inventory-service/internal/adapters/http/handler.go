@@ -2,12 +2,15 @@ package httpadapter
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 
 	"github.com/khata-erp/backend/pkg/auth"
 	"github.com/khata-erp/backend/pkg/db"
+	"github.com/khata-erp/backend/pkg/httpx"
 	"github.com/khata-erp/backend/pkg/idempotency"
 	"github.com/khata-erp/backend/pkg/telemetry"
+	"github.com/khata-erp/backend/pkg/tenant"
 	"github.com/khata-erp/backend/services/inventory-service/internal/application"
 	"github.com/khata-erp/backend/services/inventory-service/internal/domain"
 )
@@ -129,6 +132,69 @@ func RegisterRoutesWithIdempotency(mux *http.ServeMux, svc *application.Service,
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(resp)
+	}))))
+
+	mux.Handle("GET /api/v1/inventory/transfers", withCtx(auth.RequirePermission("inventory:item:read", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		allBranches := q.Get("all_branches") == "true" || q.Get("all_branches") == "1"
+		list, err := svc.ListStockTransfers(r.Context(), q.Get("status"), allBranches)
+		if err != nil {
+			if errors.Is(err, tenant.ErrCrossBranchAccess) {
+				httpx.WriteJSONError(w, http.StatusForbidden, "FORBIDDEN", err.Error())
+				return
+			}
+			httpx.WriteJSONError(w, http.StatusBadRequest, "BAD_REQUEST", err.Error())
+			return
+		}
+		page, nextCursor := db.SlicePage(list, db.ParsePageParams(q.Get("limit"), q.Get("cursor")), func(tr domain.StockTransfer) string {
+			return tr.TransferID
+		})
+		resp := map[string]any{"transfers": page}
+		if nextCursor != "" {
+			resp["next_cursor"] = nextCursor
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(resp)
+	}))))
+
+	mux.Handle("POST /api/v1/inventory/transfers", withIdem(auth.RequireAnyPermission([]string{"inventory:stock:adjust", "inventory:stock:in"}, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var in application.CreateTransferInput
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			httpx.WriteJSONError(w, http.StatusBadRequest, "BAD_REQUEST", "invalid json")
+			return
+		}
+		tr, err := svc.CreateStockTransfer(r.Context(), in)
+		if err != nil {
+			httpx.WriteJSONError(w, http.StatusConflict, "TRANSFER_ERROR", err.Error())
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(tr)
+	}))))
+
+	mux.Handle("POST /api/v1/inventory/transfers/{transferID}/receive", withIdem(auth.RequireAnyPermission([]string{"inventory:stock:in", "inventory:stock:adjust"}, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tr, err := svc.ReceiveStockTransfer(r.Context(), r.PathValue("transferID"))
+		if err != nil {
+			httpx.WriteJSONError(w, http.StatusConflict, "TRANSFER_ERROR", err.Error())
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(tr)
+	}))))
+
+	mux.Handle("POST /api/v1/inventory/transfers/{transferID}/cancel", withIdem(auth.RequirePermission("inventory:stock:adjust", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Reason string `json:"reason,omitempty"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		tr, err := svc.CancelStockTransfer(r.Context(), r.PathValue("transferID"), body.Reason)
+		if err != nil {
+			httpx.WriteJSONError(w, http.StatusConflict, "TRANSFER_ERROR", err.Error())
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(tr)
 	}))))
 
 	mux.Handle("POST /api/v1/suppliers", withCtx(auth.RequirePermission("inventory:supplier:manage", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
