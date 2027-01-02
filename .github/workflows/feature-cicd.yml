@@ -56,7 +56,7 @@ jobs:
             ./tests/...
 
       - name: Run golangci-lint across workspace modules
-        uses: golangci/golangci-lint-action@v9
+        uses: golangci/golangci-lint-action@v10
         with:
           version: v2.15
           working-directory: backend
