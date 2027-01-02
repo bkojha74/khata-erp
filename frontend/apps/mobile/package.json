@@ -14,7 +14,7 @@
     "@khata/shared-types": "0.1.0",
     "@khata/theme-tokens": "0.1.0",
     "expo": "~52.0.0",
-    "expo-sqlite": "~15.0.0",
+    "expo-sqlite": "~58.0.20",
     "react": "18.3.1",
     "react-native": "0.89.1"
   },
